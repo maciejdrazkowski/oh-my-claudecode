@@ -260,6 +260,38 @@ jobs:
         if: runner.os != 'Windows'
         run: npx vitest run src/lib/__tests__/atomic-write.test.ts
 
+  test-five-hour-guard:
+    name: Five-hour guard tests (${{ matrix.os }})
+    if: github.event_name != 'push' || github.ref_type != 'tag'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-2022]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Trial run: collect the full failure list on both platforms before any
+      # fixes land, so this step is allowed to fail without failing the job.
+      - name: Run five-hour guard tool tests
+        continue-on-error: true
+        run: >-
+          npx vitest run
+          tests/tools/five-hour-guard.test.ts
+          tests/tools/five-hour-guard-settings.test.ts
+          tests/tools/python3-in-ci.test.ts
+
   build:
     name: Build
     if: github.event_name != 'push' || github.ref_type != 'tag'
