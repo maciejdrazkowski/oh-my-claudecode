@@ -62,7 +62,6 @@ beforeEach(() => {
   vi.stubEnv('PATH', `${bin}${delimiter}${process.env.PATH ?? ''}`);
   vi.stubEnv('OMC_TERM_SESSION', '');
   vi.stubEnv('OMC_TERM_CONTEXT_WINDOW', '');
-  vi.stubEnv('TERM_TEST_CLAUDE_OUTPUT', '');
   vi.stubEnv('HISTFILE', join(root, 'history'));
   writeFileSync(join(root, 'history'), 'ls -la\ncat notes.txt\n');
   savedExitCode = process.exitCode;
