@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteJsonSync } from '../../lib/atomic-write.js';
 import { acquireFileLockSync, lockPathFor, releaseFileLockSync, withFileLockSync, type FileLockHandle } from '../../lib/file-lock.js';
+import { prKey, readFleetState } from '../pr-fleet/index.js';
 import { runGh } from './gh.js';
 
 export const WATCH_INTERVAL_MS = 120_000;
@@ -195,6 +196,24 @@ export function releaseWatch(stateDir: string, pr: number, options: { resetCurso
 /** Clears the in-flight and deferred heads so the next poll starts the current head afresh. */
 export function restartWatch(stateDir: string, pr: number): WatchState {
   return updateWatchState(stateDir, pr, (state) => ({ ...state, inFlightHeads: [], deferredHeads: [] }));
+}
+
+/** The babysit takeover registry (pr-fleet) holds an active takeover of this PR. An absent registry holds none. */
+export function babysitOwnsPr(fleetStateDir: string, repo: string, pr: number): boolean {
+  return readFleetState(fleetStateDir).prs[prKey(repo, pr)]?.takeover === true;
+}
+
+export interface StartRoundResult {
+  code: number;
+  message: string;
+}
+
+/** `--start`: refuses a PR that babysit has taken over (exit OWNER_EXIT_CODE), otherwise registers the round. */
+export function startRound(options: { stateDir: string; fleetStateDir: string; repo: string; pr: number }): StartRoundResult {
+  if (babysitOwnsPr(options.fleetStateDir, options.repo, options.pr)) {
+    return { code: OWNER_EXIT_CODE, message: `babysit owns PR ${options.pr}` };
+  }
+  return { code: 0, message: `round ${registerRound(options.stateDir, options.pr).seq}` };
 }
 
 export function fetchPrFacts(pr: number, repo: string): PrFacts {

@@ -12,7 +12,7 @@ import { checkRound, sha256Hex } from '../../features/verify-pr/check.js';
 import { prepareRound, watchStateDir, type ExecutionMode, EXECUTION_MODES, type PrepareContext } from '../../features/verify-pr/prepare.js';
 import { startContainer, execInContainer, scanArtifacts, removeContainer } from '../../features/verify-pr/container.js';
 import { publishRound } from '../../features/verify-pr/publish.js';
-import { completeHead, releaseWatch, restartWatch, registerRound, runWatchGate, WATCH_VERDICTS, type WatchVerdict } from '../../features/verify-pr/watch.js';
+import { completeHead, releaseWatch, restartWatch, runWatchGate, startRound, WATCH_VERDICTS, type WatchVerdict } from '../../features/verify-pr/watch.js';
 import { defaultLedgerPath } from '../../features/verification-ledger/ledger.js';
 import { getRuntimePackageVersion } from '../../lib/version.js';
 import { getOmcRoot } from '../../lib/worktree-paths.js';
@@ -167,10 +167,13 @@ export function verifyPrCommand(program: Command): Command {
     .option('--restart', 'clear the in-flight and deferred heads')
     .action(guarded(async (pr: string, options: { repo: string; once?: boolean; start?: boolean; complete?: string; verdict: string; release?: boolean; resetCursor?: boolean; restart?: boolean }) => {
       const number = Number(pr);
-      const stateDir = watchStateDir(getOmcRoot());
+      const omcRoot = getOmcRoot();
+      const stateDir = watchStateDir(omcRoot);
       if (options.start) {
-        console.log(`round ${registerRound(stateDir, number).seq}`);
-        return 0;
+        const started = startRound({ stateDir, fleetStateDir: join(omcRoot, 'state'), repo: options.repo, pr: number });
+        if (started.code === 0) console.log(started.message);
+        else console.error(started.message);
+        return started.code;
       }
       if (options.complete) {
         if (!(WATCH_VERDICTS as readonly string[]).includes(options.verdict)) throw new Error(`--verdict must be one of ${WATCH_VERDICTS.join(', ')}`);
