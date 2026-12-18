@@ -127,6 +127,103 @@ export async function termRun(options: { name?: string; includeHistory?: boolean
   process.stdout.write(`${answer.result}\n`);
 }
 
+export type TermShell = 'bash' | 'zsh' | 'fish' | 'pwsh' | 'nu';
+
+const TERM_SHELLS: readonly TermShell[] = ['bash', 'zsh', 'fish', 'pwsh', 'nu'];
+
+const NOTICE = 'omc: sending to model (Ctrl-C cancels)';
+
+const posixQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
+const fishQuote = (value: string): string => `'${value.replace(/[\\']/g, '\\$&')}'`;
+const powershellQuote = (value: string): string => `'${value.replace(/'/g, "''")}'`;
+const nuQuote = (value: string): string => `"${value.replace(/[\\"]/g, '\\$&')}"`;
+
+function posixInit(name: string, seg: string, handler: string | null): string {
+  const lines = [
+    `export OMC_TERM_SESSION=${posixQuote(name)}`,
+    `omc_term_seg() { cat ${posixQuote(seg)} 2>/dev/null; }`,
+    '@omc() { omc term run -- "$*"; }',
+    '@o() { @omc "$@"; }',
+  ];
+  if (handler) {
+    lines.push(`${handler}() {`, `  echo ${posixQuote(NOTICE)} >&2`, '  omc term run -- "$*"', '}');
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function fishInit(name: string, seg: string, withDefault: boolean): string {
+  const lines = [
+    `set -gx OMC_TERM_SESSION ${fishQuote(name)}`,
+    `function omc_term_seg; cat ${fishQuote(seg)} 2>/dev/null; end`,
+    'function @omc; omc term run -- "$argv"; end',
+    'function @o; @omc $argv; end',
+  ];
+  if (withDefault) {
+    lines.push(`function fish_command_not_found; echo ${fishQuote(NOTICE)} >&2; omc term run -- "$argv"; end`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function powershellInit(name: string, seg: string, withDefault: boolean): string {
+  const lines = [
+    `$env:OMC_TERM_SESSION = ${powershellQuote(name)}`,
+    `function omc_term_seg { Get-Content -Raw -LiteralPath ${powershellQuote(seg)} -ErrorAction SilentlyContinue }`,
+    'function @omc { & omc term run -- ($args -join " ") }',
+    'function @o { & omc term run -- ($args -join " ") }',
+  ];
+  if (withDefault) {
+    lines.push(
+      '$ExecutionContext.InvokeCommand.CommandNotFoundAction = {',
+      '  param($CommandName, $CommandLookupEventArgs)',
+      '  $CommandLookupEventArgs.CommandScriptBlock = {',
+      '    $text = (@($CommandName) + @($args) | ForEach-Object { "$_" }) -join " "',
+      `    [Console]::Error.WriteLine(${powershellQuote(NOTICE)})`,
+      '    & omc term run -- $text',
+      '  }.GetNewClosure()',
+      '  $CommandLookupEventArgs.StopSearch = $true',
+      '}',
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+function nuInit(name: string, seg: string, withDefault: boolean): string {
+  const lines = [
+    `$env.OMC_TERM_SESSION = ${nuQuote(name)}`,
+    `def omc_term_seg [] { try { open --raw ${nuQuote(seg)} | str trim } catch { '' } }`,
+    "def --wrapped @omc [...args] { ^omc term run -- ($args | str join ' ') }",
+    "def --wrapped @o [...args] { ^omc term run -- ($args | str join ' ') }",
+  ];
+  if (withDefault) {
+    lines.push(
+      '$env.config.hooks.command_not_found = {|command_name|',
+      "  let prompt = (try { commandline | str trim } catch { $command_name })",
+      `  print --stderr ${nuQuote(NOTICE)}`,
+      '  ^omc term run -- $prompt',
+      '  null',
+      '}',
+    );
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+/** The code a shell evaluates to get @omc, @o and the prompt segment; with --default, the unknown-command handler. */
+export function termInitScript(shell: TermShell, options: { name: string; default: boolean }): string {
+  const seg = join(termDir(), `${options.name}.seg`);
+  switch (shell) {
+    case 'bash':
+      return posixInit(options.name, seg, options.default ? 'command_not_found_handle' : null);
+    case 'zsh':
+      return posixInit(options.name, seg, options.default ? 'command_not_found_handler' : null);
+    case 'fish':
+      return fishInit(options.name, seg, options.default);
+    case 'pwsh':
+      return powershellInit(options.name, seg, options.default);
+    case 'nu':
+      return nuInit(options.name, seg, options.default);
+  }
+}
+
 async function runAction(task: () => Promise<void>): Promise<void> {
   try {
     await task();
@@ -147,5 +244,19 @@ export function registerTermCommand(program: Command): void {
     .argument('[text...]', 'text to send')
     .action(async (words: string[], options: { name?: string; includeHistory?: boolean }) => {
       await runAction(() => termRun(options, words.join(' ')));
+    });
+  term
+    .command('init <shell>')
+    .description('Print the shell code (bash, zsh, fish, pwsh or nu) that defines @omc and @o; eval it from your shell config')
+    .option('--name <name>', 'session name for this shell (default: a new name per init)')
+    .option('--default', 'answer commands the shell cannot resolve')
+    .action(async (shell: string, options: { name?: string; default?: boolean }) => {
+      await runAction(async () => {
+        if (!TERM_SHELLS.includes(shell as TermShell)) {
+          throw new TermUsageError(`unknown shell "${shell}": use ${TERM_SHELLS.join(', ')}`);
+        }
+        const name = options.name === undefined ? `term-${randomUUID().slice(0, 8)}` : resolveSessionName(options.name);
+        process.stdout.write(termInitScript(shell as TermShell, { name, default: options.default === true }));
+      });
     });
 }
