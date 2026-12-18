@@ -143,6 +143,7 @@ describe('Builtin Skills', () => {
         'correct',
         'create-formal-verification-skill',
         'create-verification-skill',
+        'curate-skills',
         'debug',
         'deep-interview',
         'deepinit',
