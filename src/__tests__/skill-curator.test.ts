@@ -17,7 +17,6 @@ import {
   planCuration,
   readLedger,
   readSkillUsage,
-  recordSkillUsage,
   setSkillFlag,
   shouldRun,
   skillCuratorPaths,
@@ -135,7 +134,7 @@ describe('curation plan and apply (sub-step b)', () => {
     };
 
     const decisions = Object.fromEntries(
-      planCuration(NOW, skills, usage, DEFAULT_CURATION_CONFIG).map((e) => [e.path, e.decision]),
+      planCuration(NOW, skills, usage, DEFAULT_CURATION_CONFIG).map((e): [string, string] => [e.path, e.decision]),
     );
 
     expect(decisions).toEqual({
@@ -157,7 +156,7 @@ describe('curation plan and apply (sub-step b)', () => {
     };
 
     const decisions = Object.fromEntries(
-      planCuration(NOW, skills, usage).map((e) => [e.path, e.decision]),
+      planCuration(NOW, skills, usage).map((e): [string, string] => [e.path, e.decision]),
     );
 
     expect(decisions).toEqual({ '/p/.omc/skills/P.md': 'report', '/u/L.md': 'skipped' });

@@ -110,7 +110,7 @@ function dispatchSkillCurator(args: string[], io: SkillCuratorIo): number {
     case 'status': {
       const skills = scanCuratorSkills(cwd, 'all');
       const usage = readSkillUsage();
-      const decisions = new Map(planCuration(now, skills, usage).map((entry) => [entry.path, entry]));
+      const decisions = new Map(planCuration(now, skills, usage).map((entry): [string, CurationEntry] => [entry.path, entry]));
       const rows = skills.map((skill) => {
         const record = usage[skill.path];
         return {
