@@ -6,15 +6,15 @@ import { describe, expect, it } from 'vitest';
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SKILLS_DIR = join(REPO_ROOT, 'skills');
 
-// Manual-only skills (disable-model-invocation: true) and the byte ceiling for
-// each SKILL.md. A new manual skill adds its name and ceiling here.
-const MANUAL_SKILLS: Record<string, number> = {
-  'actions-audit': 7000,
-  'repo-health': 6000,
-};
+// Manual-only skills (disable-model-invocation: true) with the byte ceiling for
+// each SKILL.md. One entry per line, sorted by name; other steps add their own entries.
+export const MANUAL_SKILLS: Array<{ name: string; maxBytes: number }> = [
+  { name: 'actions-audit', maxBytes: 7000 },
+  { name: 'repo-health', maxBytes: 6000 },
+];
 
 describe('manual-only skill contract', () => {
-  for (const [name, byteLimit] of Object.entries(MANUAL_SKILLS)) {
+  for (const { name, maxBytes } of MANUAL_SKILLS) {
     describe(name, () => {
       const skillDir = join(SKILLS_DIR, name);
       const skillPath = join(skillDir, 'SKILL.md');
@@ -33,7 +33,7 @@ describe('manual-only skill contract', () => {
 
       it('stays under its SKILL.md byte ceiling', () => {
         const size = Buffer.byteLength(readFileSync(skillPath, 'utf8'), 'utf8');
-        expect(size, `${name} SKILL.md bytes`).toBeLessThan(byteLimit);
+        expect(size, `${name} SKILL.md bytes`).toBeLessThan(maxBytes);
       });
     });
   }
