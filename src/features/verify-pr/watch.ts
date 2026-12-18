@@ -6,7 +6,7 @@
  * through `<stateDir>/<pr>.owner.json`; a second gate exits with code 3.
  */
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { atomicWriteJsonSync } from '../../lib/atomic-write.js';
 import { acquireFileLockSync, lockPathFor, releaseFileLockSync, withFileLockSync, type FileLockHandle } from '../../lib/file-lock.js';
@@ -102,6 +102,12 @@ function emptyState(pr: number): WatchState {
     deferredHeads: [],
     retriedHeads: [],
   };
+}
+
+/** Removes the state file of a PR. Called once the PR is merged or closed, so no later gate resumes it. */
+function removeWatchState(stateDir: string, pr: number): void {
+  const path = statePath(stateDir, pr);
+  withFileLockSync(lockPathFor(path), () => rmSync(path, { force: true }));
 }
 
 /** Read-modify-write of one state file under its lock, written atomically. */
@@ -221,7 +227,11 @@ export async function runWatchGate(options: {
     for (;;) {
       const line = pollWatchGate(options.stateDir, options.pr, readFacts(options.pr, options.repo));
       if (line) options.print(line);
-      if (options.once || line?.startsWith('stop ')) return 0;
+      if (line?.startsWith('stop ')) {
+        removeWatchState(options.stateDir, options.pr);
+        return 0;
+      }
+      if (options.once) return 0;
       await sleep(intervalMs);
     }
   } finally {
