@@ -119,8 +119,17 @@ function fakeDollar({ env = ACTIVE_ENV, settingsEnv, respond = (body) => okRespo
 
 function load() {
   const handlers = {};
-  // on(event, fn) or on(event, filter, fn): the handler is the last argument.
-  register((event, ...rest) => { handlers[event] = rest[rest.length - 1]; });
+  const byCommand = new Map();
+  // on(event, fn) or on(event, filter, fn): the handler is the last argument. Two command hooks share command.run: the event goes to the hook of the command it carries.
+  register((event, ...rest) => {
+    const hook = rest[rest.length - 1];
+    const matcher = rest.length > 1 ? rest[0] : undefined;
+    handlers[event] = hook;
+    if (matcher?.command !== undefined) {
+      byCommand.set(matcher.command, hook);
+      handlers[event] = (ctx, e, next) => (byCommand.get(e?.command) ?? (() => undefined))(ctx, e, next);
+    }
+  });
   return handlers;
 }
 
