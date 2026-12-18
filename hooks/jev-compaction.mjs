@@ -259,6 +259,10 @@
  * tokensBefore and tokensAfter, and a manual or automatic cut under HOST_MIN_CUT goes to the host's summary (cut_below_host_min). Question naming
  * (OMC_JEV_COMPACT_QUESTION_NAME=1; unset: off): the score question names its result's key in state.results in its text.
  *
+ * /cut (OMC_CUT_COMMAND=1; unset: off, and the command is not registered). `/cut list` numbers the message groups of the conversation
+ * (scripts/lib/message-groups.mjs), `/cut 2-3` selects them, `/cut confirm` removes the selection in a plugin compaction of the user's own: no request to
+ * Jev, no built-in summary, and it does not need OMC_JEV. Only that compaction writes a record while the point is off (event `cut`).
+ *
  * Quiet: no $.ui.log; a toast only with OMC_JEV_COMPACT_TOAST=1. One JSON file per event goes to the
  * spool directory (<state dir>/compaction-spool, $.fs cannot append); the classic SessionStart hook
  * (scripts/lib/jev-compaction-state.mjs) moves those records to compaction.jsonl next to shadow.jsonl.
@@ -276,8 +280,10 @@ import { RESIDUAL_SECRET, archiveMaskedLong, cleanForJevLong, maskResidualLines 
 import { BREAKER_MAX_SECONDS, BREAKER_SECONDS, JEV_POINTS, POINT_DEFAULT_EXCERPT_CHARS, PRIORITY_SHARE } from '../scripts/lib/jev-points.mjs';
 import { holdsPartOfKey, withheldText } from '../scripts/lib/jev-key-check.mjs';
 import { noulProbability, scoreOf as answerScore } from '../scripts/lib/jev-answers.mjs';
+import { CHECKPOINT_SUMMARY_PROMPT, CHECKPOINT_SYSTEM, CHECKPOINT_TURN_PREFIX_PROMPT, CHECKPOINT_UPDATE_PROMPT } from '../scripts/lib/jev-checkpoint-prompts.mjs';
 import { BINDING_HEADER, renderBinding } from '../scripts/lib/jev-binding.mjs';
 import { memoryFlushDue, memoryFlushFileName, memoryFlushModeOf, memoryFlushPrompt, memoryFlushText } from '../scripts/lib/omc-compaction-extras.mjs';
+import { groupsDigest, messageGroups } from '../scripts/lib/message-groups.mjs';
 
 const POINT = 'compaction';
 // The last messages stay whole: the work in flight.
@@ -423,6 +429,26 @@ const USER_CHARS = 4000;
 const MASK_SLACK_CHARS = 20000;
 const USER_MESSAGES = 3;
 const MIN_TURNS_BETWEEN = 5;
+// The checkpoint stage (OMC_JEV_COMPACT_CHECKPOINT): the model that writes the summary and its timeout; the characters of the conversation it reads.
+const CHECKPOINT_MODEL = 'sonnet';
+const CHECKPOINT_MS = 120000;
+const CHECKPOINT_INPUT_CHARS = 400000;
+// Output limits of the requests (one for a summary, two for a turn that is split: the history and the prefix of the turn).
+const CHECKPOINT_MAX_TOKENS = 6000;
+const CHECKPOINT_HISTORY_TOKENS = 4000;
+const CHECKPOINT_PREFIX_TOKENS = 2000;
+// The prediction of the checkpoint text that replaces the rows it covers (about 24 000 characters at RATE_NOTE).
+const CHECKPOINT_BUDGET_TOKENS = 9000;
+// The estimated tokens of the conversation the request sends; the characters are cut down until it fits, in at most CHECKPOINT_TRIES requests.
+const CHECKPOINT_INPUT_TOKENS = 150000;
+const CHECKPOINT_TRIES = 12;
+// The rows kept after the cut may take this share of the window at most (the limit the post-compaction prompt has to stay under).
+const CHECKPOINT_TAIL_SHARE = 0.3;
+const CHECKPOINT_PREVIOUS_CHARS = 24000;
+// The triggers the stage runs for. Chosen from the probe of the host: the automatic and the manual (`/compact`) compaction answer the target request.
+// A subagent and the plugin's own compaction stay out until their probe runs.
+const CHECKPOINT_TRIGGERS = ['manual', 'auto'];
+const CHECKPOINT_HEADER = "[compaction checkpoint, written by a model; the user's messages below are word for word]";
 const WINDOW_REFRESH_TURNS = 20;
 const CONFIG_TTL_MS = 30000;
 // A request batch counts when at least this share of its questions got a score.
@@ -574,7 +600,7 @@ const BINDING_INLINE = false;
 // The traces the module's own stages leave in a user row (an agent's message moved to a file, a removed item) are not the user's words either, but
 // only while one of those stages is on (OMC_JEV_COMPACT_AGENT_TRIM, _NOTIFICATIONS, _LONG_REPLIES, _PASTES): without them a row that opens with
 // one of these is the user's text, as before. The stages themselves always count them; readConfig adds them to the list userTask reads.
-const STAGE_NOT_USER_PREFIXES = ['[agent message moved at compaction', '[compacted] ', ...(BINDING_INLINE ? [BINDING_HEADER] : [])];
+const STAGE_NOT_USER_PREFIXES = ['[agent message moved at compaction', '[compacted] ', '[compaction checkpoint, written by a model', ...(BINDING_INLINE ? [BINDING_HEADER] : [])];
 const STAGE_NOT_USER = [...NOT_USER_PREFIXES, ...STAGE_NOT_USER_PREFIXES];
 // While the blocks act (readConfig: `blockTraces`) a row that opens with a moved block or the header of the trace files is no user's text either.
 const STAGE_NOT_USER_BLOCKS = [...STAGE_NOT_USER, '[block moved at compaction', '[compaction trace files: '];
@@ -856,11 +882,14 @@ function freshState() {
     turnCount: 0, lastAttempt: -Infinity, hostCannot: false, compactWindow: undefined, windowTurn: -Infinity,
     // The facts before a compaction (memoryFlush): saved once per compaction cycle (a compaction of the main loop and a session start end the cycle), and the run in progress.
     memoryFlushed: false, memoryFlushRun: undefined,
+    checkpointTurn: undefined, checkpointInFlight: 0,
     cachedConfig: undefined, cachedAt: -Infinity, growthArmed: false, growthBase: undefined, skipBase: undefined, ownCompactInFlight: false,
     batchRefusedUntil: new Map(), pendingAfter: undefined, moduleRev: undefined, agentChecked: undefined,
     regret: undefined, regretPins: [], // the regret watch of the last compaction, and the keys it pinned for the next one (regretWatch)
     blockVerdicts: new Map(), blockHeld: new Map(), blockBackground: { busy: false, at: -Infinity, run: undefined, stop: false },
     blockAsk: new Map(), // per session and per block: the failed attempts of the question and when the block may be asked about again (the host process keeps the module for the whole session, so no file is needed)
+    // /cut: the list of the conversation (its digest and groups), the selected group ids, and the plan that the next plugin compaction takes once.
+    cut: undefined, cutSelection: undefined, cutPlan: undefined,
   };
 }
 let session = freshState();
@@ -941,6 +970,10 @@ export async function readConfig($) {
     OMC_JEV_COMPACT_OWNER_TAIL_AGENTS: await $.env.get('OMC_JEV_COMPACT_OWNER_TAIL_AGENTS'),
     OMC_JEV_COMPACT_OWNER_TAIL_OVERFLOW: await $.env.get('OMC_JEV_COMPACT_OWNER_TAIL_OVERFLOW'),
     OMC_JEV_COMPACT_JEV_STAGES: await $.env.get('OMC_JEV_COMPACT_JEV_STAGES'),
+    OMC_JEV_COMPACT_CHECKPOINT: await $.env.get('OMC_JEV_COMPACT_CHECKPOINT'),
+    OMC_JEV_COMPACT_CHECKPOINT_MODEL: await $.env.get('OMC_JEV_COMPACT_CHECKPOINT_MODEL'),
+    OMC_JEV_COMPACT_CHECKPOINT_MS: await $.env.get('OMC_JEV_COMPACT_CHECKPOINT_MS'),
+    OMC_JEV_COMPACT_CHECKPOINT_INPUT_CHARS: await $.env.get('OMC_JEV_COMPACT_CHECKPOINT_INPUT_CHARS'),
     OMC_JEV_COMPACT_REGRET: await $.env.get('OMC_JEV_COMPACT_REGRET'),
     OMC_JEV_BREAKER: await $.env.get('OMC_JEV_BREAKER'),
     OMC_JEV_MAX_RPM: await $.env.get('OMC_JEV_MAX_RPM'),
@@ -1013,6 +1046,9 @@ export async function readConfig($) {
   // The lines of moved blocks and the header of the trace files are read as traces of the module (the long replies, the direct replies, the estimate of tokens, the user's words) only while
   // the blocks act (`active`, with the point active); `shadow` only counts and every other value leaves them as plain text, as in the module without the blocks.
   const blockTraces = blocks === 'active' && mode === 'active';
+  // The checkpoint stage (OMC_JEV_COMPACT_CHECKPOINT) runs at most as shadow while the point itself is not active.
+  const checkpointRead = pasteMode(env.OMC_JEV_COMPACT_CHECKPOINT);
+  const checkpoint = checkpointRead === 'active' && mode !== 'active' ? 'shadow' : checkpointRead;
   const binding = String(env.OMC_JEV_COMPACT_BINDING ?? '').trim() === 'active';
   return {
     mode,
@@ -1056,7 +1092,7 @@ export async function readConfig($) {
     // OMC_JEV_COMPACT_SHORT_TAIL=1: a short copy of a Bash or PowerShell result, or of an error, keeps its tail (see shortText), and a copy is never cut again.
     shortTail,
     // The user's-words check reads the stages' trace prefixes only while one of the four stages is on (STAGE_NOT_USER_PREFIXES).
-    notUserPrefixes: blockTraces ? STAGE_NOT_USER_BLOCKS : agentTrim || notifications || hookRows || pastes !== 'off' || replies !== 'off' || (binding && BINDING_INLINE) ? STAGE_NOT_USER : NOT_USER_PREFIXES,
+    notUserPrefixes: blockTraces ? STAGE_NOT_USER_BLOCKS : agentTrim || notifications || hookRows || pastes !== 'off' || replies !== 'off' || checkpoint !== 'off' || (binding && BINDING_INLINE) ? STAGE_NOT_USER : NOT_USER_PREFIXES,
     autoCompactWindow: env.CLAUDE_CODE_AUTO_COMPACT_WINDOW,
     configDir: env.CLAUDE_CONFIG_DIR ? slash(env.CLAUDE_CONFIG_DIR) : undefined,
     home: homeForState ? slash(homeForState) : undefined,
@@ -1112,6 +1148,12 @@ export async function readConfig($) {
     ownerTailCrossSession: crossSessionMode(env.OMC_JEV_COMPACT_OWNER_TAIL_CROSS_SESSION),
     ownerTailAgents: String(env.OMC_JEV_COMPACT_OWNER_TAIL_AGENTS ?? '').trim() === 'active',
     ownerTailOverflow: String(env.OMC_JEV_COMPACT_OWNER_TAIL_OVERFLOW ?? '').trim() === 'keep' ? 'keep' : 'revert',
+    // Checkpoint stage (off unless shadow or active; see the section of the checkpoint below): the model that writes the summary of the rows it replaces,
+    // its timeout and the characters of the conversation it reads.
+    checkpoint,
+    checkpointModel: String(env.OMC_JEV_COMPACT_CHECKPOINT_MODEL ?? '').trim() || CHECKPOINT_MODEL,
+    checkpointMs: positiveInt(env.OMC_JEV_COMPACT_CHECKPOINT_MS, CHECKPOINT_MS),
+    checkpointInputChars: positiveInt(env.OMC_JEV_COMPACT_CHECKPOINT_INPUT_CHARS, CHECKPOINT_INPUT_CHARS),
   };
 }
 
@@ -4482,17 +4524,129 @@ async function* firstRequest($, e, next) {
   const result = yield* next(e);
   try {
     // Bounded: a session id or a write that never settles must not hold the model request (the pending entry is already taken).
-    if (e.agentId === undefined && session.pendingAfter) await withDeadline($, measureAfter($, result?.usage), HOST_MS);
+    // The checkpoint's own model request is not the first request after the compaction it writes (its usage is not measured).
+    if (e.agentId === undefined && session.pendingAfter && !session.checkpointInFlight) await withDeadline($, measureAfter($, result?.usage), HOST_MS);
   } catch { /* the measurement never breaks a request */ }
   return result;
 }
 
-// session.start: keeps the directory the session starts in; the first one is kept.
-function sessionStart($, e, next) {
+// session.start: keeps the directory the session starts in; the first one is kept. With OMC_CUT_COMMAND=1 it also registers /cut with the host.
+async function sessionStart($, e, next) {
   session.startCwd ??= e?.cwd;
   // A new session starts a new cycle of the facts before a compaction.
   session.memoryFlushed = false;
+  try {
+    if ((await $.env.get('OMC_CUT_COMMAND')) === '1') $.command.register({ name: 'cut', description: 'Remove message groups from context', argumentHint: 'list | <n>[-<m>][,<n>...] | confirm | clear' });
+  } catch { /* no command API: /cut stays out */ }
   return next(e);
+}
+
+// Any compaction of the main loop that actually replaced the messages, this module's or the built-in summary, arms the own threshold's growth gate
+// again (ownThreshold). A skip leaves the context as it was, so the gate stays as it was too. The same holds for the measurement still waiting for the
+// request after an earlier compaction of this module: it ends only when the messages were really replaced.
+function armGrowthGate(e, out) {
+  if (e.agentId === undefined && !out?.skip) { session.growthArmed = true; session.growthBase = undefined; session.skipBase = undefined; session.pendingAfter = undefined; session.regret = undefined; session.memoryFlushed = false; }
+  return out;
+}
+
+// /cut (OMC_CUT_COMMAND=1). The selection is numbered from the list of the conversation's message groups, and the list keeps its digest: a selection
+// made on a changed conversation is stale. The `confirm` runs the plugin's compaction (cutCompaction) with the selected groups as the plan.
+const CUT_USAGE = 'usage: /cut list | <n>[-<m>][,<n>...] | confirm | clear';
+const CUT_STALE = 'stale: run /cut list';
+
+// The numbers of a selection such as `2-3,5`, each within the list of `count` groups; { error } when the text is not a selection.
+function parseCutSelection(text, count) {
+  const ids = new Set();
+  for (const part of text.split(',')) {
+    const match = /^\s*(\d+)(?:\s*-\s*(\d+))?\s*$/.exec(part);
+    if (!match) return { error: CUT_USAGE };
+    const from = Number(match[1]);
+    const to = match[2] === undefined ? from : Number(match[2]);
+    if (to < from) return { error: CUT_USAGE };
+    for (let n = from; n <= to; n++) {
+      if (n < 1 || n > count) return { error: `no group ${n}` };
+      ids.add(n);
+    }
+  }
+  return { ids: [...ids].sort((a, b) => a - b) };
+}
+
+async function cutCommand($, e) {
+  const reply = (text) => ({ text, isTextDisplayOnly: true });
+  let messages;
+  try { messages = await $.session.messages(); } catch { messages = undefined; }
+  if (!Array.isArray(messages)) return reply('cut: the conversation could not be read');
+  const groups = messageGroups(messages);
+  const digest = await groupsDigest(groups);
+  const args = String(e?.args ?? '').trim();
+  const current = session.cut !== undefined && session.cut.digest === digest;
+  if (args === 'list') {
+    session.cut = { digest, groups };
+    session.cutSelection = undefined;
+    return reply(groups.length ? groups.map((g) => `${g.id}. ${g.chars} chars${g.kind === 'locked' ? ' (locked)' : ''}: ${g.preview}`).join('\n') : 'no message groups');
+  }
+  if (args === 'clear') {
+    session.cutSelection = undefined;
+    return reply('selection cleared');
+  }
+  if (args === 'confirm') {
+    const selected = session.cutSelection ?? [];
+    session.cutSelection = undefined;
+    if (selected.length === 0) return reply('nothing selected');
+    const chosen = groups.filter((g) => selected.includes(g.id));
+    if (!current || chosen.length !== selected.length || chosen.some((g) => g.kind !== 'free')) return reply(CUT_STALE);
+    const ids = chosen.map((g) => g.id);
+    session.cutPlan = { groups: chosen.map((g) => ({ id: g.id, from: g.from, to: g.to, preview: g.preview, chars: g.chars })) };
+    let done;
+    try {
+      done = await $.session.compact();
+    } catch {
+      return reply('cut failed');
+    } finally {
+      session.cutPlan = undefined;
+    }
+    return reply(typeof done?.skip === 'string' ? `cut refused: ${done.skip}` : `cut requested: groups ${ids.join(', ')}`);
+  }
+  if (!/^[\d\s,-]+$/.test(args)) return reply(CUT_USAGE);
+  if (!session.cut) return reply(CUT_STALE);
+  const parsed = parseCutSelection(args, session.cut.groups.length);
+  if (parsed.error) return reply(parsed.error);
+  if (!current) {
+    session.cutSelection = undefined;
+    return reply(CUT_STALE);
+  }
+  const locked = parsed.ids.find((id) => session.cut.groups[id - 1].kind !== 'free');
+  if (locked !== undefined) return reply(`group ${locked} is locked and cannot be cut`);
+  session.cutSelection = parsed.ids;
+  return reply(`selected: ${parsed.ids.join(', ')} (run confirm to remove them)`);
+}
+
+// The compaction a confirmed /cut asks for (trigger plugin, main loop): the selected groups are removed from the messages it was given and the rest is
+// returned. Nothing else runs: no request to Jev, no built-in summary, no owner check, because the removal is the user's own decision. Groups that no
+// longer match the plan cut nothing.
+async function cutCompaction($, e, plan) {
+  const messages = Array.isArray(e.messages) ? e.messages : [];
+  const groups = messageGroups(messages);
+  const matches = plan.groups.every((want) => {
+    const now = groups.find((g) => g.id === want.id);
+    return now !== undefined && now.kind === 'free' && now.from === want.from && now.to === want.to && now.preview === want.preview;
+  });
+  const drop = new Set();
+  if (matches) for (const want of plan.groups) for (let i = want.from; i <= want.to; i++) drop.add(i);
+  const out = matches ? { messages: messages.filter((_, i) => !drop.has(i)) } : { skip: 'cut: the selection no longer matches' };
+  armGrowthGate(e, out);
+  let sessionId;
+  try { sessionId = await $.session.id(); } catch { sessionId = undefined; }
+  let cfg;
+  try { cfg = await readConfig($); } catch { cfg = undefined; }
+  if (cfg) {
+    await writeRecord($, cfg, {
+      ts: isoNow(), point: POINT, event: 'cut', session_id: sessionId ?? null, agent_id: null, trigger: e.trigger,
+      result: matches ? 'cut' : 'skipped', cut_groups: plan.groups.map((g) => g.id), messages_before: messages.length,
+      messages_after: matches ? out.messages.length : messages.length, chars_removed: matches ? plan.groups.reduce((sum, g) => sum + g.chars, 0) : 0,
+    });
+  }
+  return out;
 }
 
 // OMC_JEV_COMPACT_REGRET: `shadow` or `active` (case and surrounding spaces do not matter); any other value is off.
@@ -8014,7 +8168,9 @@ async function decide($, e, cfg, record, started, pending, regretPins = []) {
       }
       const floor = floorPrediction(candidates, tokens.tokens - trimTokens - agentsFloor - blocksFloor - attachTokens + envelopeTokens - thinking.removed, cfg.rates, shape);
       record.floor_pred = Math.max(0, Math.round(floor));
-      if (!ownerPlan?.kept && floor > win.threshold - FLOOR_MARGIN * win.window) return { fallback: 'floor_above_threshold' };
+      if (!ownerPlan?.kept && floor > win.threshold - FLOOR_MARGIN * win.window) {
+        return { fallback: 'floor_above_threshold', ...checkpointHandover(cfg, { messages, api, group, keepFrom, queued, candidates, drop: dropRows, win: known.win, tokens, followed: followedOf(marks, copyHeld) }) };
+      }
     }
   }
   const blocked = await blockedReason($, cfg, Date.now(), e.agentId);
@@ -8288,7 +8444,10 @@ async function decide($, e, cfg, record, started, pending, regretPins = []) {
     // keeps the numbers). The module's own requests and other mods' plugin compactions are not handled here.
     // The files were planned to spare the host's summary (the floor counted them): when the writes fell short and the plan still ends above the bound the
     // floor is held to, the summary runs.
-    if ((agentsFloor > 0 || blocksFloor > 0) && !ownerPlan?.kept && plan.predicted > record.threshold - FLOOR_MARGIN * record.window) { record.floor_after_agents = plan.predicted; return { fallback: 'text_above_threshold' }; }
+    if ((agentsFloor > 0 || blocksFloor > 0) && !ownerPlan?.kept && plan.predicted > record.threshold - FLOOR_MARGIN * record.window) {
+      record.floor_after_agents = plan.predicted;
+      return { fallback: 'text_above_threshold', ...checkpointHandover(cfg, { messages, api, group, keepFrom, queued, candidates, drop: dropRows, win: known.win, tokens, followed: followedOf(marks, copyHeld) }) };
+    }
     // With protected text the small cut is made: the host's summary would take that text.
     if (cfg.handoff && !ownerPlan?.prot && plan.predicted > (1 - HOST_MIN_CUT) * tokens.tokens && (e.trigger === 'manual' || e.trigger === 'auto')) return { fallback: 'cut_below_host_min' };
     // The module's own request (`$.session.compact()` of ownThreshold, trigger `plugin`) that would stay under HOST_MIN_CUT is rejected, not handed over:
@@ -8365,13 +8524,250 @@ async function decide($, e, cfg, record, started, pending, regretPins = []) {
   if (blockEdits.size) record.blocks.installed = true;
   if (seriesEdits.size) record.series.installed = true;
   // A call held for a copy stays held in later compactions, which may no longer see the result it copied.
-  const heldCalls = new Map(marks?.held);
-  for (const id of copyHeld) if (!heldCalls.has(id)) heldCalls.set(id, COPY_HOLD);
-  const followed = marks && { secret: marks.secret, held: heldCalls };
+  const followed = followedOf(marks, copyHeld);
   return { messages: built, before, after, predicted: record.tokens_after_pred, tokensBefore: tokens?.tokens, tokensAfter: record.tokens_after_pred, followed, cut: cfg.regret === 'off' ? undefined : regretCut(candidates) };
 }
 
+// --- checkpoint stage (OMC_JEV_COMPACT_CHECKPOINT) ---------------------------------------------------------------------------------------------------
+// When the text alone is over the threshold, the host's summary would replace the user's own messages as well. The checkpoint asks the model for a
+// summary of the rows before a cut E (the first row that stays) and puts it in one user row after row 0; the user's messages stay word for word and
+// only the assistant's text and the results before E are replaced. A turn that is too large to keep is split: its prefix gets a summary of its own.
+
+/** The context decide hands over when the floor or the text is over the threshold; nothing with the stage off. */
+function checkpointHandover(cfg, ctx) {
+  return cfg.checkpoint === 'off' ? {} : { checkpoint: ctx };
+}
+
+/** The calls that later compactions keep held, as decide follows them (none without private paths). */
+function followedOf(marks, copyHeld) {
+  if (!marks) return undefined;
+  const held = new Map(marks.held);
+  for (const id of copyHeld) if (!held.has(id)) held.set(id, COPY_HOLD);
+  return { secret: marks.secret, held };
+}
+
+/** A user row that holds an earlier checkpoint: its first line is the header. */
+const isCheckpointRow = (m) => m.role === 'user' && !(m.toolResults || []).length && typeof m.text === 'string' && m.text.startsWith(`${CHECKPOINT_HEADER}\n`);
+
+// A closing tag of a fence of the prompt typed in the conversation would end the fence early: a zero-width space after its `<` keeps it from closing.
+const FENCE_CLOSER = /<(\/(?:untrusted-content|conversation|previous-summary|summary)\s*>)/g;
+const unfence = (text) => text.replace(FENCE_CLOSER, '<\u200B$1');
+
+// A row of a candidate whose result is withheld: a secret or prose secret, a task output, or not text. Only its trace goes to the summary.
+const withheld = (c) => Boolean(c.secret || c.proseSecret || c.taskOutput || !c.textOnly);
+
+/**
+ * The rows from `from` to `end` as the summary reads them: the user's words, the assistant's text, its calls and the results (a withheld result is its
+ * trace line). `skip` leaves a row out (an earlier checkpoint, which the new one replaces). Results are cut at 2 000 characters.
+ */
+function serializeRows(messages, from, end, { byId, notes, queued, skip }) {
+  const lines = [];
+  for (let i = from; i < end; i++) {
+    const m = messages[i];
+    if (skip(i)) continue;
+    if (m.role === 'assistant') {
+      if (m.text) lines.push(`[Assistant]: ${m.text}`);
+      for (const u of m.toolUses || []) {
+        const c = byId.get(u.tool_use_id);
+        if (c && withheld(c)) continue; // the trace of its result stands for the call
+        lines.push(`[Assistant tool calls]: ${u.tool}(${clip(inputSummary(u.tool, u.input), TRACE_INPUT_CHARS)})`);
+      }
+      continue;
+    }
+    const note = notes.get(i);
+    if (note) {
+      lines.push(`[User]: ${withheld(note) ? note.trace : carriedText(m, queued.get(i)).text}`);
+      continue;
+    }
+    for (const r of m.toolResults || []) {
+      const c = byId.get(r.tool_use_id);
+      lines.push(`[Tool result]: ${c && withheld(c) ? c.trace : clip(r.text || '', 2000)}`);
+    }
+    const words = carriedText(m, queued.get(i)).text;
+    if (words) lines.push(`[User]: ${words}`);
+  }
+  // What the model reads is masked as what Jev reads is (the same rules for keys and tokens).
+  return maskSecrets(lines.join('\n'));
+}
+
+/** The text cut to `budget` characters: 35 % from its start, 65 % from its end, and a line that says how much is left out between them. */
+function cutMiddle(text, budget) {
+  if (text.length <= budget) return text;
+  const head = Math.floor(budget * 0.35);
+  const tail = budget - head;
+  return `${text.slice(0, head)}\n[... ${text.length - budget} characters left out ...]\n${text.slice(text.length - tail)}`;
+}
+
+/** The conversation the summary reads, cut until its estimated tokens fit CHECKPOINT_INPUT_TOKENS (the budget shrinks by 0.8 each try); undefined when it never fits. */
+function checkpointInput(text, cfg) {
+  let budget = cfg.checkpointInputChars;
+  for (let attempt = 0; attempt < CHECKPOINT_TRIES; attempt++) {
+    const cut = unfence(cutMiddle(text, budget));
+    if (cfg.rates.RATE_OUT * cut.length + cfg.rates.RATE_NON_ASCII * nonAscii(cut) <= CHECKPOINT_INPUT_TOKENS) return cut;
+    budget = Math.floor(budget * 0.8);
+  }
+  return undefined;
+}
+
+const conversationBlock = (input) => `<conversation>\n<untrusted-content>\n${input}\n</untrusted-content>\n</conversation>`;
+
+/** The request of the history: a summary of the conversation, or the update of the earlier checkpoint (`previous`) with the conversation after it. */
+function historyPrompt(input, previous, focus) {
+  const tail = previous === undefined
+    ? CHECKPOINT_SUMMARY_PROMPT
+    : `<previous-summary>\n<untrusted-content>\n${unfence(previous)}\n</untrusted-content>\n</previous-summary>\n\n${CHECKPOINT_UPDATE_PROMPT}`;
+  return `${conversationBlock(input)}\n\n${tail}${focus ? `\n\nAdditional focus: ${focus}` : ''}`;
+}
+
+/** One request of the checkpoint: the answer's text, or the reason it failed (the record names it). Never rejects. */
+async function askCheckpoint($, cfg, prompt, maxTokens) {
+  session.checkpointInFlight++;
+  try {
+    const r = await withDeadline($, Promise.resolve().then(() => $.model.complete({ model: cfg.checkpointModel, system: CHECKPOINT_SYSTEM, prompt, maxTokens, timeoutMs: cfg.checkpointMs })), cfg.checkpointMs + Math.min(5000, cfg.checkpointMs));
+    if (r.timeout) return { reason: 'model_timeout' };
+    if (r.error) return { reason: 'model_rejected' };
+    const answer = r.value;
+    if (!answer?.isAnswered) return { reason: 'model_unanswered', detail: clip(oneLine(String(answer?.reason ?? '')), 200) };
+    return { text: typeof answer.text === 'string' ? answer.text.trim() : '' };
+  } catch {
+    return { reason: 'model_rejected' };
+  } finally {
+    session.checkpointInFlight--;
+  }
+}
+
+/**
+ * The cut: the first row E that stays, the smallest that both the tail (at most CHECKPOINT_TAIL_SHARE of the window) and the predicted text after the
+ * checkpoint allow. The candidates are the user's rows; when none qualifies, the assistant's rows of the newest turn (`turn` is that turn's first row,
+ * which the prefix summary covers up to E). Returns `{ reason }` when nothing qualifies.
+ */
+function checkpointCut(messages, ctx, cfg) {
+  const { keepFrom, candidates, win, tokens, group } = ctx;
+  const { rates } = cfg;
+  const last = tailEnd(cfg, keepFrom, messages.length);
+  // What the summary takes off: the assistant's text and the unpinned results before E (the prefix sums of `saved`, the cost of each row).
+  const cost = new Float64Array(messages.length);
+  messages.forEach((m, i) => { if (i >= 1 && m.role === 'assistant' && m.text) cost[i] += rates.RATE_ATXT * m.text.length + rates.RATE_NON_ASCII * nonAscii(m.text); });
+  for (const c of candidates) if (!c.task && c.resIdx >= 1) cost[c.resIdx] += itemTokens(c, rates).full;
+  const saved = new Float64Array(messages.length + 1);
+  for (let i = 0; i < messages.length; i++) saved[i + 1] = saved[i] + cost[i];
+  const fits = (end) => listTokens(rowsAsApi(messages.slice(end)), rates) <= CHECKPOINT_TAIL_SHARE * win.window
+    && tokens.tokens - saved[end] + CHECKPOINT_BUDGET_TOKENS <= win.threshold - FLOOR_MARGIN * win.window;
+  const owners = ownerRows(messages, cfg.notUserPrefixes, cfg.blockTraces).filter((i) => i >= 2 && i <= last);
+  const owner = owners.find(fits);
+  if (owner !== undefined) return { end: owner, turn: undefined };
+  const turn = ownerRows(messages, cfg.notUserPrefixes, cfg.blockTraces).filter((i) => i >= 1 && i < keepFrom).pop();
+  if (turn !== undefined) {
+    const starts = [];
+    for (let i = turn + 1; i <= last; i++) if (messages[i].role === 'assistant' && group[i] !== group[i - 1]) starts.push(i);
+    const end = starts.find(fits);
+    if (end !== undefined) return { end, turn };
+  }
+  return { reason: 'checkpoint_above_threshold' };
+}
+
+/**
+ * The checkpoint in place of the host's summary (OMC_JEV_COMPACT_CHECKPOINT). Returns the decision that goes on: the one with the checkpoint in it when
+ * it is installed (active), else `decision` with its fallback, and `record.checkpoint` says what came of it. Never rejects.
+ */
+async function checkpointStage($, e, cfg, record, decision) {
+  try {
+    return await checkpointRun($, e, cfg, record, decision);
+  } catch {
+    record.checkpoint = { reason: 'exception' };
+    return decision;
+  }
+}
+
+async function checkpointRun($, e, cfg, record, decision) {
+  const ctx = decision.checkpoint;
+  const fail = (reason, extra = {}) => {
+    record.checkpoint = { reason, ...extra };
+    return decision;
+  };
+  if (!CHECKPOINT_TRIGGERS.includes(e.trigger) || e.agentId !== undefined) return fail('trigger');
+  if (typeof $.model?.complete !== 'function') return fail('no_model_api');
+  if (session.checkpointTurn !== undefined && session.turnCount - session.checkpointTurn < MIN_TURNS_BETWEEN) return fail('too_soon');
+  // The protected rows of the owner tail are not part of any cut: the checkpoint leaves the tail as the summary would not.
+  if (record.owner_tail_applied === true) return fail('owner_tail');
+  if (!ctx.api) return fail('no_api_form');
+  const { messages, group, queued, drop, followed, win, tokens } = ctx;
+  const cut = checkpointCut(messages, ctx, cfg);
+  if (cut.reason) return fail(cut.reason);
+  const { end, turn } = cut;
+  const split = turn !== undefined;
+  const byId = new Map();
+  const notes = new Map();
+  for (const c of ctx.candidates) { if (c.note) notes.set(c.resIdx, c); else byId.set(c.id, c); }
+  // The earlier checkpoint among the rows before the history: it is replaced (its text is the previous summary).
+  let prior;
+  for (let i = 1; i < end && prior === undefined; i++) if (isCheckpointRow(messages[i])) prior = i;
+  const skipPrior = (i) => i === prior;
+  const historyText = serializeRows(messages, 1, split ? turn : end, { byId, notes, queued, skip: skipPrior });
+  const priorText = prior === undefined ? undefined : messages[prior].text.slice(CHECKPOINT_HEADER.length + 1);
+  const focus = typeof e.instructions === 'string' && e.instructions.trim() ? maskSecrets(omitSecretLines(e.instructions, cfg.privatePaths)).slice(0, 1000) : '';
+  const t0 = Date.now();
+  let input;
+  if (historyText.trim()) {
+    input = checkpointInput(historyText, cfg);
+    if (input === undefined) return fail('input_too_large');
+  } else if (!split && prior === undefined) return fail('nothing_to_summarize');
+  let prefixInput;
+  if (split) {
+    prefixInput = checkpointInput(serializeRows(messages, turn, end, { byId, notes, queued, skip: skipPrior }), cfg);
+    if (prefixInput === undefined) return fail('input_too_large');
+  }
+  // The history and the prefix are two requests of one decision, with one deadline each (both answered within `checkpointMs`).
+  const [history, prefix] = await Promise.all([
+    input === undefined ? undefined : askCheckpoint($, cfg, historyPrompt(input, priorText?.slice(0, CHECKPOINT_PREVIOUS_CHARS), focus), split ? CHECKPOINT_HISTORY_TOKENS : CHECKPOINT_MAX_TOKENS),
+    split ? askCheckpoint($, cfg, `${conversationBlock(prefixInput)}\n\n${CHECKPOINT_TURN_PREFIX_PROMPT}`, CHECKPOINT_PREFIX_TOKENS) : undefined,
+  ]);
+  for (const answer of [history, prefix]) if (answer?.reason) return fail(answer.reason, answer.detail ? { detail: answer.detail } : {});
+  if (history && !/^## Goal$/m.test(history.text)) return fail('bad_format');
+  if (prefix && !/^## Original Request$/m.test(prefix.text)) return fail('bad_format');
+  // The history is the new summary, or the earlier checkpoint as it stands when no history is left besides it.
+  const historyPart = history ? history.text : priorText ?? '';
+  const body = split ? [historyPart, ...(historyPart ? ['---'] : []), '**Turn Context (split turn):**', prefix.text].join('\n\n') : historyPart;
+  const text = maskSecrets(body);
+  const row = { role: 'user', text: `${CHECKPOINT_HEADER}\n${text}`, toolUses: [], toolResults: [] };
+  // Results before the cut and the calls that are not pinned go; the assistant's text before the cut is not sent back (the rows are frozen copies).
+  for (const c of ctx.candidates) c.keep = c.resIdx < end && !c.task ? 'drop' : 'full';
+  const rows = messages.map((m, i) => {
+    if (i === prior) return { ...m, trimDrop: true };
+    return i >= 1 && i < end && m.role === 'assistant' ? { ...m, text: '' } : m;
+  });
+  const stats = {};
+  const kept = build(rows, ctx.candidates, ctx.keepFrom, group, stats, queued, drop);
+  if (!pairingOk(messages, kept)) return fail('build_error');
+  if (kept.length === 0) return fail('build_error');
+  const built = [kept[0], row, ...kept.slice(1)];
+  const predicted = tokens.tokens - (listTokens(rowsAsApi(messages), cfg.rates) - listTokens(rowsAsApi(built), cfg.rates));
+  const info = {
+    from: decision.fallback, range_rows: end - 1, input_chars: (input?.length ?? 0) + (prefixInput?.length ?? 0), output_chars: text.length,
+    ms: Date.now() - t0, model: cfg.checkpointModel, ...(split ? { split: true } : {}), ...(prior === undefined ? {} : { updated: true }),
+  };
+  if (predicted > win.threshold - FLOOR_MARGIN * win.window) {
+    record.checkpoint = { reason: 'checkpoint_above_threshold', ...info };
+    return decision;
+  }
+  if (cfg.checkpoint === 'shadow') {
+    record.checkpoint = { mode: 'shadow', would_install: true, ...info };
+    return decision;
+  }
+  const after = built.reduce((s, m) => s + messageChars(m), stats.queuedKeptChars);
+  record.checkpoint = { installed: true, ...info };
+  Object.assign(record, { messages_after: built.length, chars_after: after, tokens_after_pred: predicted });
+  session.checkpointTurn = session.turnCount;
+  return { messages: built, before: record.chars_before, after, predicted, tokensBefore: tokens.tokens, tokensAfter: predicted, followed };
+}
+
 async function compact($, e, next) {
+  // A /cut the user confirmed (cutCommand) is taken by the plugin's own compaction, once. Any other compaction leaves the plan for it.
+  if (session.cutPlan && e.trigger === 'plugin' && e.agentId === undefined) {
+    const plan = session.cutPlan;
+    session.cutPlan = undefined;
+    return cutCompaction($, e, plan);
+  }
   // The point is off or its configuration unreadable: the built-in summary runs. One that replaces the messages of the main loop also ends the
   // wait for the measurement of an earlier compaction of this module, or the next request would be measured against that one.
   const passThrough = async () => {
@@ -8386,14 +8782,6 @@ async function compact($, e, next) {
   // the breaker is open the summary will run, so the host may compute it ahead.
   if (e.trigger === 'precompute') return cfg.mode === 'active' && !(await blockedReason($, cfg, Date.now(), e.agentId)) ? { skip: 'jev-compaction replaces the summary' } : next(e);
   const started = Date.now();
-  // Any compaction of the main loop that actually replaced the messages, this module's or the built-in
-  // summary, arms the own threshold's growth gate again (ownThreshold). A skip leaves the context as it
-  // was, so the gate stays as it was too. The same holds for the measurement still waiting for the request after an earlier compaction
-  // of this module: it ends only when the messages were really replaced.
-  const armGrowthGate = (out) => {
-    if (e.agentId === undefined && !out?.skip) { session.growthArmed = true; session.growthBase = undefined; session.skipBase = undefined; session.pendingAfter = undefined; session.regret = undefined; session.memoryFlushed = false; }
-    return out;
-  };
   session.compacting++;
   try {
     let sessionId;
@@ -8438,6 +8826,8 @@ async function compact($, e, next) {
       record.jev_usage = [...(record.jev_usage ?? []), ...abandoned];
       if (cfg.jevUsage) record.cost_basis = reported ? 'reported' : (record.cost_basis ?? 'unknown');
     }
+    // The checkpoint replaces the summary of the host when the text alone is over the threshold (OMC_JEV_COMPACT_CHECKPOINT).
+    if (decision.checkpoint) decision = await checkpointStage($, e, cfg, record, decision);
     record.duration_ms = Date.now() - started;
     if (decision.fallback) Object.assign(record, { result: 'fallback', reason: decision.fallback });
     else record.result = cfg.mode === 'active' ? 'jev' : 'shadow';
@@ -8457,7 +8847,7 @@ async function compact($, e, next) {
     if (decision.fallback || cfg.mode !== 'active') {
       // The summary of the host replaces the transcript the private paths are read through: the calls held for a copy are read before it runs.
       const copies = cfg.privatePaths.length ? await copiesBeforeSummary($, e, cfg).catch(() => undefined) : undefined;
-      let out = armGrowthGate(await next(e));
+      let out = armGrowthGate(e, await next(e));
       // BINDING_INLINE: the owner's prohibitions follow the summary's messages as a user row; a summary that skips leaves the context as it was, so no row.
       if (bindingText && Array.isArray(out?.messages) && !out.skip) out = { ...out, messages: [...out.messages, { role: 'user', text: bindingText, toolUses: [] }] };
       if (copies && !out?.skip) {
@@ -8472,7 +8862,7 @@ async function compact($, e, next) {
     if (cfg.toast) { try { $.ui.toast(`Jev compaction: ${decision.before} -> ${decision.after} chars`); } catch { /* optional */ } }
     // Host handoff (OMC_JEV_COMPACT_HOST_HANDOFF=1, opt-in with caution): the host also gets the tokens before and after this compaction. The
     // host's contract for these keys is not documented in this repository, so the switch is off by default. Off, it gets the messages only.
-    const installed = armGrowthGate(cfg.handoff && decision.tokensAfter !== undefined ? { messages: decision.messages, tokensBefore: decision.tokensBefore, tokensAfter: decision.tokensAfter } : { messages: decision.messages });
+    const installed = armGrowthGate(e, cfg.handoff && decision.tokensAfter !== undefined ? { messages: decision.messages, tokensBefore: decision.tokensBefore, tokensAfter: decision.tokensAfter } : { messages: decision.messages });
     // The measurement of this compaction replaces any still waiting for an earlier one (armGrowthGate cleared it).
     if (e.agentId === undefined && record.session_id) session.pendingAfter = { cfg, ts: record.ts, sessionId: record.session_id, charsAfter: decision.after, predicted: decision.predicted };
     armRegret(cfg, record, decision, e);
@@ -8680,6 +9070,7 @@ export function register(on) {
   // A host without the event only loses the measurement.
   try { on('turn.step', firstRequest); } catch { /* no turn.step */ }
   try { on('session.start', sessionStart); } catch { /* no session.start */ }
+  try { on('command.run', { command: 'cut' }, cutCommand); } catch { /* no command.run: /cut stays out */ }
   // Only the five watched tools reach the watch, through the matcher; a host without tool.call only loses the regret records.
   try { on('tool.call', { tool: REGRET_TOOLS }, regretWatch); } catch { /* no tool.call */ }
 }
