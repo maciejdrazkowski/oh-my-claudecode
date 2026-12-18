@@ -1,3 +1,64 @@
+# oh-my-claudecode v5.17.0: accounts list in, checkpoint before a, mask credential patterns
+
+## Release Notes
+
+Release with **4 new features** across **4 merged PRs**.
+
+### Highlights
+
+- **feat(provider): accounts list in the profile with strict entry validation** (#5634)
+- **feat(jev): checkpoint before a Jev compaction under OMC_JEV_CHECKPOINT** (#5647)
+- **feat(hooks): mask credential patterns in tool results behind OMC_REDACT_TOOL_OUTPUT** (#5616)
+- **feat(hooks): block main-session writes outside plan roots while planning** (#5606)
+
+### New Features
+
+- **feat(provider): accounts list in the profile with strict entry validation** (#5634)
+- **feat(jev): checkpoint before a Jev compaction under OMC_JEV_CHECKPOINT** (#5647)
+- **feat(hooks): mask credential patterns in tool results behind OMC_REDACT_TOOL_OUTPUT** (#5616)
+- **feat(hooks): block main-session writes outside plan roots while planning** (#5606)
+
+### Stats
+
+- **4 PRs merged** | **4 new features** | **0 bug fixes** | **0 security/hardening improvements** | **0 other changes**
+
+# oh-my-claudecode v5.16.0: add OMC_ENABLE_TOOLS opt-in, snapshot dirty worktrees, start the first
+
+## Release Notes
+
+Release with **11 new features**, **2 other changes** across **13 merged PRs**.
+
+### Highlights
+
+- **feat: add OMC_ENABLE_TOOLS opt-in tool groups and shared tool helpers** (#5605)
+- **feat(guardrails): snapshot dirty worktrees before destructive git and removals** (#5622)
+- **feat(task-list): start the first pending task when no task is in progress** (#5642)
+- **feat(provider): classify account responses for the gate** (#5636)
+- **feat(provider): account pool core with sticky selection and soft pin** (#5635)
+
+### New Features
+
+- **feat: add OMC_ENABLE_TOOLS opt-in tool groups and shared tool helpers** (#5605)
+- **feat(guardrails): snapshot dirty worktrees before destructive git and removals** (#5622)
+- **feat(task-list): start the first pending task when no task is in progress** (#5642)
+- **feat(provider): classify account responses for the gate** (#5636)
+- **feat(provider): account pool core with sticky selection and soft pin** (#5635)
+- **feat(model-overlay): add the opt-in model behavior overlay** (#5627)
+- **feat(jev): add OMC_JEV_DIAG diagnostic log for resolver requests** (#5646)
+- **feat(tools): group search and LSP output by directory and file behind OMC_GROUPED_OUTPUT** (#5615)
+- **feat(cli): add omc tasks to show the agent task lists** (#5652)
+- **feat(provider): record retry and rate-limit headers of proxy answers** (#5633)
+- **feat(persistent-mode): opt-in Stop background-wait release and context output** (#5593)
+
+### Other Changes
+
+- **Gate SubagentStop on a VERDICT field behind OMC_VERDICT_GATE** (#5611)
+- **Take graph node route from ROUTE/SCORE output behind OMC_GRAPH_OUTPUT_ROUTE** (#5610)
+
+### Stats
+
+- **13 PRs merged** | **11 new features** | **0 bug fixes** | **0 security/hardening improvements** | **2 other changes**
+
 # oh-my-claudecode v5.15.0: checkpoint stage replaces, read the agent
 
 ## Release Notes

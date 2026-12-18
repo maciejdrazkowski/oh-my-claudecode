@@ -1297,6 +1297,32 @@ async function main() {
       } catch { /* never breaks the hook */ }
     }
 
+    // On-request handoff (opt-in OMC_HANDOFF=1): a successful write of the handoff file records the marker that a later /clear injects.
+    if (process.env.OMC_HANDOFF === '1' && structuredWriteSuccess) {
+      try {
+        const { recordHandoffWrite } = await import(pathToFileURL(join(__dirname, 'lib', 'handoff-inject.mjs')).href);
+        recordHandoffWrite(await resolveOmcStateRoot(directory), {
+          sessionId: data.session_id || data.sessionId || '',
+          directory,
+          filePath: toolInput.file_path || toolInput.path || '',
+        });
+      } catch { /* best-effort: never breaks the hook */ }
+    }
+
+    // Plan pointer (opt-in OMC_PLAN_REMINDER=1): the plan that ExitPlanMode names, or a Write or Edit of a plan file, is tied to this project.
+    if (process.env.OMC_PLAN_REMINDER === '1') {
+      try {
+        const { recordPlanPointer } = await import(pathToFileURL(join(__dirname, 'lib', 'plan-reminder.mjs')).href);
+        recordPlanPointer(await resolveOmcStateRoot(directory), {
+          directory,
+          sessionId: data.session_id || data.sessionId || '',
+          toolName,
+          toolInput,
+          toolResponse: rawResponse,
+        });
+      } catch { /* best-effort: never breaks the hook */ }
+    }
+
     // Update session statistics
     const toolCount = updateStats(toolName, sessionId);
 
