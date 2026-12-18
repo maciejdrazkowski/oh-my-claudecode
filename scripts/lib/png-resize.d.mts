@@ -9,3 +9,11 @@ export function pngSize(bytes: Uint8Array): { width: number; height: number } | 
 export function decodePng(bytes: Uint8Array): RgbaImage | null;
 export function encodePng(image: RgbaImage): Buffer;
 export function resizeRgba(image: RgbaImage, maxSide: number): RgbaImage;
+export function imageMaxPx(raw: string | undefined): number;
+export function downscaledReadInput(options: {
+  toolName: string;
+  toolInput: unknown;
+  cwd?: string;
+  stateDir: string | undefined;
+  env?: Record<string, string | undefined>;
+}): Record<string, unknown> | null;

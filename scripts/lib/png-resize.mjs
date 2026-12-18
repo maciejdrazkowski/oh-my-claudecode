@@ -4,6 +4,9 @@
 // file that is not a PNG, decodes to null, so a caller leaves it as it is. encodePng writes RGBA pixels back as an 8-bit PNG.
 // resizeRgba shrinks pixels by box averaging, so a downscaled screenshot keeps its text readable.
 
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import { deflateSync, inflateSync } from 'node:zlib';
 
 const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
@@ -11,6 +14,10 @@ const SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const SAMPLES = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
 // A decoded image is capped so that a hostile header cannot ask for a huge buffer.
 const MAX_PIXELS = 40_000_000;
+// The longer side a downscaled screenshot gets (OMC_IMAGE_MAX_PX). The default stays until the image probe decides it.
+const DEFAULT_MAX_PX = 768;
+const MIN_MAX_PX = 64;
+const MAX_MAX_PX = 8000;
 
 const CRC_TABLE = new Uint32Array(256);
 for (let n = 0; n < 256; n++) {
@@ -185,4 +192,45 @@ export function resizeRgba(image, maxSide) {
     }
   }
   return { width: nw, height: nh, data: out };
+}
+
+/** The longer side of a downscaled image from OMC_IMAGE_MAX_PX: an integer from 64 to 8000; any other value is the default, 768 px. */
+export function imageMaxPx(raw) {
+  const text = String(raw ?? '').trim();
+  if (!/^\d+$/.test(text)) return DEFAULT_MAX_PX;
+  const value = Number(text);
+  return value >= MIN_MAX_PX && value <= MAX_MAX_PX ? value : DEFAULT_MAX_PX;
+}
+
+/**
+ * The PreToolUse input of a full Read of a PNG whose longer side is above OMC_IMAGE_MAX_PX: the same input with `file_path` pointing at a copy
+ * with that bound, written under `<stateDir>/images/<sha12>.png` (sha12 of the bound and the bytes; an existing copy is reused). Null for
+ * everything else: the switch (OMC_IMAGE_DOWNSCALE=1) is off, the tool is not Read, the read is targeted (offset or limit), the file is not a PNG
+ * this module reads, it is within the bound, or it cannot be read or written. Other formats are never changed.
+ */
+export function downscaledReadInput({ toolName, toolInput, cwd, stateDir, env = process.env }) {
+  if (env.OMC_IMAGE_DOWNSCALE !== '1' || toolName !== 'Read' || !stateDir) return null;
+  const input = toolInput && typeof toolInput === 'object' ? toolInput : {};
+  if (typeof input.file_path !== 'string' || input.file_path === '' || input.offset !== undefined || input.limit !== undefined) return null;
+  const source = isAbsolute(input.file_path) ? input.file_path : resolve(cwd || process.cwd(), input.file_path);
+  try {
+    const bytes = readFileSync(source);
+    const size = pngSize(bytes);
+    const maxPx = imageMaxPx(env.OMC_IMAGE_MAX_PX);
+    if (!size || Math.max(size.width, size.height) <= maxPx) return null;
+    const image = decodePng(bytes);
+    if (!image) return null;
+    const sha12 = createHash('sha256').update(`${maxPx}\n`).update(bytes).digest('hex').slice(0, 12);
+    const dir = join(stateDir, 'images');
+    const target = join(dir, `${sha12}.png`);
+    if (!existsSync(target)) {
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const temp = `${target}.${process.pid}.tmp`;
+      writeFileSync(temp, encodePng(resizeRgba(image, maxPx)), { mode: 0o600 });
+      renameSync(temp, target);
+    }
+    return { ...input, file_path: target };
+  } catch {
+    return null;
+  }
 }
