@@ -1,6 +1,7 @@
 /**
- * Watch state and the watch gate for verify-pr. The gate is a Monitor-driven loop: every 120 s it reads the PR
- * head and prints only `resync <sha>` (a new head to verify) or `stop <merged|closed>`. Silence starts no turn.
+ * Watch state and the watch gate for verify-pr. The gate is a Monitor-driven loop: every poll interval (120 s, or
+ * OMC_VERIFY_PR_WATCH_INTERVAL_S) it reads the PR head and prints only `resync <sha>` (a new head to verify) or
+ * `stop <merged|closed>`. Silence starts no turn. A stop removes the state file.
  *
  * State lives in `<stateDir>/<pr>.json`, written under its file lock. One process owns the gate at a time
  * through `<stateDir>/<pr>.owner.json`; a second gate exits with code 3.
@@ -41,7 +42,7 @@ export interface WatchState {
   /** Heads with a final verdict. A head listed here never gets a second resync. */
   verifiedHeads: VerifiedHead[];
   inFlightHeads: string[];
-  /** Heads read while a round was in flight; the newest one resyncs once the round completes. */
+  /** Heads read while a round was in flight. The gate drops them when it resyncs the current head once the round completes. */
   deferredHeads: string[];
   /** Heads whose one inconclusive retry has been spent. */
   retriedHeads: string[];
