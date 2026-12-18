@@ -15,15 +15,30 @@ import { runGh } from './gh.js';
 export const WATCH_INTERVAL_MS = 120_000;
 export const OWNER_EXIT_CODE = 3;
 
+export const WATCH_VERDICTS = ['merge-ready', 'inconclusive'] as const;
+export type WatchVerdict = (typeof WATCH_VERDICTS)[number];
+
+export interface VerifiedHead {
+  head: string;
+  /** `inconclusive-final` is set once a head has had its one retry and was still inconclusive. */
+  verdict: 'merge-ready' | 'inconclusive-final';
+}
+
 export interface WatchState {
   pr: number;
   registrationNonce: string;
   /** Rounds registered with --watch; the next round is seq + 1 for a round that is not registered. */
   seq: number;
-  verifiedHeads: string[];
+  /** Heads with a final verdict. A head listed here never gets a second resync. */
+  verifiedHeads: VerifiedHead[];
   inFlightHeads: string[];
+  /** Heads read while a round was in flight; the newest one resyncs once the round completes. */
   deferredHeads: string[];
+  /** Heads whose one inconclusive retry has been spent. */
+  retriedHeads: string[];
 }
+
+export type GateAction = { kind: 'none' } | { kind: 'resync'; head: string };
 
 export interface PrFacts {
   state: string;
@@ -40,13 +55,23 @@ export function assertWatchState(value: unknown, pr: number): WatchState {
     && state.pr === pr
     && typeof state.registrationNonce === 'string' && NONCE.test(state.registrationNonce)
     && Number.isInteger(state.seq) && (state.seq as number) >= 0
-    && isShaList(state.verifiedHeads) && isShaList(state.inFlightHeads) && isShaList(state.deferredHeads);
+    && isVerifiedList(state.verifiedHeads) && isShaList(state.inFlightHeads) && isShaList(state.deferredHeads) && isShaList(state.retriedHeads);
   if (!shapeOk) throw new Error(`watch state for PR ${pr} has an invalid shape`);
   return state as WatchState;
 }
 
 function isShaList(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string' && SHA.test(item));
+}
+
+function isVerifiedList(value: unknown): value is VerifiedHead[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'object' && item !== null
+    && typeof item.head === 'string' && SHA.test(item.head)
+    && (item.verdict === 'merge-ready' || item.verdict === 'inconclusive-final'));
+}
+
+function isVerified(state: WatchState, head: string): boolean {
+  return state.verifiedHeads.some((item) => item.head === head);
 }
 
 function statePath(stateDir: string, pr: number): string {
@@ -59,19 +84,24 @@ export function loadWatchState(stateDir: string, pr: number): WatchState | undef
   return assertWatchState(JSON.parse(readFileSync(path, 'utf8')), pr);
 }
 
+function emptyState(pr: number): WatchState {
+  return {
+    pr,
+    registrationNonce: randomBytes(32).toString('hex'),
+    seq: 0,
+    verifiedHeads: [],
+    inFlightHeads: [],
+    deferredHeads: [],
+    retriedHeads: [],
+  };
+}
+
 /** Read-modify-write of one state file under its lock, written atomically. */
 function updateWatchState(stateDir: string, pr: number, change: (state: WatchState) => WatchState): WatchState {
   mkdirSync(stateDir, { recursive: true });
   const path = statePath(stateDir, pr);
   return withFileLockSync(lockPathFor(path), () => {
-    const current = loadWatchState(stateDir, pr) ?? {
-      pr,
-      registrationNonce: randomBytes(32).toString('hex'),
-      seq: 0,
-      verifiedHeads: [],
-      inFlightHeads: [],
-      deferredHeads: [],
-    };
+    const current = loadWatchState(stateDir, pr) ?? emptyState(pr);
     const next = assertWatchState(change(current), pr);
     atomicWriteJsonSync(path, next);
     return next;
@@ -88,45 +118,63 @@ export function registerRound(stateDir: string, pr: number): WatchState {
   return updateWatchState(stateDir, pr, (state) => ({ ...state, seq: state.seq + 1 }));
 }
 
+/**
+ * The gate's decision for one read of an open PR. Pure: returns the action and the state to persist.
+ * One round at a time: a head is resynced only while no round is in flight. A head read during a round is deferred.
+ * When the gate is free, the current head resyncs and the deferred heads are dropped as stale. A verified head never resyncs.
+ */
+export function decideGateAction(state: WatchState, facts: PrFacts): { action: GateAction; next: WatchState } {
+  const head = facts.headRefOid;
+  if (state.inFlightHeads.length > 0) {
+    const known = state.inFlightHeads.includes(head) || isVerified(state, head) || state.deferredHeads.includes(head);
+    return known
+      ? { action: { kind: 'none' }, next: state }
+      : { action: { kind: 'none' }, next: { ...state, deferredHeads: [...state.deferredHeads, head] } };
+  }
+  if (isVerified(state, head)) return { action: { kind: 'none' }, next: state };
+  return {
+    action: { kind: 'resync', head },
+    next: { ...state, inFlightHeads: [head], deferredHeads: [] },
+  };
+}
+
 /** One poll: decides from the PR facts whether a head needs a round. Returns the line to print, or undefined for silence. */
 export function pollWatchGate(stateDir: string, pr: number, facts: PrFacts): string | undefined {
-  if (facts.state === 'MERGED' || facts.state === 'CLOSED') return `stop ${facts.state.toLowerCase()}`;
-  const head = facts.headRefOid;
+  if (facts.state === 'MERGED' || facts.state === 'CLOSED') return `stop ${facts.state === 'MERGED' ? 'merged' : 'closed'}`;
   const outcome: { line?: string } = {};
   updateWatchState(stateDir, pr, (state) => {
-    if (state.verifiedHeads.includes(head) || state.inFlightHeads.includes(head)) return state;
-    if (state.inFlightHeads.length > 0) {
-      // A round is running: the new head waits until complete() frees the gate.
-      return state.deferredHeads.includes(head) ? state : { ...state, deferredHeads: [...state.deferredHeads, head] };
-    }
-    outcome.line = `resync ${head}`;
-    return {
-      ...state,
-      inFlightHeads: [head],
-      deferredHeads: state.deferredHeads.filter((item) => item !== head),
-    };
+    const decided = decideGateAction(state, facts);
+    if (decided.action.kind === 'resync') outcome.line = `resync ${decided.action.head}`;
+    return decided.next;
   });
   return outcome.line;
 }
 
-/** Marks an in-flight head verified; the deferred head is printed by the next poll. */
-export function completeHead(stateDir: string, pr: number, head: string): WatchState {
+/**
+ * Ends one round for a head. A `merge-ready` verdict verifies it. The first `inconclusive` verdict gives the head one
+ * retry (the next poll resyncs it again); the second is final.
+ */
+export function completeHead(stateDir: string, pr: number, head: string, verdict: WatchVerdict = 'merge-ready'): WatchState {
   return updateWatchState(stateDir, pr, (state) => {
     if (!state.inFlightHeads.includes(head)) throw new Error(`head ${head} is not in flight for PR ${pr}`);
-    return {
-      ...state,
-      inFlightHeads: state.inFlightHeads.filter((item) => item !== head),
-      verifiedHeads: state.verifiedHeads.includes(head) ? state.verifiedHeads : [...state.verifiedHeads, head],
-    };
+    const inFlightHeads = state.inFlightHeads.filter((item) => item !== head);
+    if (verdict === 'merge-ready') {
+      return { ...state, inFlightHeads, verifiedHeads: [...state.verifiedHeads, { head, verdict: 'merge-ready' }] };
+    }
+    if (state.retriedHeads.includes(head)) {
+      return { ...state, inFlightHeads, verifiedHeads: [...state.verifiedHeads, { head, verdict: 'inconclusive-final' }] };
+    }
+    return { ...state, inFlightHeads, retriedHeads: [...state.retriedHeads, head] };
   });
 }
 
-/** Gives back the in-flight heads so the next poll resyncs them; with resetCursor the verified heads are forgotten too. */
+/** Gives back the in-flight heads so the next poll resyncs them; with resetCursor the verified and retried heads are forgotten too. */
 export function releaseWatch(stateDir: string, pr: number, options: { resetCursor?: boolean } = {}): WatchState {
   return updateWatchState(stateDir, pr, (state) => ({
     ...state,
     inFlightHeads: [],
     verifiedHeads: options.resetCursor ? [] : state.verifiedHeads,
+    retriedHeads: options.resetCursor ? [] : state.retriedHeads,
   }));
 }
 

@@ -12,7 +12,7 @@ import { checkRound, sha256Hex } from '../../features/verify-pr/check.js';
 import { prepareRound, watchStateDir, type ExecutionMode, EXECUTION_MODES, type PrepareContext } from '../../features/verify-pr/prepare.js';
 import { startContainer, execInContainer, scanArtifacts, removeContainer } from '../../features/verify-pr/container.js';
 import { publishRound } from '../../features/verify-pr/publish.js';
-import { completeHead, releaseWatch, restartWatch, registerRound, runWatchGate } from '../../features/verify-pr/watch.js';
+import { completeHead, releaseWatch, restartWatch, registerRound, runWatchGate, WATCH_VERDICTS, type WatchVerdict } from '../../features/verify-pr/watch.js';
 import { defaultLedgerPath } from '../../features/verification-ledger/ledger.js';
 import { getRuntimePackageVersion } from '../../lib/version.js';
 import { getOmcRoot } from '../../lib/worktree-paths.js';
@@ -160,11 +160,12 @@ export function verifyPrCommand(program: Command): Command {
     .requiredOption('--repo <owner/repo>', 'repository of the PR')
     .option('--once', 'poll one time and exit')
     .option('--start', 'register a new round and print its sequence number')
-    .option('--complete <sha>', 'mark an in-flight head verified')
+    .option('--complete <sha>', 'end the round of an in-flight head')
+    .option('--verdict <verdict>', 'with --complete: merge-ready or inconclusive (one retry, then final)', 'merge-ready')
     .option('--release', 'give the in-flight heads back so the next poll resyncs them')
     .option('--reset-cursor', 'with --release: forget the verified heads too')
     .option('--restart', 'clear the in-flight and deferred heads')
-    .action(guarded(async (pr: string, options: { repo: string; once?: boolean; start?: boolean; complete?: string; release?: boolean; resetCursor?: boolean; restart?: boolean }) => {
+    .action(guarded(async (pr: string, options: { repo: string; once?: boolean; start?: boolean; complete?: string; verdict: string; release?: boolean; resetCursor?: boolean; restart?: boolean }) => {
       const number = Number(pr);
       const stateDir = watchStateDir(getOmcRoot());
       if (options.start) {
@@ -172,7 +173,8 @@ export function verifyPrCommand(program: Command): Command {
         return 0;
       }
       if (options.complete) {
-        completeHead(stateDir, number, options.complete);
+        if (!(WATCH_VERDICTS as readonly string[]).includes(options.verdict)) throw new Error(`--verdict must be one of ${WATCH_VERDICTS.join(', ')}`);
+        completeHead(stateDir, number, options.complete, options.verdict as WatchVerdict);
         return 0;
       }
       if (options.release) {
