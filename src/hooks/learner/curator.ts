@@ -5,13 +5,16 @@
  * State lives under the global OMC state directory, outside every skill directory, so the skill finder never sees it.
  */
 
-import { mkdirSync, readFileSync } from 'fs';
-import { dirname, join } from 'path';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'fs';
+import { createHash } from 'crypto';
+import { basename, dirname, join } from 'path';
 
 import { atomicWriteJsonSync } from '../../lib/atomic-write.js';
 import { getGlobalOmcStatePath } from '../../utils/paths.js';
 
 export type SkillSource = 'extracted' | 'promoted' | 'manual';
+
+const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Usage and policy record of one learned skill, keyed by its absolute path in usage.json. */
 export interface SkillUsageRecord {
@@ -91,4 +94,195 @@ export function recordSkillUsage(paths: string[], now: number): void {
     usage[path] = record;
   }
   writeSkillUsage(usage);
+}
+
+export interface CurationConfig {
+  /** Idle days after which a skill is reported as stale. */
+  staleDays: number;
+  /** Idle days after which a skill in scope is archived. */
+  archiveDays: number;
+  /** Days after the file change before a never-injected skill can leave the active state. */
+  graceDays: number;
+}
+
+export const DEFAULT_CURATION_CONFIG: CurationConfig = { staleDays: 14, archiveDays: 30, graceDays: 14 };
+
+/** A learned skill file as the planner sees it. */
+export interface CuratorSkill {
+  path: string;
+  scope: 'user' | 'project';
+  source: SkillSource | null;
+  mtimeMs: number;
+}
+
+export type CurationDecision = 'active' | 'stale' | 'archive' | 'skipped' | 'report';
+
+export interface CurationEntry {
+  path: string;
+  decision: CurationDecision;
+  idleDays: number;
+  reason: string;
+}
+
+export interface CurationResult {
+  archived: string[];
+  stale: string[];
+}
+
+/**
+ * Plans one curation pass. Pure: reads no file and writes nothing.
+ * Scope: user skills with source extracted or promoted, and manual skills the user adopted. Project skills and
+ * other manual skills are reported only. A pinned or locked skill is skipped. Idle time counts from the last
+ * injection, or from the file change when the skill was never injected.
+ */
+export function planCuration(
+  now: number,
+  skills: CuratorSkill[],
+  usage: SkillUsageMap,
+  config: CurationConfig = DEFAULT_CURATION_CONFIG,
+): CurationEntry[] {
+  return skills.map((skill): CurationEntry => {
+    const record = usage[skill.path];
+    const lastUsed = record?.lastInjected ?? null;
+    const idleDays = (now - (lastUsed ?? skill.mtimeMs)) / DAY_MS;
+    const entry = (decision: CurationDecision, reason: string): CurationEntry => ({
+      path: skill.path,
+      decision,
+      idleDays,
+      reason,
+    });
+
+    if (skill.scope !== 'user') return entry('report', 'project skill is reported only');
+    const curated = skill.source === 'extracted' || skill.source === 'promoted';
+    if (!curated && !record?.adopted) return entry('report', 'manual skill is reported until adopted');
+    if (record?.pinned) return entry('skipped', 'pinned');
+    if (record?.locked) return entry('skipped', 'locked');
+    if (lastUsed === null && now - skill.mtimeMs < config.graceDays * DAY_MS) {
+      return entry('active', 'within the grace period after the file change');
+    }
+    if (idleDays >= config.archiveDays) return entry('archive', `idle for ${Math.floor(idleDays)} days`);
+    if (idleDays >= config.staleDays) return entry('stale', `idle for ${Math.floor(idleDays)} days`);
+    return entry('active', 'recently used');
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Ledger and archive
+// ---------------------------------------------------------------------------
+
+export interface LedgerRow {
+  action: string;
+  path: string;
+  at: number;
+  archive?: string;
+  sha256?: string;
+  flag?: 'pinned' | 'locked' | 'adopted';
+  value?: boolean;
+}
+
+export function readLedger(): LedgerRow[] {
+  try {
+    return readFileSync(skillCuratorPaths().ledgerFile, 'utf8')
+      .split('\n')
+      .filter((line) => line.trim() !== '')
+      .map((line) => JSON.parse(line) as LedgerRow);
+  } catch {
+    return [];
+  }
+}
+
+function appendLedger(row: LedgerRow): void {
+  const { ledgerFile } = skillCuratorPaths();
+  mkdirSync(dirname(ledgerFile), { recursive: true });
+  appendFileSync(ledgerFile, `${JSON.stringify(row)}\n`);
+}
+
+export function sha256Hex(bytes: Buffer): string {
+  return createHash('sha256').update(bytes).digest('hex');
+}
+
+/** Moves a file. Across devices, where rename refuses, the file is copied and the source removed. */
+export function moveFile(from: string, to: string): void {
+  mkdirSync(dirname(to), { recursive: true });
+  try {
+    renameSync(from, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+    copyFileSync(from, to);
+    unlinkSync(from);
+  }
+}
+
+function archiveStamp(now: number): string {
+  return new Date(now).toISOString().replace(/[:.]/g, '-');
+}
+
+export function setUsageState(path: string, state: SkillUsageRecord['state']): void {
+  const usage = readSkillUsage();
+  const record = usage[path];
+  if (!record) return;
+  record.state = state;
+  writeSkillUsage(usage);
+}
+
+/**
+ * Moves a learned skill into the archive directory (outside every skill directory) and records it in the ledger.
+ * Never deletes: the archive file keeps the exact bytes, and `restore` moves it back.
+ */
+export function archiveSkill(path: string, now: number): string {
+  const { archiveDir } = skillCuratorPaths();
+  const sha256 = sha256Hex(readFileSync(path));
+  let target = join(archiveDir, `${archiveStamp(now)}_${basename(path)}`);
+  for (let suffix = 1; existsSync(target); suffix += 1) {
+    target = join(archiveDir, `${archiveStamp(now)}-${suffix}_${basename(path)}`);
+  }
+  moveFile(path, target);
+  appendLedger({ action: 'archive', path, archive: target, sha256, at: now });
+  setUsageState(path, 'archived');
+  return target;
+}
+
+/** Applies a plan: archives the `archive` entries and updates the stale state of the others. */
+export function applyCuration(entries: CurationEntry[], now: number): CurationResult {
+  const result: CurationResult = { archived: [], stale: [] };
+  const usage = readSkillUsage();
+  let changed = false;
+  for (const entry of entries) {
+    if (entry.decision === 'stale') result.stale.push(entry.path);
+    const record = usage[entry.path];
+    if (!record) continue;
+    if (entry.decision === 'stale' && record.state !== 'stale') {
+      record.state = 'stale';
+      changed = true;
+    } else if (entry.decision === 'active' && record.state !== 'active') {
+      record.state = 'active';
+      changed = true;
+    }
+  }
+  if (changed) writeSkillUsage(usage);
+  for (const entry of entries) {
+    if (entry.decision !== 'archive') continue;
+    archiveSkill(entry.path, now);
+    result.archived.push(entry.path);
+  }
+  return result;
+}
+
+/** Sets a policy flag (pinned, locked, adopted) of a skill and records the change in the ledger. */
+export function setSkillFlag(
+  path: string,
+  flag: 'pinned' | 'locked' | 'adopted',
+  value: boolean,
+  now: number,
+): void {
+  const usage = readSkillUsage();
+  const record = usage[path] ?? newUsageRecord(now);
+  record[flag] = value;
+  usage[path] = record;
+  writeSkillUsage(usage);
+  appendLedger({ action: 'flag', path, at: now, flag, value });
+}
+
+export function isSkillLocked(path: string): boolean {
+  return readSkillUsage()[path]?.locked === true;
 }
