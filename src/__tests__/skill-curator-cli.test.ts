@@ -121,6 +121,7 @@ describe('omc skill-curator (sub-step c)', () => {
 
     expect(run(['restore', 'A'])).toBe(0);
     expect(readFileSync(paths.A).equals(bytesA)).toBe(true);
+    out = [];
     expect(run(['list-archived'])).toBe(0);
     expect(out).toEqual([]);
 

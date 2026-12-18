@@ -220,12 +220,12 @@ describe('lock state and writer refusal (sub-step d)', () => {
       triggers: ['empty input'],
       targetScope: 'project' as const,
     };
-    const first = writeSkill(request, projectRoot, 'unlocked-switch-off');
+    const first = writeSkill(request, projectRoot, 'switch-off-skill');
     const path = first.path as string;
     setSkillFlag(path, 'locked', true, NOW);
     delete process.env.OMC_SKILL_CURATOR;
 
-    const second = writeSkill(request, projectRoot, 'unlocked-switch-off');
+    const second = writeSkill(request, projectRoot, 'switch-off-skill');
 
     expect(second.error).not.toMatch(/locked/);
   });

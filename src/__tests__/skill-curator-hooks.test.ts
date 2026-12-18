@@ -87,7 +87,14 @@ function runPreTool(toolName: string, filePath: string, extra: Record<string, st
 function decisionOf(result: ReturnType<typeof runPreTool>): string | undefined {
   expect(result.status, result.stderr).toBe(0);
   const text = result.stdout.trim();
-  const parsed = text ? JSON.parse(text.split('\n').filter(Boolean).pop() ?? 'null') : null;
+  if (!text) return undefined;
+  // The hook prints one JSON object, possibly pretty-printed over several lines.
+  let parsed: { hookSpecificOutput?: { permissionDecision?: string } } | null;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    parsed = JSON.parse(text.split('\n').filter(Boolean).pop() ?? 'null');
+  }
   return parsed?.hookSpecificOutput?.permissionDecision;
 }
 
