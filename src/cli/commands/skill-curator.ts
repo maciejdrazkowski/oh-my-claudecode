@@ -13,6 +13,7 @@ import {
   archiveStamp,
   latestArchiveOf,
   listArchived,
+  markCurationRun,
   planCuration,
   purgeArchived,
   readLedger,
@@ -67,6 +68,16 @@ function describeEntry(entry: CurationEntry): string {
 }
 
 export function skillCuratorCommand(args: string[], io: SkillCuratorIo = {}): number {
+  const fail = io.err ?? ((line: string) => console.error(line));
+  try {
+    return dispatchSkillCurator(args, io);
+  } catch (error) {
+    fail(`skill-curator: ${error instanceof Error ? error.message : String(error)}`);
+    return 1;
+  }
+}
+
+function dispatchSkillCurator(args: string[], io: SkillCuratorIo): number {
   const now = io.now ?? Date.now();
   const cwd = io.cwd ?? process.cwd();
   const out = io.out ?? ((line: string) => console.log(line));
@@ -134,6 +145,7 @@ export function skillCuratorCommand(args: string[], io: SkillCuratorIo = {}): nu
         return 0;
       }
       const result = applyCuration(entries, now);
+      markCurationRun(now);
       for (const entry of entries) out(describeEntry(entry));
       out(`archived=${result.archived.length} stale=${result.stale.length}`);
       return 0;

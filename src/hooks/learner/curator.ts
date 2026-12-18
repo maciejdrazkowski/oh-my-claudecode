@@ -330,3 +330,60 @@ export function setSkillFlag(
 export function isSkillLocked(path: string): boolean {
   return readSkillUsage()[path]?.locked === true;
 }
+
+// ---------------------------------------------------------------------------
+// Run schedule
+// ---------------------------------------------------------------------------
+
+/** A curation pass runs at most once in this interval. */
+export const CURATION_INTERVAL_MS = 7 * DAY_MS;
+/** The previous session must have started at least this long before the run (idle proxy, see the session-start hook). */
+export const SESSION_IDLE_MS = 2 * 60 * 60 * 1000;
+
+export interface CuratorSchedule {
+  /** Epoch milliseconds of the last curation pass, or null before the first observation. */
+  lastRunAt: number | null;
+  /** Epoch milliseconds of the most recent session start recorded by the session-start hook. */
+  sessionStartAt: number | null;
+}
+
+export function readSchedule(): CuratorSchedule {
+  try {
+    const parsed = JSON.parse(readFileSync(skillCuratorPaths().stateFile, 'utf8')) as Partial<CuratorSchedule>;
+    return {
+      lastRunAt: typeof parsed.lastRunAt === 'number' ? parsed.lastRunAt : null,
+      sessionStartAt: typeof parsed.sessionStartAt === 'number' ? parsed.sessionStartAt : null,
+    };
+  } catch {
+    return { lastRunAt: null, sessionStartAt: null };
+  }
+}
+
+export function writeSchedule(schedule: CuratorSchedule): void {
+  const { stateFile } = skillCuratorPaths();
+  mkdirSync(dirname(stateFile), { recursive: true });
+  atomicWriteJsonSync(stateFile, schedule);
+}
+
+/**
+ * Decides whether a background pass runs now. The first observation (no lastRunAt) only records the baseline and
+ * answers false. Later: at least 7 days since the last pass, and the previous session started at least 2 hours
+ * before now, so a pass never starts in the middle of a session that is still active.
+ */
+export function shouldRun(
+  schedule: { lastRunAt: number | null; previousSessionStartAt?: number | null },
+  now: number,
+): boolean {
+  if (schedule.lastRunAt === null) {
+    writeSchedule({ ...readSchedule(), lastRunAt: now });
+    return false;
+  }
+  if (now - schedule.lastRunAt < CURATION_INTERVAL_MS) return false;
+  const previous = schedule.previousSessionStartAt;
+  return typeof previous === 'number' && now - previous >= SESSION_IDLE_MS;
+}
+
+/** Records that a curation pass ran now (background or `omc skill-curator run`). */
+export function markCurationRun(now: number): void {
+  writeSchedule({ ...readSchedule(), lastRunAt: now });
+}
