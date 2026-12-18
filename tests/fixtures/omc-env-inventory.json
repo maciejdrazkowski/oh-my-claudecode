@@ -158,6 +158,10 @@
       "class": "internal"
     },
     {
+      "name": "OMC_VERIFY_PR_WATCH_INTERVAL_S",
+      "class": "internal"
+    },
+    {
       "name": "OMC_ENABLE_TOOLS",
       "class": "public"
     },

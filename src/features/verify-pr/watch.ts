@@ -15,6 +15,14 @@ import { runGh } from './gh.js';
 export const WATCH_INTERVAL_MS = 120_000;
 export const OWNER_EXIT_CODE = 3;
 
+/** Milliseconds between polls: OMC_VERIFY_PR_WATCH_INTERVAL_S seconds, 120 s when unset. Any other value is refused. */
+export function watchIntervalMs(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = env.OMC_VERIFY_PR_WATCH_INTERVAL_S;
+  if (raw === undefined || raw === '') return WATCH_INTERVAL_MS;
+  if (!/^[1-9][0-9]*$/.test(raw)) throw new Error('OMC_VERIFY_PR_WATCH_INTERVAL_S must be a positive whole number of seconds');
+  return Number(raw) * 1000;
+}
+
 export const WATCH_VERDICTS = ['merge-ready', 'inconclusive'] as const;
 export type WatchVerdict = (typeof WATCH_VERDICTS)[number];
 
@@ -191,6 +199,7 @@ export function fetchPrFacts(pr: number, repo: string): PrFacts {
 /**
  * The gate loop. Holds the owner lock for its lifetime; a second gate for the same PR gets null from
  * acquireFileLockSync and the caller exits with OWNER_EXIT_CODE. `once` polls a single time (for tests and the skill).
+ * `sleep` is the clock between polls; it defaults to a timer of the poll interval.
  */
 export async function runWatchGate(options: {
   stateDir: string;
@@ -199,8 +208,11 @@ export async function runWatchGate(options: {
   once?: boolean;
   intervalMs?: number;
   readFacts?: (pr: number, repo: string) => PrFacts;
+  sleep?: (ms: number) => Promise<void>;
   print: (line: string) => void;
 }): Promise<number> {
+  const intervalMs = options.intervalMs ?? watchIntervalMs();
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   mkdirSync(options.stateDir, { recursive: true });
   const owner: FileLockHandle | null = acquireFileLockSync(join(options.stateDir, `${options.pr}.owner.json`));
   if (!owner) return OWNER_EXIT_CODE;
@@ -210,7 +222,7 @@ export async function runWatchGate(options: {
       const line = pollWatchGate(options.stateDir, options.pr, readFacts(options.pr, options.repo));
       if (line) options.print(line);
       if (options.once || line?.startsWith('stop ')) return 0;
-      await new Promise((resolve) => setTimeout(resolve, options.intervalMs ?? WATCH_INTERVAL_MS));
+      await sleep(intervalMs);
     }
   } finally {
     releaseFileLockSync(owner);
