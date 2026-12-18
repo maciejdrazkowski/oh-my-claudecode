@@ -26,6 +26,7 @@ describe('OMC_SNAPCOMPACT: the older turns as frames (E01-18)', () => {
   it('replaces the older turns that the plan traces by one row with the two images and the reading guide; the tail stays', async () => {
     const messages = conversation(40, { chars: 3000 });
     const result = await compactTraced(messages, SNAP_ENV, rendered(FRAMES));
+    expect(result.records().find((r) => r.event === 'compact')).toMatchObject({ result: 'jev', traced: expect.any(Number) });
     const framed = imageRows(result.out.messages);
     expect(framed).toHaveLength(1);
     expect(framed[0].images).toHaveLength(2);
