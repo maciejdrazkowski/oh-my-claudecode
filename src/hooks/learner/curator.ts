@@ -5,7 +5,7 @@
  * State lives under the global OMC state directory, outside every skill directory, so the skill finder never sees it.
  */
 
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync } from 'fs';
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync } from 'fs';
 import { createHash } from 'crypto';
 import { basename, dirname, join } from 'path';
 
@@ -213,8 +213,52 @@ export function moveFile(from: string, to: string): void {
   }
 }
 
-function archiveStamp(now: number): string {
+export function archiveStamp(now: number): string {
   return new Date(now).toISOString().replace(/[:.]/g, '-');
+}
+
+/** Archive file name: `<stamp>_<skill file name>`, with `-<n>` before the underscore when the stamp repeats. */
+const ARCHIVE_NAME = /^\d{4}-\d{2}-\d{2}T[\d-]+Z(?:-\d+)?_(.+\.md)$/;
+
+/** The skill file name (for example `alpha.md`) of an archive file, or null for a file the curator did not write. */
+export function archivedSkillFileName(archive: string): string | null {
+  return ARCHIVE_NAME.exec(basename(archive))?.[1] ?? null;
+}
+
+export function listArchived(): string[] {
+  const { archiveDir } = skillCuratorPaths();
+  try {
+    return readdirSync(archiveDir).filter((name) => ARCHIVE_NAME.test(name)).sort();
+  } catch {
+    return [];
+  }
+}
+
+/** The latest ledger row that archived a skill file with this name (`alpha.md`), whether or not it was restored since. */
+export function latestArchiveOf(skillFileName: string): { path: string; archive: string } | null {
+  const rows = readLedger().filter((row) => row.action === 'archive' && row.archive !== undefined);
+  for (let index = rows.length - 1; index >= 0; index -= 1) {
+    const row = rows[index];
+    if (row.archive !== undefined && archivedSkillFileName(row.archive) === skillFileName) {
+      return { path: row.path, archive: row.archive };
+    }
+  }
+  return null;
+}
+
+/** Moves an archived skill back to the path it was archived from. Never overwrites. */
+export function restoreSkill(archive: string, path: string, now: number): void {
+  if (existsSync(path)) throw new Error(`already exists: ${path}`);
+  moveFile(archive, path);
+  setUsageState(path, 'active');
+  appendLedger({ action: 'restore', path, archive, at: now });
+}
+
+/** Removes an archived file for good. The only operation that deletes learned skill content. */
+export function purgeArchived(archive: string, path: string, now: number): void {
+  const sha256 = sha256Hex(readFileSync(archive));
+  unlinkSync(archive);
+  appendLedger({ action: 'purge', path, archive, sha256, at: now });
 }
 
 export function setUsageState(path: string, state: SkillUsageRecord['state']): void {
