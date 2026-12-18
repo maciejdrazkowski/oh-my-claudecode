@@ -5,11 +5,12 @@
  * Profiles come from `browser.profiles` in `.claude/omc.jsonc`. This module starts no
  * process; findFreePort only probes a listening socket and resolveExecutable only checks files.
  */
-import { accessSync, constants, readFileSync, existsSync, statSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import { parse as parseJsonc } from 'jsonc-parser';
+import { detectBrowser } from './browser-detect.mjs';
 
 // Pinned Playwright MCP release. Bump it deliberately: the tool schemas it advertises change with it.
 export const PLAYWRIGHT_MCP_VERSION = '0.0.88';
@@ -19,7 +20,6 @@ export const PORT_RANGE_COUNT = 100;
 export const DIALOG_POLICIES = ['must_respond', 'auto_dismiss', 'auto_accept'];
 
 const PROFILE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
-const CHROME_NAMES = ['google-chrome', 'chromium', 'chromium-browser'];
 const SECRET_QUERY = /([?&](?:token|key|secret|password|auth)=)[^&#\s]*/gi;
 const USERINFO = /\/\/([^/@\s]+)@/;
 
@@ -109,35 +109,44 @@ export function browserDataDir(profileName, home = homedir()) {
   return join(home, '.omc', 'browser', profileName);
 }
 
-function isExecutableFile(path) {
+/** The browser executable from detectBrowser, or null when there is none (doctor and run report the reason). */
+export function resolveExecutable({ env = process.env, platform = process.platform, fsRoot, home, cwd } = {}) {
   try {
-    if (!statSync(path).isFile()) return false;
-    accessSync(path, constants.X_OK);
-    return true;
+    return detectBrowser({ env, platform, fsRoot, home, cwd }).path;
   } catch {
-    return false;
+    return null;
   }
 }
 
-/** Find an executable on PATH; returns its full path or null. */
-export function findOnPath(name, env = process.env) {
-  for (const dir of (env.PATH ?? '').split(delimiter)) {
-    if (!dir) continue;
-    const candidate = join(dir, name);
-    if (isExecutableFile(candidate)) return candidate;
-  }
-  return null;
+/** Directories of a personal browser profile. A managed profile must not use one of them. */
+export function personalBrowserDirs({ home = homedir(), env = process.env } = {}) {
+  const dirs = [
+    join(home, '.config', 'google-chrome'),
+    join(home, '.config', 'chromium'),
+    join(home, '.config', 'BraveSoftware'),
+    join(home, '.config', 'microsoft-edge'),
+    join(home, 'Library', 'Application Support', 'Google', 'Chrome'),
+  ];
+  if (env.LOCALAPPDATA) dirs.push(win32.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'User Data'));
+  return dirs;
 }
 
-/** CHROME_PATH wins; otherwise the first of CHROME_NAMES found on PATH. Returns null when none exists. */
-export function resolveExecutable({ env = process.env, platform = process.platform } = {}) {
-  if (env.CHROME_PATH) return isExecutableFile(env.CHROME_PATH) ? env.CHROME_PATH : null;
-  const suffix = platform === 'win32' ? '.exe' : '';
-  for (const name of CHROME_NAMES) {
-    const found = findOnPath(`${name}${suffix}`, env);
-    if (found) return found;
+/**
+ * Throw when the profile's data dir (userDataDir, else ~/.omc/browser/<name>) is a personal browser profile
+ * or lies inside one. Returns the profile unchanged otherwise.
+ */
+export function refusePersonalProfile(profile, { home = homedir(), platform = process.platform, env = process.env } = {}) {
+  const pathMod = platform === 'win32' ? win32 : posix;
+  const fold = platform === 'darwin' || platform === 'win32' ? (path) => path.toLowerCase() : (path) => path;
+  const dataDir = profile.userDataDir ?? browserDataDir(profile.name, home);
+  const target = fold(pathMod.resolve(dataDir));
+  for (const dir of personalBrowserDirs({ home, env })) {
+    const personal = fold(pathMod.resolve(dir));
+    if (target === personal || target.startsWith(personal + pathMod.sep)) {
+      throw new Error(`refusing personal browser profile: ${dataDir} is inside ${dir}`);
+    }
   }
-  return null;
+  return profile;
 }
 
 /** Mask secrets in a URL or message before it reaches output: query values of token-like keys, and userinfo. */

@@ -15,14 +15,14 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveOmcStateRoot } from './lib/state-root.mjs';
+import { detectBrowser, findOnPath } from './lib/browser-detect.mjs';
 import {
   buildPlaywrightArgs,
   DEFAULT_PROFILE_NAME,
-  findOnPath,
   profileWarnings,
   readBrowserProfiles,
   redactUrl,
-  resolveExecutable,
+  refusePersonalProfile,
   selectProfile,
   browserDataDir,
 } from './lib/browser-profiles.mjs';
@@ -137,9 +137,12 @@ async function doctor({ profile, deep, cwd, env, out }) {
   };
 
   if (profile.mode === 'managed') {
-    const chrome = resolveExecutable({ env });
-    if (chrome) report('ok', 'chrome', chrome);
-    else report('fail', 'chrome', 'not found (CHROME_PATH unset; tried google-chrome, chromium, chromium-browser)');
+    try {
+      const chrome = detectBrowser({ env });
+      report('ok', 'chrome', `${chrome.name} ${chrome.path}`);
+    } catch (error) {
+      report('fail', 'chrome', error.message);
+    }
   } else {
     report('ok', 'chrome', 'not needed: profile attaches to a running browser');
   }
@@ -161,7 +164,14 @@ async function doctor({ profile, deep, cwd, env, out }) {
     if (state?.running) report('ok', 'cdp', `running on port ${state.port}`);
     else report('ok', 'cdp', 'started on demand in ports 18800-18899');
     const dataDir = browserDataDir(profile.name);
-    if (existsSync(join(dataDir, 'SingletonLock'))) report('warn', 'profile', `${dataDir} is locked by a running Chrome`);
+    let refusal = null;
+    try {
+      refusePersonalProfile(profile, { env });
+    } catch (error) {
+      refusal = error.message;
+    }
+    if (refusal) report('fail', 'profile', refusal);
+    else if (existsSync(join(dataDir, 'SingletonLock'))) report('warn', 'profile', `${dataDir} is locked by a running Chrome`);
     else report('ok', 'profile', dataDir);
   }
 

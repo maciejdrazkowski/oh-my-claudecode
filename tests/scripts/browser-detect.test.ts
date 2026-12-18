@@ -119,7 +119,8 @@ describe('detectBrowser on macOS', () => {
 });
 
 describe('personal browser profile guard', () => {
-  const home = join(root, 'guard-home');
+  // The guard only compares path strings, so no directory is created here.
+  const home = join(tmpdir(), 'omc-guard-home');
 
   it('refuses a managed profile whose data dir is a personal Chrome profile', () => {
     const profile = { mode: 'managed', name: 'work', userDataDir: join(home, '.config', 'google-chrome', 'Default') };

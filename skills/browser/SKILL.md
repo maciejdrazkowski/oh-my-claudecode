@@ -10,7 +10,7 @@ The `omc-browser` MCP server gives the agent a Chrome it can navigate, snapshot 
 
 ## Setup
 
-1. Install Chrome or Chromium, Node 20+ and npm. Set `CHROME_PATH` if the binary is not named `google-chrome`, `chromium` or `chromium-browser` on PATH.
+1. Install Chrome or Chromium, Node 20+ and npm. The launcher looks for Chrome, Brave, Edge, Chromium or Chrome Canary on PATH and in the usual install folders, then in the Playwright browser cache. Set `CHROME_PATH` to a browser executable to choose one; `doctor` names what it checked when none is found.
 2. `node scripts/browser-mcp.mjs doctor` checks Chrome, npx, the endpoint and the profile directory. Add `--deep` to start the server and list its tools with their schema sizes.
 3. `node scripts/browser-mcp.mjs enable` registers the server at user scope. Restart Claude Code to load it.
 

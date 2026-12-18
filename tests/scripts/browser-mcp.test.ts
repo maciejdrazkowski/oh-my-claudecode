@@ -243,7 +243,8 @@ describe('endpoint shapes and redaction', () => {
     expect(resolveExecutable({ env: { CHROME_PATH: join(sb.bin, 'chrome'), PATH: '' }, platform: 'linux' })).toBe(join(sb.bin, 'chrome'));
     expect(resolveExecutable({ env: { CHROME_PATH: join(sb.bin, 'absent'), PATH: sb.bin }, platform: 'linux' })).toBeNull();
     writeExecutable(join(sb.bin, 'chromium'), '');
-    expect(resolveExecutable({ env: { PATH: sb.bin }, platform: 'linux' })).toBe(join(sb.bin, 'chromium'));
+    // fsRoot and home point into the sandbox so the host's /usr/bin and ~/.cache are not searched.
+    expect(resolveExecutable({ env: { PATH: sb.bin }, platform: 'linux', fsRoot: sb.root, home: sb.home })).toBe(join(sb.bin, 'chromium'));
   });
 
   it('rejects a profile with an unknown mode', () => {
@@ -301,11 +302,12 @@ describe('launcher run, enable, disable, doctor', () => {
     await waitFor(() => !isAlive(chromePid));
   }, 90_000);
 
-  it('doctor exits 1 and names chrome when no browser is installed', () => {
+  it('doctor exits 1 and names chrome when CHROME_PATH points at no executable', () => {
+    // Searching the host's system directories cannot be turned off from the CLI, so the failure is forced with CHROME_PATH.
     const sb = makeSandbox({ chrome: false });
     const result = spawnSync(process.execPath, [SCRIPT, 'doctor'], {
       cwd: sb.root,
-      env: { PATH: sb.bin, HOME: sb.home, FAKE_ROOT: sb.root, OMC_STATE_DIR: sb.state },
+      env: { PATH: sb.bin, HOME: sb.home, FAKE_ROOT: sb.root, OMC_STATE_DIR: sb.state, CHROME_PATH: join(sb.bin, 'chrome') },
       encoding: 'utf8',
       timeout: 60_000,
     });
