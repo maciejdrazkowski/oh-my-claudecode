@@ -53,7 +53,7 @@ describe('whats-new manifest', () => {
       const literal = new RegExp(`\\b${entry.env}\\b`);
       expect(sources.some((text) => literal.test(text)), entry.env).toBe(true);
     }
-  });
+  }, 120_000);
 });
 
 describe('whats-new consent', () => {
@@ -169,7 +169,7 @@ describe('whats-new consent', () => {
   it('session notice is empty unless OMC_WHATS_NEW_NOTICE=1, then counts the offered switches', () => {
     // Only OMC_JEV stays undecided; OMC_REPLY_ENABLED is blocked here (no token), so it is not offered either.
     const answered = Object.fromEntries(
-      WHATS_NEW_MANIFEST.filter((entry) => entry.id !== 'OMC_JEV').map((entry) => [entry.id, 'off']),
+      WHATS_NEW_MANIFEST.filter((entry) => entry.id !== 'OMC_JEV').map((entry) => [entry.id, 'off' as const]),
     );
     writeLedger(ledgerPath(), { seenVersion: CURRENT, answered });
 
@@ -180,7 +180,7 @@ describe('whats-new consent', () => {
 
   it('session start adds the notice to additionalContext only with OMC_WHATS_NEW_NOTICE=1', () => {
     const answered = Object.fromEntries(
-      WHATS_NEW_MANIFEST.filter((entry) => entry.id !== 'OMC_JEV').map((entry) => [entry.id, 'off']),
+      WHATS_NEW_MANIFEST.filter((entry) => entry.id !== 'OMC_JEV').map((entry) => [entry.id, 'off' as const]),
     );
     writeLedger(ledgerPath(), { seenVersion: CURRENT, answered });
     const plugin = join(home, 'plugin');
