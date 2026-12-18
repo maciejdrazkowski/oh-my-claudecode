@@ -4,6 +4,7 @@
 // file that is not a PNG, decodes to null, so a caller leaves it as it is. encodePng writes RGBA pixels back as an 8-bit PNG.
 // resizeRgba shrinks pixels by box averaging, so a downscaled screenshot keeps its text readable.
 
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
