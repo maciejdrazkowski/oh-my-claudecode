@@ -284,6 +284,7 @@ import { CHECKPOINT_SUMMARY_PROMPT, CHECKPOINT_SYSTEM, CHECKPOINT_TURN_PREFIX_PR
 import { BINDING_HEADER, renderBinding } from '../scripts/lib/jev-binding.mjs';
 import { memoryFlushDue, memoryFlushFileName, memoryFlushModeOf, memoryFlushPrompt, memoryFlushText } from '../scripts/lib/omc-compaction-extras.mjs';
 import { groupsDigest, messageGroups } from '../scripts/lib/message-groups.mjs';
+import { checkpointCall, registerCheckpointTools, restoreCheckpoint, rewindCall, rewindCompact, rewindDue } from '../scripts/lib/checkpoint-rewind.mjs';
 
 const POINT = 'compaction';
 // The last messages stay whole: the work in flight.
@@ -884,6 +885,8 @@ function freshState() {
     memoryFlushed: false, memoryFlushRun: undefined,
     checkpointTurn: undefined, checkpointInFlight: 0,
     cachedConfig: undefined, cachedAt: -Infinity, growthArmed: false, growthBase: undefined, skipBase: undefined, ownCompactInFlight: false,
+    // The checkpoint tools are on (OMC_CHECKPOINT, read at session.start): only then a rewind is collapsed at the end of its turn.
+    checkpointOn: false,
     batchRefusedUntil: new Map(), pendingAfter: undefined, moduleRev: undefined, agentChecked: undefined,
     regret: undefined, regretPins: [], // the regret watch of the last compaction, and the keys it pinned for the next one (regretWatch)
     blockVerdicts: new Map(), blockHeld: new Map(), blockBackground: { busy: false, at: -Infinity, run: undefined, stop: false },
@@ -4530,7 +4533,8 @@ async function* firstRequest($, e, next) {
   return result;
 }
 
-// session.start: keeps the directory the session starts in; the first one is kept. With OMC_CUT_COMMAND=1 it also registers /cut with the host.
+// session.start: keeps the directory the session starts in; the first one is kept. With OMC_CUT_COMMAND=1 it also registers /cut with the host. With OMC_CHECKPOINT=1 the checkpoint tools are registered and an
+// open checkpoint of the conversation is restored (a resumed session keeps it).
 async function sessionStart($, e, next) {
   session.startCwd ??= e?.cwd;
   // A new session starts a new cycle of the facts before a compaction.
@@ -4538,6 +4542,10 @@ async function sessionStart($, e, next) {
   try {
     if ((await $.env.get('OMC_CUT_COMMAND')) === '1') $.command.register({ name: 'cut', description: 'Remove message groups from context', argumentHint: 'list | <n>[-<m>][,<n>...] | confirm | clear' });
   } catch { /* no command API: /cut stays out */ }
+  try {
+    session.checkpointOn = await registerCheckpointTools($);
+    if (session.checkpointOn) await restoreCheckpoint($);
+  } catch { /* the checkpoint tools never break a session start */ }
   return next(e);
 }
 
@@ -8775,6 +8783,14 @@ async function compact($, e, next) {
     if (e.agentId === undefined && e.trigger !== 'precompute' && !out?.skip) { session.pendingAfter = undefined; session.regret = undefined; }
     return out;
   };
+  // The collapse of an accepted rewind (OMC_CHECKPOINT) comes before the configuration is read: it is not a Jev decision and runs with the point off.
+  if (session.checkpointOn && e.trigger === 'plugin' && e.agentId === undefined) {
+    const collapsed = await rewindCompact($, e);
+    if (collapsed) {
+      session.growthArmed = true; session.growthBase = undefined; session.skipBase = undefined; session.pendingAfter = undefined; session.regret = undefined;
+      return collapsed;
+    }
+  }
   let cfg;
   try { cfg = await readConfig($); } catch { return passThrough(); }
   if (cfg.mode === 'off') return passThrough();
@@ -8907,9 +8923,24 @@ async function memoryFlush($, cfg) {
 // The settled state of the facts before a compaction, for the tests of the switch (the run is in the background, so a turn does not wait for it).
 export const memoryFlushForTests = { settled: () => session.memoryFlushRun ?? Promise.resolve() };
 
+// The turn that ends with an accepted rewind asks the host for a compaction, which compact answers with the rewind's report (trigger plugin).
+// A host that cannot compact here leaves the collapse to the next plugin compaction.
+async function rewindCollapse($) {
+  if (!(await rewindDue($))) return;
+  session.ownCompactInFlight = true;
+  try {
+    await $.session.compact();
+  } catch {
+    // the collapse waits for the next plugin compaction
+  } finally {
+    session.ownCompactInFlight = false;
+  }
+}
+
 async function ownThreshold($, e, next) {
   const result = await next(e);
   try {
+    if (e.agentId === undefined && session.compacting === 0 && session.checkpointOn) await rewindCollapse($);
     if (e.agentId !== undefined || session.compacting > 0 || session.hostCannot) return result;
     session.turnCount++;
     // The verdicts of the blocks of text that lived a turn, in the background and never awaited (the pass never rejects); the configuration is the one an earlier turn read.
@@ -9073,4 +9104,7 @@ export function register(on) {
   try { on('command.run', { command: 'cut' }, cutCommand); } catch { /* no command.run: /cut stays out */ }
   // Only the five watched tools reach the watch, through the matcher; a host without tool.call only loses the regret records.
   try { on('tool.call', { tool: REGRET_TOOLS }, regretWatch); } catch { /* no tool.call */ }
+  // The checkpoint tools answer their calls (OMC_CHECKPOINT=1); a host without tool.call only loses them.
+  try { on('tool.call', { tool: 'mcp__oh-my-claudecode__checkpoint' }, checkpointCall); } catch { /* no tool.call */ }
+  try { on('tool.call', { tool: 'mcp__oh-my-claudecode__rewind' }, rewindCall); } catch { /* no tool.call */ }
 }
