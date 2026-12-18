@@ -77,6 +77,7 @@ import { checkpointCommand } from './checkpoint.js';
 import { sandboxCommand } from './sandbox.js';
 import { lookoutCommand } from './lookout.js';
 import { intakeCommand } from './commands/intake.js';
+import { fleetCommand } from './commands/fleet.js';
 import { factoryCommand } from './commands/factory.js';
 import { warnIfWin32 } from './win32-warning.js';
 import { autoresearchCommand } from './autoresearch.js';
@@ -1698,6 +1699,7 @@ program.addCommand(checkpointCommand());
 program.addCommand(sandboxCommand());
 program.addCommand(lookoutCommand());
 program.addCommand(intakeCommand());
+program.addCommand(fleetCommand());
 program.addCommand(factoryCommand());
 
 /**
