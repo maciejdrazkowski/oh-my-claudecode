@@ -7,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { pngSize } from '../../scripts/lib/png-resize.mjs';
 import { snapcompactGuide, snapcompactTranscript } from '../../scripts/lib/omc-compaction-extras.mjs';
 import { renderFrames } from '../../scripts/snapcompact-render.mjs';
-import { ACTIVE_ENV, CASCADE, STATE, compactOnce, conversation, hostUsage } from './jev-compaction-tail-harness.mjs';
+import { ACTIVE_ENV, STATE, compactOnce, conversation, hostUsage } from './jev-compaction-tail-harness.mjs';
 
-const SNAP_ENV = { ...ACTIVE_ENV, ...CASCADE, OMC_SNAPCOMPACT: '1' };
+// The target is a share of the characters (OMC_JEV_COMPACT_TARGET): 10 % of 120 000 characters leaves the short copies over the target, so the plan traces.
+const SNAP_ENV = { ...ACTIVE_ENV, OMC_SNAPCOMPACT: '1', OMC_JEV_COMPACT_TARGET: '0.1' };
 const FRAMES = [
   { path: `${STATE}/compaction-frames/a-0.png`, data: 'AAAA' },
   { path: `${STATE}/compaction-frames/a-1.png`, data: 'BBBB' },
@@ -17,7 +18,7 @@ const FRAMES = [
 const rendered = (frames) => () => ({ code: 0, stdout: JSON.stringify({ frames }) });
 const imageRows = (messages) => messages.filter((m) => Array.isArray(m.images) && m.images.length);
 
-/** A manual compaction under the token cascade: the scores decide what is traced, as in the cascade scenarios of the harness. */
+/** A manual compaction: the scores decide what is traced. */
 function compactTraced(messages, env, processRun) {
   return compactOnce(messages, { env, usage: hostUsage(150000), processRun }, { trigger: 'manual' });
 }
@@ -26,7 +27,8 @@ describe('OMC_SNAPCOMPACT: the older turns as frames (E01-18)', () => {
   it('replaces the older turns that the plan traces by one row with the two images and the reading guide; the tail stays', async () => {
     const messages = conversation(40, { chars: 3000 });
     const result = await compactTraced(messages, SNAP_ENV, rendered(FRAMES));
-    expect(result.records().find((r) => r.event === 'compact')).toMatchObject({ result: 'jev', traced: expect.any(Number) });
+    expect(result.records().find((r) => r.event === 'compact')).toMatchObject({ result: 'jev' });
+    expect(result.records().find((r) => r.event === 'compact').traced).toBeGreaterThan(0);
     const framed = imageRows(result.out.messages);
     expect(framed).toHaveLength(1);
     expect(framed[0].images).toHaveLength(2);
