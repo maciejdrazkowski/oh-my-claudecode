@@ -47,6 +47,7 @@
     "./skills/get-pr-comments/",
     "./skills/graph/",
     "./skills/harbor/",
+    "./skills/healthcheck/",
     "./skills/hillclimb/",
     "./skills/how/",
     "./skills/hud/",
