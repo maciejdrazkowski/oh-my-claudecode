@@ -925,6 +925,7 @@ export async function readConfig($) {
     OMC_JEV_MODEL: await $.env.get('OMC_JEV_MODEL'),
     OMC_JEV_LOG_DIR: await $.env.get('OMC_JEV_LOG_DIR'),
     OMC_MEMORY_FLUSH: await $.env.get('OMC_MEMORY_FLUSH'),
+    OMC_SNAPCOMPACT: await $.env.get('OMC_SNAPCOMPACT'),
     OMC_JEV_MAX_REQUESTS: await $.env.get('OMC_JEV_MAX_REQUESTS'),
     OMC_JEV_EXCERPT_CHARS_COMPACTION: await $.env.get('OMC_JEV_EXCERPT_CHARS_COMPACTION'),
     OMC_JEV_COMPACT_AT_PERCENT: await $.env.get('OMC_JEV_COMPACT_AT_PERCENT'),
