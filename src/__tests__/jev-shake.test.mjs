@@ -98,6 +98,9 @@ describe('/omc-shake: the command, its plan and the compaction', () => {
     expect(fake.calls.compact).toBe(0);
     expect(fake.calls.fetch).toHaveLength(0);
     expect(archivedIn(fake.files)).toHaveLength(0);
+    // The plan is module state shared by the tests of this file: the manual compaction takes it here.
+    const taken = await hookOf(hooks, 'session.compact')(fake.$, Object.freeze({ trigger: 'manual', messages: bashConversation() }), async () => ({}));
+    expect(textsOf(taken).match(/\[compacted\] Bash\(/g)).toHaveLength(10);
   });
 
   it('a bad argument gives the usage and no plan', async () => {
