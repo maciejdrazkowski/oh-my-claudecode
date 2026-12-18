@@ -29,7 +29,7 @@ A request for a page is not consent to run the routine, use real data, listen on
 
 ## Design
 
-- The browser sends the action only to an endpoint of the same origin.
+- The browser sends the action only to a same-origin endpoint.
 - The server checks the request against an allowlist of payload fields and drops every other field.
 - The payload is one JSON object.
 - Timeout: eight-second limit per request.
