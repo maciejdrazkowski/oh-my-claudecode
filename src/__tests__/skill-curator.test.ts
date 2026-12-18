@@ -1,0 +1,252 @@
+/**
+ * Skill curator core: usage counter (bridge), curation plan and apply, lock state, writer refusal and run schedule.
+ * Every test runs with its own OMC_HOME and project directory. OMC_SKILL_CURATOR=1 is set unless a test says otherwise.
+ */
+
+import { createHash } from 'crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+
+import { markSkillsInjected } from '../hooks/learner/bridge.js';
+import {
+  DEFAULT_CURATION_CONFIG,
+  applyCuration,
+  isSkillLocked,
+  planCuration,
+  readLedger,
+  readSkillUsage,
+  recordSkillUsage,
+  setSkillFlag,
+  shouldRun,
+  skillCuratorPaths,
+  type CuratorSkill,
+  type SkillUsageMap,
+} from '../hooks/learner/curator.js';
+import { scanCuratorSkills } from '../hooks/learner/curator-scan.js';
+import { writeSkill } from '../hooks/learner/writer.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+const NOW = Date.parse('2026-12-18T12:00:00Z');
+
+const SAVED_ENV = { OMC_HOME: process.env.OMC_HOME, OMC_SKILL_CURATOR: process.env.OMC_SKILL_CURATOR };
+
+let tmp = '';
+let omcHome = '';
+let projectRoot = '';
+let userDir = '';
+
+function skillBody(name: string, source: string): string {
+  return `---\nid: ${name}\nname: ${name}\ndescription: ${name} skill\ntriggers: [${name}]\nsource: ${source}\n---\n\n# ${name}\n`;
+}
+
+function writeUserSkill(name: string, source: string, mtimeMs: number): string {
+  mkdirSync(userDir, { recursive: true });
+  const path = join(userDir, `${name}.md`);
+  writeFileSync(path, skillBody(name, source));
+  utimesSync(path, mtimeMs / 1000, mtimeMs / 1000);
+  return path;
+}
+
+function usageRecord(overrides: Partial<SkillUsageMap[string]> = {}): SkillUsageMap[string] {
+  return {
+    injections: 1,
+    firstSeen: NOW - 60 * DAY,
+    lastInjected: null,
+    pinned: false,
+    locked: false,
+    adopted: false,
+    state: 'active',
+    ...overrides,
+  };
+}
+
+function writeUsage(map: SkillUsageMap): void {
+  const { usageFile } = skillCuratorPaths();
+  mkdirSync(join(usageFile, '..'), { recursive: true });
+  writeFileSync(usageFile, JSON.stringify(map));
+}
+
+beforeEach(() => {
+  tmp = mkdtempSync(join(tmpdir(), 'skill-curator-core-'));
+  omcHome = join(tmp, 'omc-home');
+  projectRoot = join(tmp, 'project');
+  userDir = join(omcHome, 'skills');
+  mkdirSync(projectRoot, { recursive: true });
+  process.env.OMC_HOME = omcHome;
+  process.env.OMC_SKILL_CURATOR = '1';
+});
+
+afterEach(() => {
+  for (const [key, value] of Object.entries(SAVED_ENV)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+describe('usage counter (sub-step a)', () => {
+  it('counts a skill once per new session: two sessions give 2, a repeat in the same session gives 1 more only if new', () => {
+    const path = writeUserSkill('alpha', 'extracted', NOW - 40 * DAY);
+
+    markSkillsInjected('s1', [path], projectRoot);
+    markSkillsInjected('s2', [path], projectRoot);
+    expect(readSkillUsage()[path].injections).toBe(2);
+
+    markSkillsInjected('s1', [path], projectRoot);
+    expect(readSkillUsage()[path].injections).toBe(2);
+  });
+
+  it('writes no usage file without OMC_SKILL_CURATOR=1', () => {
+    delete process.env.OMC_SKILL_CURATOR;
+    const path = writeUserSkill('beta', 'extracted', NOW);
+
+    markSkillsInjected('s1', [path], projectRoot);
+
+    expect(existsSync(skillCuratorPaths().usageFile)).toBe(false);
+  });
+
+  it('a usage write failure does not break the injection hook', () => {
+    // A regular file where the state directory must be makes the usage write fail.
+    mkdirSync(omcHome, { recursive: true });
+    writeFileSync(join(omcHome, 'state'), 'not a directory');
+    const path = writeUserSkill('gamma', 'extracted', NOW);
+
+    expect(() => markSkillsInjected('s1', [path], projectRoot)).not.toThrow();
+  });
+});
+
+describe('curation plan and apply (sub-step b)', () => {
+  it('plans archive, stale, active, skipped and report-only as specified', () => {
+    const skills: CuratorSkill[] = [
+      { path: '/u/A.md', scope: 'user', source: 'extracted', mtimeMs: NOW - 90 * DAY },
+      { path: '/u/B.md', scope: 'user', source: 'extracted', mtimeMs: NOW - 90 * DAY },
+      { path: '/u/C.md', scope: 'user', source: 'extracted', mtimeMs: NOW - 3 * DAY },
+      { path: '/u/D.md', scope: 'user', source: 'extracted', mtimeMs: NOW - 90 * DAY },
+      { path: '/u/E.md', scope: 'user', source: 'manual', mtimeMs: NOW - 90 * DAY },
+    ];
+    const usage: SkillUsageMap = {
+      '/u/A.md': usageRecord({ injections: 4, lastInjected: NOW - 31 * DAY }),
+      '/u/B.md': usageRecord({ injections: 4, lastInjected: NOW - 15 * DAY }),
+      '/u/D.md': usageRecord({ injections: 4, lastInjected: NOW - 40 * DAY, pinned: true }),
+      '/u/E.md': usageRecord({ injections: 4, lastInjected: NOW - 40 * DAY }),
+    };
+
+    const decisions = Object.fromEntries(
+      planCuration(NOW, skills, usage, DEFAULT_CURATION_CONFIG).map((e) => [e.path, e.decision]),
+    );
+
+    expect(decisions).toEqual({
+      '/u/A.md': 'archive',
+      '/u/B.md': 'stale',
+      '/u/C.md': 'active',
+      '/u/D.md': 'skipped',
+      '/u/E.md': 'report',
+    });
+  });
+
+  it('reports project skills and skips locked skills', () => {
+    const skills: CuratorSkill[] = [
+      { path: '/p/.omc/skills/P.md', scope: 'project', source: 'extracted', mtimeMs: NOW - 90 * DAY },
+      { path: '/u/L.md', scope: 'user', source: 'extracted', mtimeMs: NOW - 90 * DAY },
+    ];
+    const usage: SkillUsageMap = {
+      '/u/L.md': usageRecord({ lastInjected: NOW - 90 * DAY, locked: true }),
+    };
+
+    const decisions = Object.fromEntries(
+      planCuration(NOW, skills, usage).map((e) => [e.path, e.decision]),
+    );
+
+    expect(decisions).toEqual({ '/p/.omc/skills/P.md': 'report', '/u/L.md': 'skipped' });
+  });
+
+  it('archives a file outside the skill directories, records its sha256 in the ledger, and no longer lists it', () => {
+    const archivedSource = writeUserSkill('A', 'extracted', NOW - 90 * DAY);
+    const bytes = readFileSync(archivedSource);
+    writeUsage({ [archivedSource]: usageRecord({ lastInjected: NOW - 31 * DAY }) });
+
+    const skills = scanCuratorSkills(projectRoot, 'user');
+    const plan = planCuration(NOW, skills, readSkillUsage());
+    const result = applyCuration(plan, NOW);
+
+    expect(result.archived).toEqual([archivedSource]);
+    expect(existsSync(archivedSource)).toBe(false);
+    expect(scanCuratorSkills(projectRoot, 'user').map((s) => s.path)).not.toContain(archivedSource);
+
+    const row = readLedger().find((r) => r.action === 'archive' && r.path === archivedSource);
+    expect(row).toBeDefined();
+    expect(row?.sha256).toBe(createHash('sha256').update(bytes).digest('hex'));
+    expect(readSkillUsage()[archivedSource].state).toBe('archived');
+    expect(readdirSync(skillCuratorPaths().archiveDir)).toHaveLength(1);
+  });
+});
+
+describe('lock state and writer refusal (sub-step d)', () => {
+  it('setSkillFlag stores the flag and isSkillLocked reads it', () => {
+    const path = writeUserSkill('locked', 'extracted', NOW);
+
+    setSkillFlag(path, 'locked', true, NOW);
+    expect(isSkillLocked(path)).toBe(true);
+
+    setSkillFlag(path, 'locked', false, NOW);
+    expect(isSkillLocked(path)).toBe(false);
+  });
+
+  it('writeSkill refuses to overwrite a locked file with the word locked', () => {
+    const request = {
+      problem: 'Parser fails on empty input',
+      solution: 'Guard the empty case',
+      triggers: ['empty input'],
+      targetScope: 'project' as const,
+    };
+    const first = writeSkill(request, projectRoot, 'empty-parser');
+    expect(first.success).toBe(true);
+    const path = first.path as string;
+    setSkillFlag(path, 'locked', true, NOW);
+
+    const second = writeSkill(request, projectRoot, 'empty-parser');
+
+    expect(second.success).toBe(false);
+    expect(second.error).toMatch(/locked/);
+    expect(readFileSync(path, 'utf8')).toContain('Parser fails on empty input');
+  });
+
+  it('writeSkill ignores the lock without OMC_SKILL_CURATOR=1', () => {
+    const request = {
+      problem: 'Parser fails on empty input',
+      solution: 'Guard the empty case',
+      triggers: ['empty input'],
+      targetScope: 'project' as const,
+    };
+    const first = writeSkill(request, projectRoot, 'unlocked-switch-off');
+    const path = first.path as string;
+    setSkillFlag(path, 'locked', true, NOW);
+    delete process.env.OMC_SKILL_CURATOR;
+
+    const second = writeSkill(request, projectRoot, 'unlocked-switch-off');
+
+    expect(second.error).not.toMatch(/locked/);
+  });
+});
+
+describe('run schedule (sub-step e)', () => {
+  it('seeds lastRunAt on the first observation and does not run', () => {
+    expect(shouldRun({ lastRunAt: null }, NOW)).toBe(false);
+    expect(JSON.parse(readFileSync(skillCuratorPaths().stateFile, 'utf8')).lastRunAt).toBe(NOW);
+  });
+
+  it('runs after 8 days since the last run when the previous session started 3 hours ago', () => {
+    expect(shouldRun({ lastRunAt: NOW - 8 * DAY, previousSessionStartAt: NOW - 3 * HOUR }, NOW)).toBe(true);
+  });
+
+  it('does not run when the previous session started 30 minutes ago', () => {
+    expect(shouldRun({ lastRunAt: NOW - 8 * DAY, previousSessionStartAt: NOW - 30 * 60 * 1000 }, NOW)).toBe(false);
+  });
+
+  it('does not run before 7 days since the last run', () => {
+    expect(shouldRun({ lastRunAt: NOW - 6 * DAY, previousSessionStartAt: NOW - 3 * HOUR }, NOW)).toBe(false);
+  });
+});
