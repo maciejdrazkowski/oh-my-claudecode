@@ -51,6 +51,7 @@ import { ralphCommand } from './commands/ralph.js';
 import { doctorTeamRoutingCommand } from './commands/doctor-team-routing.js';
 import { doctorJevCommand } from './commands/doctor-jev.js';
 import { jevStatusCommand } from './commands/jev-status.js';
+import { whatsNewList, whatsNewRecord } from './commands/whats-new.js';
 import { capabilitiesCheckCommand, capabilitiesLockCommand } from './commands/capabilities.js';
 import { sessionSearchCommand } from './commands/session-search.js';
 import { sessionFrictionReportCommand } from './commands/session-friction-report.js';
@@ -1372,6 +1373,31 @@ Examples:
   .action(async (_options, command) => {
     const exitCode = await jevStatusCommand({ json: command.optsWithGlobals().json ?? false });
     process.exit(exitCode);
+  });
+
+// Switches that wait for a decision (features/whats-new): list them, or record the answer.
+const whatsNewCmd = program
+  .command('whats-new')
+  .description('List switches that wait for your decision, or record on|off|later for one')
+  .option('--json', 'Output as JSON')
+  .addHelpText('after', `
+Examples:
+  $ omc whats-new                         List the switches that wait for a decision
+  $ omc whats-new --json                  Output the list as JSON
+  $ omc whats-new record OMC_JEV on       Write the switch to settings.json and stop asking`)
+  .action(async (_options, command) => {
+    const result = whatsNewList({ json: command.optsWithGlobals().json ?? false });
+    (result.exitCode === 0 ? console.log : console.error)(result.output);
+    process.exit(result.exitCode);
+  });
+
+whatsNewCmd
+  .command('record <id> <decision>')
+  .description('Record your answer for one switch: on (writes it to settings.json), off, or later')
+  .action(async (id: string, decision: string) => {
+    const result = whatsNewRecord({ id, decision });
+    (result.exitCode === 0 ? console.log : console.error)(result.output);
+    process.exit(result.exitCode);
   });
 
 // Headless AFK ralph launcher (factory AFK profile + declared verify commands).
