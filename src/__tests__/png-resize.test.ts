@@ -1,13 +1,113 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { inflateSync } from 'node:zlib';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { crc32, decodePng, encodePng, pngSize, resizeRgba } from '../../scripts/lib/png-resize.mjs';
+import { crc32, decodePng, encodePng, imageMaxPx, pngSize, resizeRgba } from '../../scripts/lib/png-resize.mjs';
+
+const HOOK_PATH = join(process.cwd(), 'scripts', 'pre-tool-enforcer.mjs');
 
 function solid(width: number, height: number, rgba: [number, number, number, number]): { width: number; height: number; data: Uint8Array } {
   const data = new Uint8Array(width * height * 4);
   for (let i = 0; i < data.length; i += 4) data.set(rgba, i);
   return { width, height, data };
 }
+
+describe('imageMaxPx (OMC_IMAGE_MAX_PX)', () => {
+  it('reads an integer from 64 to 8000 and takes the default (768) for anything else', () => {
+    expect(imageMaxPx(undefined)).toBe(768);
+    expect(imageMaxPx('512')).toBe(512);
+    expect(imageMaxPx(' 1024 ')).toBe(1024);
+    expect(imageMaxPx('63')).toBe(768);
+    expect(imageMaxPx('8001')).toBe(768);
+    expect(imageMaxPx('512px')).toBe(768);
+    expect(imageMaxPx('')).toBe(768);
+  });
+});
+
+describe('PreToolUse downscale of a full Read of a PNG (OMC_IMAGE_DOWNSCALE=1)', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'omc-image-downscale-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function runRead(toolInput: Record<string, unknown>, env: Record<string, string> = {}): Record<string, unknown> {
+    const home = join(dir, '.test-home');
+    mkdirSync(home, { recursive: true });
+    const stdout = execFileSync(process.execPath, [HOOK_PATH], {
+      cwd: dir,
+      input: JSON.stringify({ tool_name: 'Read', toolInput, cwd: dir, session_id: 'session-image' }),
+      encoding: 'utf-8',
+      timeout: 20000,
+      env: {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        CLAUDE_CONFIG_DIR: join(home, '.claude'),
+        NODE_ENV: 'test',
+        DISABLE_OMC: '',
+        OMC_SKIP_HOOKS: '',
+        OMC_STATE_DIR: '',
+        CLAUDE_PLUGIN_ROOT: '',
+        OMC_QUIET: '',
+        OMC_READ_BUDGET: '',
+        OMC_IMAGE_DOWNSCALE: '',
+        OMC_IMAGE_MAX_PX: '',
+        ...env,
+      },
+    });
+    return JSON.parse(stdout);
+  }
+
+  function updatedInputOf(output: Record<string, unknown>): Record<string, unknown> | undefined {
+    return (output.hookSpecificOutput as { updatedInput?: Record<string, unknown> } | undefined)?.updatedInput;
+  }
+
+  function writePng(name: string, width: number, height: number): string {
+    const path = join(dir, name);
+    writeFileSync(path, encodePng({ width, height, data: new Uint8Array(width * height * 4).fill(180) }));
+    return path;
+  }
+
+  it('points a full Read of a PNG wider than the bound at a copy whose longer side is the bound', () => {
+    const source = writePng('wide.png', 2400, 1600);
+    const updated = updatedInputOf(runRead({ file_path: source }, { OMC_IMAGE_DOWNSCALE: '1' }));
+    expect(updated?.file_path).toEqual(expect.stringMatching(/[\\/]state[\\/]images[\\/][0-9a-f]{12}\.png$/));
+    const copy = decodePng(readFileSync(String(updated?.file_path)));
+    expect(copy?.width).toBe(768);
+    expect(copy?.height).toBe(512);
+  });
+
+  it('honours OMC_IMAGE_MAX_PX', () => {
+    const source = writePng('wide-512.png', 2400, 1600);
+    const updated = updatedInputOf(runRead({ file_path: source }, { OMC_IMAGE_DOWNSCALE: '1', OMC_IMAGE_MAX_PX: '512' }));
+    expect(decodePng(readFileSync(String(updated?.file_path)))?.width).toBe(512);
+  });
+
+  it('leaves a PNG within the bound alone', () => {
+    const source = writePng('small.png', 600, 400);
+    expect(updatedInputOf(runRead({ file_path: source }, { OMC_IMAGE_DOWNSCALE: '1' }))).toBeUndefined();
+  });
+
+  it('leaves a JPEG alone', () => {
+    const source = join(dir, 'photo.jpg');
+    writeFileSync(source, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2000, 7)]));
+    expect(updatedInputOf(runRead({ file_path: source }, { OMC_IMAGE_DOWNSCALE: '1' }))).toBeUndefined();
+  });
+
+  it('does nothing without the switch and for a targeted read', () => {
+    const source = writePng('wide-off.png', 2400, 1600);
+    expect(updatedInputOf(runRead({ file_path: source }))).toBeUndefined();
+    expect(updatedInputOf(runRead({ file_path: source, limit: 20 }, { OMC_IMAGE_DOWNSCALE: '1' }))).toBeUndefined();
+  });
+});
 
 describe('png-resize codec', () => {
   it('computes the CRC-32 of the standard check string', () => {
