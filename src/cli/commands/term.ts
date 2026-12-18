@@ -11,11 +11,13 @@ import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Command } from 'commander';
-import { atomicWriteJsonSync } from '../../lib/atomic-write.js';
+import { atomicWriteFileSync, atomicWriteJsonSync } from '../../lib/atomic-write.js';
 import { getGlobalOmcStateRoot } from '../../utils/paths.js';
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const HISTORY_LINES = 20;
+const DEFAULT_CONTEXT_WINDOW = 200_000;
+const DOTS = 5;
 
 /** A bad argument: exit 2. Any other failure exits 1. */
 class TermUsageError extends Error {}
@@ -119,12 +121,35 @@ export async function termRun(options: { name?: string; includeHistory?: boolean
     ? ['-p', prompt, '--resume', uuid, '--output-format', 'json']
     : ['-p', prompt, '--session-id', uuid, '--name', name, '--output-format', 'json'];
   const answer = parseAnswer(await askClaude(args));
+  mkdirSync(termDir(), { recursive: true });
   if (!known) {
     sessions[name] = uuid;
-    mkdirSync(termDir(), { recursive: true });
     atomicWriteJsonSync(file, sessions);
   }
+  atomicWriteFileSync(join(termDir(), `${name}.seg`), renderTermSegment(name, answer));
   process.stdout.write(`${answer.result}\n`);
+}
+
+function contextWindow(): number {
+  const parsed = Number.parseInt(process.env.OMC_TERM_CONTEXT_WINDOW ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_CONTEXT_WINDOW;
+}
+
+/**
+ * The prompt segment of a run: one dot per 20 percent of OMC_TERM_CONTEXT_WINDOW used and the model name, when the
+ * answer carries usage. Without usage it is the session name and the cost. The usage of `claude -p` covers the run.
+ */
+export function renderTermSegment(name: string, answer: Partial<TermAnswer>): string {
+  const usage = answer.usage;
+  if (usage && typeof usage.input_tokens === 'number') {
+    const used = usage.input_tokens + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
+    const filled = Math.min(DOTS, Math.floor((used / contextWindow()) * DOTS));
+    const dots = '●'.repeat(filled) + '○'.repeat(DOTS - filled);
+    const model = answer.modelUsage ? Object.keys(answer.modelUsage)[0] : undefined;
+    return model ? `${dots} ${model}` : dots;
+  }
+  const cost = typeof answer.total_cost_usd === 'number' ? ` $${answer.total_cost_usd.toFixed(2)}` : '';
+  return `${name}${cost}`;
 }
 
 export type TermShell = 'bash' | 'zsh' | 'fish' | 'pwsh' | 'nu';
@@ -244,6 +269,16 @@ export function registerTermCommand(program: Command): void {
     .argument('[text...]', 'text to send')
     .action(async (words: string[], options: { name?: string; includeHistory?: boolean }) => {
       await runAction(() => termRun(options, words.join(' ')));
+    });
+  term
+    .command('info')
+    .description('Print the prompt segment of a session (nothing before its first run)')
+    .option('--name <name>', 'session name (default: OMC_TERM_SESSION)')
+    .action(async (options: { name?: string }) => {
+      await runAction(async () => {
+        const file = join(termDir(), `${resolveSessionName(options.name)}.seg`);
+        if (existsSync(file)) process.stdout.write(`${readFileSync(file, 'utf8')}\n`);
+      });
     });
   term
     .command('init <shell>')
