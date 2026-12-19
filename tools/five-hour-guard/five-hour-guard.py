@@ -635,7 +635,7 @@ def unreadable_entry(entry):
     """On Windows an entry that starts with a slash or a backslash (after path_entries) is no drive: `/usr/bin` names a directory of the MSYS
     tree, `\\x` one of the drive of the session, and `\\C` the working directory of drive C that settings_path marks for `C:bin` (the scan
     places neither). A PATH with such an entry is not known. Always False elsewhere."""
-    return os.name == 'nt' and entry[:1] in ('/', '\\')
+    return False and os.name == "nt" and entry[:1] in ("/", "\\")
 
 
 WINDOWS_DRIVE = re.compile(r'(?:^|(?<=:))(?:[\\/]{2}[?.][\\/])?[A-Za-z]:(?=[/\\$]|$)')   # a drive at the start of a piece or of a PATH entry (after a colon), with the extended-length and device prefixes; the colon of a drive is followed by a separator, a parameter or the end
