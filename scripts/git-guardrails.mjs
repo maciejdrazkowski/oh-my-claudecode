@@ -937,9 +937,33 @@ function containsForceFlag(options, valueOptions = []) {
 // The subcommands whose flags and pathspecs decide the verdict: an undecoded argument of one of them may be such a flag or pathspec.
 const DESTRUCTIVE_SUBCOMMANDS = new Set(['reset', 'clean', 'branch', 'checkout', 'restore']);
 
-// The pathspecs that name the whole tree, so checkout or restore of them discards every dirty tracked file: `.`, `./`, `./.`, `:/` and `:/.`
-// (the root magic), and `*` (every name matches it).
-const WHOLE_TREE_PATHSPECS = new Set(['.', './', './.', ':/', ':/.', '*']);
+// Whether a checkout or restore pathspec names the whole tree, so the command discards every dirty tracked file. Git reads the magic
+// first: `:/` and `:(top)` anchor the pattern at the top, and `:!`, `:^` and `:(exclude)` take paths out. A pathspec with exclude magic is
+// refused whatever else the command names: without `--` the first word can be a tree-ish, and git then checks out every path of that
+// tree but the excluded ones. The rest is resolved the way git resolves it: `.` and empty segments drop out, and `..` cancels the
+// segment before it. Nothing left, or one segment of stars (`*`, `**`), names every path. A `..` above the top is dropped as well: the
+// directory the command runs in is not known here, so the rest is judged alone. Other magic words are ignored, so `:(glob)*`, which
+// git applies to the top-level names only, is refused too, a conservative extra refusal.
+function namesWholeTree(pathspec) {
+  let pattern = pathspec;
+  if (pattern.startsWith(':(')) {
+    const close = pattern.indexOf(')');
+    if (close === -1) return false;
+    if (pattern.slice(2, close).split(',').includes('exclude')) return true;
+    pattern = pattern.slice(close + 1);
+  } else if (pattern.startsWith(':')) {
+    const magic = /^[!^/]*/.exec(pattern.slice(1))[0];
+    if (magic.includes('!') || magic.includes('^')) return true;
+    pattern = pattern.slice(1 + magic.length);
+  }
+  const segments = [];
+  for (const segment of pattern.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') segments.pop();
+    else segments.push(segment);
+  }
+  return segments.length === 0 || (segments.length === 1 && /^\*+$/.test(segments[0]));
+}
 
 function destructiveLabel(tokens) {
   const invocation = gitInvocation(tokens);
@@ -1016,7 +1040,7 @@ function destructiveLabel(tokens) {
               !(index > 0 && valueOptions.has(args[index - 1])),
           )
         : pathspecArgs;
-    if (pathspecs.some((pathspec) => WHOLE_TREE_PATHSPECS.has(pathspec))) {
+    if (pathspecs.some((pathspec) => namesWholeTree(pathspec))) {
       return subcommand === 'checkout' ? LABELS.checkout : LABELS.restore;
     }
   }
