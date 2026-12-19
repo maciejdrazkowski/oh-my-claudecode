@@ -937,6 +937,10 @@ function containsForceFlag(options, valueOptions = []) {
 // The subcommands whose flags and pathspecs decide the verdict: an undecoded argument of one of them may be such a flag or pathspec.
 const DESTRUCTIVE_SUBCOMMANDS = new Set(['reset', 'clean', 'branch', 'checkout', 'restore']);
 
+// The pathspecs that name the whole tree, so checkout or restore of them discards every dirty tracked file: `.`, `./`, `./.`, `:/` and `:/.`
+// (the root magic), and `*` (every name matches it).
+const WHOLE_TREE_PATHSPECS = new Set(['.', './', './.', ':/', ':/.', '*']);
+
 function destructiveLabel(tokens) {
   const invocation = gitInvocation(tokens);
   if (!invocation) return null;
@@ -1012,7 +1016,7 @@ function destructiveLabel(tokens) {
               !(index > 0 && valueOptions.has(args[index - 1])),
           )
         : pathspecArgs;
-    if (pathspecs.includes('.')) {
+    if (pathspecs.some((pathspec) => WHOLE_TREE_PATHSPECS.has(pathspec))) {
       return subcommand === 'checkout' ? LABELS.checkout : LABELS.restore;
     }
   }
