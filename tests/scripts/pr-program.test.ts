@@ -469,7 +469,7 @@ describe('pr-program skill text', () => {
   });
 
   it('runs its documented commands when the host leaves ${CLAUDE_SKILL_DIR} unsubstituted', () => {
-    const locate = skillText.match(/```bash\n(for H in [^\n]*)\n```/)?.[1];
+    const locate = skillText.match(/```bash\n\s*(for H in [^\n]*)\n\s*```/)?.[1];
     expect(locate).toBeDefined();
     const root = mkdtempSync(join(tmpdir(), 'omc-pr-program-skill-'));
     try {

@@ -115,7 +115,7 @@ describe('check.mjs command line', () => {
   });
 
   it('runs the documented check when the host leaves ${CLAUDE_SKILL_DIR} unsubstituted', () => {
-    const locate = readFileSync(join(REPO_ROOT, 'skills', 'co-change', 'SKILL.md'), 'utf-8').match(/```bash\n(for H in [^\n]*)\n```/)?.[1];
+    const locate = readFileSync(join(REPO_ROOT, 'skills', 'co-change', 'SKILL.md'), 'utf-8').match(/```bash\n\s*(for H in [^\n]*)\n\s*```/)?.[1];
     expect(locate).toBeDefined();
     const root = repoWithChange(['skills/foo/SKILL.md']);
     try {
