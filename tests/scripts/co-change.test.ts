@@ -114,6 +114,26 @@ describe('check.mjs command line', () => {
     }
   });
 
+  it('runs the documented check when the host leaves ${CLAUDE_SKILL_DIR} unsubstituted', () => {
+    const locate = readFileSync(join(REPO_ROOT, 'skills', 'co-change', 'SKILL.md'), 'utf-8').match(/```bash\n(for H in [^\n]*)\n```/)?.[1];
+    expect(locate).toBeDefined();
+    const root = repoWithChange(['skills/foo/SKILL.md']);
+    try {
+      const env: NodeJS.ProcessEnv = { ...process.env, OMC_PLUGIN_ROOT: REPO_ROOT };
+      delete env.CLAUDE_SKILL_DIR;
+      delete env.CLAUDE_PLUGIN_ROOT;
+      const script = `${locate}\n${JSON.stringify(process.execPath)} "$H/scripts/check.mjs" --base HEAD~1\n`;
+
+      const result = spawnSync('bash', ['-c', script], { cwd: root, encoding: 'utf-8', env });
+
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(`${join(REPO_ROOT, 'skills', 'co-change')}\n`);
+      expect(result.stdout).toContain('.claude-plugin/plugin.json');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('exits 2 when the repo has no .omc/co-change.json', () => {
     const root = repoWithChange(['skills/foo/SKILL.md'], false);
     try {
