@@ -17,6 +17,7 @@
   ],
   "skills": [
     "./skills/accounts/",
+    "./skills/actions-audit/",
     "./skills/agent-doc-discipline/",
     "./skills/ai-slop-cleaner/",
     "./skills/architect/",
@@ -81,6 +82,7 @@
     "./skills/reflect/",
     "./skills/release/",
     "./skills/remember/",
+    "./skills/repo-health/",
     "./skills/research/",
     "./skills/review/",
     "./skills/sdd/",

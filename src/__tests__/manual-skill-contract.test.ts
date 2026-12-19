@@ -1,43 +1,41 @@
-/**
- * Contract for manual-only skills (`disable-model-invocation: true`). Each entry names a skill under skills/ and the
- * size it must stay below. For every entry the test checks that the frontmatter declares the manual-only flag, that
- * every relative `references/...` and `scripts/...` link in SKILL.md resolves to an existing file, and that the
- * SKILL.md byte size is below maxBytes. Keep the list sorted by name.
- */
-
-import { existsSync, readFileSync, statSync } from 'fs';
-import { join } from 'path';
+import { existsSync, readFileSync } from 'fs';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 import { describe, expect, it } from 'vitest';
 
-const REPO_ROOT = join(import.meta.dirname, '../..');
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const SKILLS_DIR = join(REPO_ROOT, 'skills');
 
+// Manual-only skills (disable-model-invocation: true) with the byte ceiling for
+// each SKILL.md. One entry per line, sorted by name; other steps add their own entries.
 export const MANUAL_SKILLS: Array<{ name: string; maxBytes: number }> = [
+  { name: 'actions-audit', maxBytes: 7000 },
   { name: 'curate-skills', maxBytes: 3000 },
+  { name: 'repo-health', maxBytes: 6000 },
 ];
-
-const RELATIVE_LINK = /(?:\.\/)?((?:references|scripts)\/[^\s)`'"<>]+)/g;
 
 describe('manual-only skill contract', () => {
   for (const { name, maxBytes } of MANUAL_SKILLS) {
-    const skillDir = join(REPO_ROOT, 'skills', name);
-    const skillPath = join(skillDir, 'SKILL.md');
+    describe(name, () => {
+      const skillDir = join(SKILLS_DIR, name);
+      const skillPath = join(skillDir, 'SKILL.md');
 
-    it(`${name}: SKILL.md declares disable-model-invocation: true`, () => {
-      expect(existsSync(skillPath), `${skillPath} is missing`).toBe(true);
-      expect(readFileSync(skillPath, 'utf8')).toMatch(/^disable-model-invocation: true$/m);
-    });
+      it('declares disable-model-invocation: true', () => {
+        const frontmatter = readFileSync(skillPath, 'utf8').match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] ?? '';
+        expect(frontmatter).toMatch(/^disable-model-invocation:\s*true\s*$/m);
+      });
 
-    it(`${name}: every relative references/ and scripts/ link exists`, () => {
-      const text = readFileSync(skillPath, 'utf8');
-      const links = [...text.matchAll(RELATIVE_LINK)].map((match) => match[1].replace(/[.,;:]+$/, ''));
-      for (const link of new Set(links)) {
-        expect(existsSync(join(skillDir, link)), `${name}/SKILL.md links to missing ${link}`).toBe(true);
-      }
-    });
+      it('links only to references and scripts that exist', () => {
+        const body = readFileSync(skillPath, 'utf8');
+        for (const [link] of body.matchAll(/(?:references|scripts)\/[A-Za-z0-9_/-]+(?:\.[A-Za-z0-9]+)?/g)) {
+          expect(existsSync(join(skillDir, link)), link).toBe(true);
+        }
+      });
 
-    it(`${name}: SKILL.md is below ${maxBytes} bytes`, () => {
-      const bytes = statSync(skillPath).size;
-      expect(bytes, `${name}/SKILL.md is ${bytes} bytes, limit ${maxBytes}`).toBeLessThan(maxBytes);
+      it('stays under its SKILL.md byte ceiling', () => {
+        const size = Buffer.byteLength(readFileSync(skillPath, 'utf8'), 'utf8');
+        expect(size, `${name} SKILL.md bytes`).toBeLessThan(maxBytes);
+      });
     });
   }
 });
