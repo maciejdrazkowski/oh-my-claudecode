@@ -147,6 +147,45 @@ describe('whats-new consent', () => {
     expect(existsSync(`${settings}.bak`)).toBe(false);
   });
 
+  it('record on refuses to overwrite a switch the user set to another value, and changes nothing', () => {
+    const settings = join(config, 'settings.json');
+    const before = '{\n  "env": {\n    "OMC_JEV": "all:active"\n  }\n}\n';
+    writeFileSync(settings, before);
+
+    const result = whatsNewRecord({ id: 'OMC_JEV', decision: 'on', manifest: TEST_MANIFEST, requirementMet: NO_TOKEN });
+    expect(result.exitCode).toBe(2);
+    expect(result.output).toContain('all:active');
+    expect(result.output).toContain('--force');
+    expect(readFileSync(settings, 'utf8')).toBe(before);
+    expect(existsSync(`${settings}.bak`)).toBe(false);
+    expect(offerIds(whatsNewList({ json: true, manifest: TEST_MANIFEST, requirementMet: NO_TOKEN }).output)).toContain('OMC_JEV');
+  });
+
+  it('record on --force overwrites the value and keeps the settings from before as .bak', () => {
+    const settings = join(config, 'settings.json');
+    const before = '{\n  "env": {\n    "OMC_JEV": "all:active"\n  }\n}\n';
+    writeFileSync(settings, before);
+
+    const result = whatsNewRecord({ id: 'OMC_JEV', decision: 'on', force: true, manifest: TEST_MANIFEST, requirementMet: NO_TOKEN });
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(settings, 'utf8')).env).toEqual({ OMC_JEV: 'compaction' });
+    expect(readFileSync(`${settings}.bak`, 'utf8')).toBe(before);
+  });
+
+  it('a second record on keeps the first .bak and writes the switch into the current settings', () => {
+    const settings = join(config, 'settings.json');
+    const before = '{\n  "theme": "dark"\n}\n';
+    writeFileSync(settings, before);
+
+    expect(whatsNewRecord({ id: 'OMC_JEV', decision: 'on', manifest: TEST_MANIFEST, requirementMet: NO_TOKEN }).exitCode).toBe(0);
+    expect(whatsNewRecord({ id: 'OMC_TEST_B', decision: 'on', manifest: TEST_MANIFEST, requirementMet: NO_TOKEN }).exitCode).toBe(0);
+
+    const written = JSON.parse(readFileSync(settings, 'utf8'));
+    expect(written.env).toEqual({ OMC_JEV: 'compaction', OMC_TEST_B: '1' });
+    expect(written.theme).toBe('dark');
+    expect(readFileSync(`${settings}.bak`, 'utf8')).toBe(before);
+  });
+
   it('record rejects an unknown switch id', () => {
     const result = whatsNewRecord({ id: 'NOPE', decision: 'off', manifest: TEST_MANIFEST, requirementMet: NO_TOKEN });
     expect(result.exitCode).toBe(2);

@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { spawn } from "child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
-import { speak, synthesizeToFile } from "../tts.js";
+import { speak, stopSpeaking, synthesizeToFile } from "../tts.js";
 
 function fakeEngine(dir: string, name: string, body: string): void {
   const path = join(dir, name);
@@ -128,5 +129,37 @@ describe("speak", () => {
 
   it("does not start an engine for empty text", () => {
     expect(speak("", { env: { ...process.env, OMC_VOICE_TTS_CMD: "fake-tts {text_path}" } })).toBeNull();
+  });
+
+  it("removes the speaker record once the engine has ended", async () => {
+    const out = join(dir, "done.txt");
+    const speakerRecord = join(dir, "omc-home", "voice-speaker.pid");
+    fakeEngine(dir, "quick-tts", `cat "$1" > "${out}"`);
+
+    speak("short reply", { env: { ...process.env, OMC_VOICE_TTS_CMD: "quick-tts {text_path}" } });
+
+    await waitFor(() => existsSync(out));
+    await waitFor(() => !existsSync(speakerRecord));
+  });
+
+  it("does not signal a process that does not hold the start identity in the speaker record", async () => {
+    mkdirSync(join(dir, "omc-home"), { recursive: true });
+    const other = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    other.unref();
+    const pid = other.pid as number;
+    try {
+      // The record names the pid but carries an identity the process does not have: a reused pid.
+      writeFileSync(join(dir, "omc-home", "voice-speaker.pid"), `${pid}\n0\n`);
+
+      expect(stopSpeaking()).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(isAlive(pid)).toBe(true);
+    } finally {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        /* already gone */
+      }
+    }
   });
 });

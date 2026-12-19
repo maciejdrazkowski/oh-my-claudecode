@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
+import { getProcessStartIdentitySync } from "../../platform/process-utils.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const KEYWORD_DETECTOR = join(REPO_ROOT, "scripts", "keyword-detector.mjs");
@@ -96,12 +97,35 @@ describe("voice-pending note in the prompt hook", () => {
     speaker = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
     speaker.unref();
     const pid = speaker.pid as number;
-    writeFileSync(join(stateDir, "voice-speaker.pid"), String(pid));
+    writeFileSync(join(stateDir, "voice-speaker.pid"), `${pid}\n${getProcessStartIdentitySync(pid)}\n`);
     writePending(Date.now() - 5_000);
 
     runHook(true);
 
     expect(await waitDead(pid)).toBe(true);
+  });
+
+  it("does not interrupt a process whose start identity differs from the speaker record", async () => {
+    speaker = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    speaker.unref();
+    const pid = speaker.pid as number;
+    // The record names this pid with an identity it does not have: the pid was reused by another process.
+    writeFileSync(join(stateDir, "voice-speaker.pid"), `${pid}\n0\n`);
+    writePending(Date.now() - 5_000);
+
+    runHook(true);
+
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(isAlive(pid)).toBe(true);
+  });
+
+  it("separates the note from the notes after it with a blank line", () => {
+    writePending(Date.now() - 10_000);
+
+    const stdout = runHook(true);
+    const output = JSON.parse(stdout.trim().split("\n").pop() ?? "");
+
+    expect(output.hookSpecificOutput.additionalContext).toContain(`${NOTE}\n\n`);
   });
 
   it("adds no note for a marker older than 60 seconds, but still removes it", () => {
