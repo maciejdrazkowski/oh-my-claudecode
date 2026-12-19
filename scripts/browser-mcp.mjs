@@ -33,6 +33,9 @@ import {
   releaseBrowser,
   resolveAttachEndpoint,
 } from './lib/browser-session.mjs';
+import { hardenWindowsExeSearch } from './lib/windows-search.mjs';
+
+hardenWindowsExeSearch();
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const SERVER_NAME = 'omc-browser';
