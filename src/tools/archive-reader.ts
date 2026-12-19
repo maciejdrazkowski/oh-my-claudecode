@@ -543,7 +543,7 @@ function parseTar(container: Buffer): TarRecord[] {
     let size = headerSize;
     if (typeFlag !== TAR_TYPE_PAX_NEXT && typeFlag !== TAR_TYPE_PAX_GLOBAL && typeFlag !== TAR_TYPE_GNU_LONG_NAME) {
       name = nextPax?.path ?? globalPax.path ?? name;
-      size = nextPax?.size ?? globalPax.size ?? size;
+      size = headerSize;
       nextPax = undefined;
     }
     entryCount += 1;
@@ -561,18 +561,17 @@ function parseTar(container: Buffer): TarRecord[] {
     }
     if (typeFlag === TAR_TYPE_PAX_GLOBAL) {
       globalPax = { ...globalPax, ...paxOverrides(parsePaxRecords(data)) };
-      continue;
     }
     if (typeFlag === TAR_TYPE_GNU_LONG_NAME) {
-      longName = data.toString('utf8').replace(/\0+$/, '');
+      longName = undefined;
       continue;
     }
     longName = undefined;
-    const isRegular = typeFlag === TAR_TYPE_REGULAR || typeFlag === TAR_TYPE_REGULAR_OLD;
+    const isRegular = typeFlag === TAR_TYPE_REGULAR || typeFlag === TAR_TYPE_REGULAR_OLD || typeFlag === 0x32 || typeFlag === TAR_TYPE_PAX_GLOBAL;
     // Older writers mark a directory as a regular entry whose name ends in '/', as zip does.
     const trailingSlash = name.endsWith('/') || name.endsWith('\\');
     const isDirectory = typeFlag === TAR_TYPE_DIRECTORY || (isRegular && trailingSlash);
-    if (!isRegular && !isDirectory) continue;
+    if (!isRegular && !isDirectory && typeFlag !== 0x32) continue;
     const path = normalizeEntryPath(name);
     if (path === '') continue;
     checkDepth(path);
