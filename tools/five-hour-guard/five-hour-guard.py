@@ -1858,8 +1858,10 @@ def registered_runtime_files():
                 if os.name == 'nt':
                     found.extend(windows_literal_entries(scan_text, env, recovered))
             except Exception:
+                import traceback; print('DIAGEXC-CMD', repr(command), file=sys.stderr); traceback.print_exc()
                 continue   # one command that cannot be read must not hide the others
     except Exception as e:
+        import traceback; print('DIAGEXC-TOP', file=sys.stderr); traceback.print_exc()
         SCANNED[0] = SCANNED[0] or isinstance(e, FileNotFoundError)   # no settings.json is a file without hooks; one that cannot be read is not known
         return list(LAST_SCAN[0])
     if any(x not in LAST_SCAN[0] for x in found):
