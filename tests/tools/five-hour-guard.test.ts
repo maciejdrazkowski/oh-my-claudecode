@@ -2932,17 +2932,19 @@ describe.skipIf(!HAS_PYTHON3)('five-hour guard', { timeout: 90000 }, () => {
 
   it.skipIf(!IS_WINDOWS)('on Windows a drive entry with no separator in the PATH of settings.json (C:bin) is the bin directory of the working directory of that drive, which only the session knows (`=C:` in its environment): the PATH is unknown, so the program of another hook in that directory, which is the state file, is not read past', () => {
     const f = fixture('win-settings-drive-entry', { cache: { pct: 50, resetMs: Date.now() + HOUR_MS } });
-    // the working directory of the drive in the session holds the bin directory: nothing else reaches the program of the state file, so the PATH entry is the only route to it
+    // the command runs from a directory that its cd names, so the entry `bin` of the PATH is settled there; the entry is C:bin, the bin directory of the
+    // working directory of drive C in the session (`=C:`), which holds the program that is the state file: only the unknown-entry rule refuses it
+    const hooks = join(f.dir, 'hooks');
+    mkdirSync(hooks);
     const drive = f.dir.slice(0, 2);
     const cwd = join(f.dir, 'drive-cwd');
     mkdirSync(join(cwd, 'bin'), { recursive: true });
     const audit = join(cwd, 'bin', 'audit');
     const program = '# the program of another hook\n';
     writeFileSync(audit, program, 'utf8');
-    writeFileSync(f.settings, JSON.stringify({ env: { PATH: `${drive}bin` }, hooks: { PreToolUse: [guardEntry(f), { matcher: 'Bash', hooks: [{ type: 'command', command: 'audit' }] }] } }), 'utf8');
+    writeFileSync(f.settings, JSON.stringify({ env: { PATH: `${drive}bin` }, hooks: { PreToolUse: [guardEntry(f), { matcher: 'Bash', hooks: [{ type: 'command', command: `cd ${hooks} && audit` }] }] } }), 'utf8');
     writeConfig(f, { state_file: audit });
     const r = runSync(GUARD, guardArgs(f, ['--once']), { env: { ...ENV, [`=${drive}`]: nativePath(cwd) } });
-    console.log('DIAGOUT', String(r.status), JSON.stringify(r.stdout), JSON.stringify(r.stderr));
     expect(r.status, `${r.stdout}${r.stderr}`).toBe(2);
     expect(r.stderr, 'the PATH with C:bin is unknown, so the command is not read to its end').toMatch(/not read to its end|are the same file/);
     expect(readText(audit), 'the program is intact').toBe(program);
