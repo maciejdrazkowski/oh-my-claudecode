@@ -2942,6 +2942,7 @@ describe.skipIf(!HAS_PYTHON3)('five-hour guard', { timeout: 90000 }, () => {
     writeFileSync(f.settings, JSON.stringify({ env: { PATH: `${drive}bin` }, hooks: { PreToolUse: [guardEntry(f), { matcher: 'Bash', hooks: [{ type: 'command', command: 'audit' }] }] } }), 'utf8');
     writeConfig(f, { state_file: audit });
     const r = runSync(GUARD, guardArgs(f, ['--once']), { env: { ...ENV, [`=${drive}`]: nativePath(cwd) } });
+    console.log('DIAGOUT', String(r.status), JSON.stringify(r.stdout), JSON.stringify(r.stderr));
     expect(r.status, `${r.stdout}${r.stderr}`).toBe(2);
     expect(r.stderr, 'the PATH with C:bin is unknown, so the command is not read to its end').toMatch(/not read to its end|are the same file/);
     expect(readText(audit), 'the program is intact').toBe(program);
