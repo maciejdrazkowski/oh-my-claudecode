@@ -40,4 +40,4 @@ jobs:
       - name: tests
         env:
           CMD: ${{ inputs.cmd }}
-        run: bash -c "$CMD"
+        run: bash -eo pipefail -c "$CMD"
