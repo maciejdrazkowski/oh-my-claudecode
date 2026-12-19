@@ -11,6 +11,11 @@ import { basename, dirname, join } from 'path';
 
 import { atomicWriteJsonSync } from '../../lib/atomic-write.js';
 import { getGlobalOmcStatePath } from '../../utils/paths.js';
+import {
+  ensureClaudeCodeUserSkillCompat,
+  isOmcLearnedUserSkillFile,
+  removeClaudeCodeUserSkillCompat,
+} from '../../utils/user-skill-compat.js';
 
 export type SkillSource = 'extracted' | 'promoted' | 'manual';
 
@@ -28,6 +33,8 @@ export interface SkillUsageRecord {
   locked: boolean;
   adopted: boolean;
   state: 'active' | 'stale' | 'archived';
+  /** Epoch milliseconds of the last `restore`. Idle time counts from it, so a restored skill gets a new 30-day window. */
+  restoredAt?: number;
 }
 
 export type SkillUsageMap = Record<string, SkillUsageRecord>;
@@ -133,8 +140,9 @@ export interface CurationResult {
  * Plans one curation pass. Pure: reads no file and writes nothing.
  * Scope: user skills with source extracted or promoted, and manual skills the user adopted. Project skills and
  * other manual skills are reported only. A pinned or locked skill is skipped. Idle time counts from the last
- * injection, or from the file change when the skill was never injected. It never starts before trackingStartedAt, the
- * first session start with the switch on: usage is not counted before that, so older time is not idle time.
+ * injection, or from the file change when the skill was never injected, and never before trackingStartedAt (the start
+ * of the observation run) or the last restore. Usage is not recorded outside an observation run, so older time is not
+ * idle time.
  */
 export function planCuration(
   now: number,
@@ -146,7 +154,8 @@ export function planCuration(
   return skills.map((skill): CurationEntry => {
     const record = usage[skill.path];
     const lastUsed = record?.lastInjected ?? null;
-    const idleDays = (now - Math.max(lastUsed ?? skill.mtimeMs, trackingStartedAt)) / DAY_MS;
+    const idleFrom = Math.max(lastUsed ?? skill.mtimeMs, record?.restoredAt ?? 0, trackingStartedAt);
+    const idleDays = (now - idleFrom) / DAY_MS;
     const entry = (decision: CurationDecision, reason: string): CurationEntry => ({
       path: skill.path,
       decision,
@@ -252,7 +261,13 @@ export function latestArchiveOf(skillFileName: string): { path: string; archive:
 export function restoreSkill(archive: string, path: string, now: number): void {
   if (existsSync(path)) throw new Error(`already exists: ${path}`);
   moveFile(archive, path);
-  setUsageState(path, 'active');
+  const usage = readSkillUsage();
+  const record = usage[path] ?? newUsageRecord(now);
+  record.state = 'active';
+  record.restoredAt = now;
+  usage[path] = record;
+  writeSkillUsage(usage);
+  if (isOmcLearnedUserSkillFile(path)) ensureClaudeCodeUserSkillCompat(basename(path, '.md'), path);
   appendLedger({ action: 'restore', path, archive, at: now });
 }
 
@@ -283,6 +298,8 @@ export function archiveSkill(path: string, now: number): string {
     target = join(archiveDir, `${archiveStamp(now)}-${suffix}_${basename(path)}`);
   }
   moveFile(path, target);
+  // The compat entry is the Claude Code copy of the skill; left in place, the archived skill stays live there.
+  if (isOmcLearnedUserSkillFile(path)) removeClaudeCodeUserSkillCompat(basename(path, '.md'), path, target);
   appendLedger({ action: 'archive', path, archive: target, sha256, at: now });
   setUsageState(path, 'archived');
   return target;
@@ -348,8 +365,8 @@ export interface CuratorSchedule {
   /** Epoch milliseconds of the most recent session start recorded by the session-start hook. */
   sessionStartAt: number | null;
   /**
-   * Epoch milliseconds of the first session start with the switch on. Set once and never moved. A switch that was
-   * turned off and on again keeps this value: usage is not recorded while the switch is off, and that gap is not seen.
+   * Epoch milliseconds where the current observation run starts. Usage is recorded only while the switch is on, so a
+   * run ends at a gap (see isObservationGap), and the next session start with the switch on begins a new one.
    */
   trackingStartedAt: number | null;
 }
@@ -367,12 +384,26 @@ export function readSchedule(): CuratorSchedule {
   }
 }
 
+/** A session start with the switch on older than this ends the observation run: the usage since then is not observed. */
+export const OBSERVATION_GAP_MS = CURATION_INTERVAL_MS;
+
+/**
+ * True when no session start with the switch on was recorded within OBSERVATION_GAP_MS. Usage is recorded only while the
+ * switch is on, so the time since such a gap must not count as idle time.
+ */
+export function isObservationGap(schedule: CuratorSchedule, now: number): boolean {
+  return schedule.sessionStartAt === null || now - schedule.sessionStartAt > OBSERVATION_GAP_MS;
+}
+
 /**
  * Start of the idle clock for a plan made outside the session-start pass (`omc skill-curator status` and `run`): the
- * recorded tracking start, or now when none is recorded, so no skill counts as idle yet.
+ * observation run start while the switch is on and no gap has been seen. With the switch off, or in a gap, now is
+ * returned, so no skill counts as idle.
  */
 export function idleClockStart(now: number): number {
-  return readSchedule().trackingStartedAt ?? now;
+  const schedule = readSchedule();
+  if (!isSkillCuratorEnabled() || schedule.trackingStartedAt === null || isObservationGap(schedule, now)) return now;
+  return schedule.trackingStartedAt;
 }
 
 export function writeSchedule(schedule: CuratorSchedule): void {

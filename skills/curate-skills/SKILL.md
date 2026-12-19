@@ -28,3 +28,5 @@ Use this skill only when the user asks to review, merge or clean up learned skil
 - Project skills (`.omc/skills`, `.agents/skills`) are reported only.
 - Plugin skills are not learned skills; leave them alone.
 - Run `restore` only when the user asks for it.
+- Idle time counts only the injections that OMC hooks recorded while `OMC_SKILL_CURATOR=1`. Native Claude Code use of a skill through its compat entry is not counted.
+- After a gap in observation (the switch was off, or no session started with it on for 7 days), `status` and `run` treat every skill as idle 0 days until the next session start with the switch on.

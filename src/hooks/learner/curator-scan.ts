@@ -8,6 +8,7 @@ import { readFileSync, statSync } from 'fs';
 import { findSkillFiles, parseSkillFile } from './bridge.js';
 import {
   applyCuration,
+  isObservationGap,
   isSkillCuratorEnabled,
   markCurationRun,
   planCuration,
@@ -25,13 +26,18 @@ const SOURCES: ReadonlySet<string> = new Set<SkillSource>(['extracted', 'promote
 /**
  * Session-start entry of the background run (scripts/session-start.mjs starts it in a detached child).
  * Records this session start, then runs one pass over the user scope when the schedule allows it. Returns null when
- * the switch is off or no pass is due.
+ * the switch is off or no pass is due. A session start that follows a gap in observation (see isObservationGap) starts
+ * a new observation run and runs no pass: the usage since the gap is unknown, so no skill is idle yet.
  */
 export function runSkillCuratorAtSessionStart(now: number): CurationResult | null {
   if (!isSkillCuratorEnabled()) return null;
   const schedule = readSchedule();
-  const trackingStartedAt = schedule.trackingStartedAt ?? now;
-  writeSchedule({ ...schedule, sessionStartAt: now, trackingStartedAt });
+  const trackingStartedAt = schedule.trackingStartedAt;
+  if (trackingStartedAt === null || isObservationGap(schedule, now)) {
+    writeSchedule({ ...schedule, sessionStartAt: now, trackingStartedAt: now });
+    return null;
+  }
+  writeSchedule({ ...schedule, sessionStartAt: now });
   if (!shouldRun({ lastRunAt: schedule.lastRunAt, previousSessionStartAt: schedule.sessionStartAt }, now)) return null;
   const plan = planCuration(now, scanCuratorSkills(process.cwd(), 'user'), readSkillUsage(), trackingStartedAt);
   const result = applyCuration(plan, now);

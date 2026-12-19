@@ -15,7 +15,7 @@ Analyze the repository's health metrics over time and report what matters most. 
 
 - The metrics series is `.omc/repo-health/metrics-timeseries.csv`, with the header `date,open_issues,open_prs,prs_merged_7d,median_pr_merge_hours_7d,untriaged_issues`.
 - Append today's row with `node {skill_dir}/scripts/collect-metrics.mjs --date YYYY-MM-DD`, where `{skill_dir}` is this skill's directory. `--out FILE` writes to another file.
-- The script calls `gh issue list` and `gh pr list`, so `gh` must be installed and logged in. On any failure it exits with code 2 and leaves the file unchanged.
+- The script calls `gh issue list` and `gh pr list`, so `gh` must be installed and logged in. On any failure, or when a list reaches the 1000-row limit (a truncated count), it exits with code 2 and leaves the file unchanged.
 - Each row covers the 7 UTC days that end on `--date` for the merge counts and merge times. Open counts are the state at run time.
 
 ## Priorities

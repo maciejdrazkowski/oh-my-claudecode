@@ -5,7 +5,8 @@
 // Usage: node collect-metrics.mjs [--out FILE] [--date YYYY-MM-DD]
 // Default FILE: .omc/repo-health/metrics-timeseries.csv, relative to the working
 // directory. Merge windows are UTC days: the 7 days that end on --date.
-// Exit codes: 0 row appended; 2 bad arguments, bad date, gh failure, or write failure.
+// A gh list that returns the full row limit is incomplete, so it is an error (exit 2) and no row is written.
+// Exit codes: 0 row appended; 2 bad arguments, bad date, gh failure, truncated list, or write failure.
 
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
@@ -40,7 +41,7 @@ function parseArgs(argv) {
   return options;
 }
 
-// Window start (inclusive) and end (exclusive) in epoch milliseconds.
+// Window start (inclusive) and end (exclusive) in epoch milliseconds, and the first day of the window as YYYY-MM-DD.
 function windowBounds(date) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new Error(`invalid --date: ${date}`);
   const startOfDay = Date.parse(`${date}T00:00:00Z`);
@@ -48,7 +49,8 @@ function windowBounds(date) {
     throw new Error(`invalid --date: ${date}`);
   }
   const end = startOfDay + DAY_MS;
-  return { start: end - WINDOW_DAYS * DAY_MS, end };
+  const start = end - WINDOW_DAYS * DAY_MS;
+  return { start, end, startDay: new Date(start).toISOString().slice(0, 10) };
 }
 
 function ghJson(args) {
@@ -60,6 +62,15 @@ function ghJson(args) {
   return JSON.parse(stdout);
 }
 
+// gh returns at most `--limit` rows without saying so, so a full page means rows were left out.
+function ghList(args) {
+  const rows = ghJson([...args, '--limit', GH_LIMIT]);
+  if (rows.length >= Number(GH_LIMIT)) {
+    throw new Error(`result truncated at ${GH_LIMIT} rows: gh ${args.slice(0, 2).join(' ')} ${args[2] ?? ''}`.trim());
+  }
+  return rows;
+}
+
 // Median of ascending numbers, rounded to one decimal; empty when there are none.
 function median(sorted) {
   if (sorted.length === 0) return '';
@@ -69,10 +80,14 @@ function median(sorted) {
 }
 
 function buildRow(date) {
-  const { start, end } = windowBounds(date);
-  const issues = ghJson(['issue', 'list', '--state', 'open', '--limit', GH_LIMIT, '--json', 'number,labels']);
-  const pulls = ghJson(['pr', 'list', '--state', 'all', '--limit', GH_LIMIT, '--json', 'number,state,createdAt,mergedAt']);
-  const merged = pulls.filter((pull) => {
+  const { start, end, startDay } = windowBounds(date);
+  const issues = ghList(['issue', 'list', '--state', 'open', '--json', 'number,labels']);
+  const openPulls = ghList(['pr', 'list', '--state', 'open', '--json', 'number']);
+  // merged:>= is a day filter; the exact window is applied below on mergedAt.
+  const mergedPulls = ghList([
+    'pr', 'list', '--state', 'merged', '--search', `merged:>=${startDay}`, '--json', 'number,createdAt,mergedAt',
+  ]);
+  const merged = mergedPulls.filter((pull) => {
     if (!pull.mergedAt) return false;
     const mergedAt = Date.parse(pull.mergedAt);
     return mergedAt >= start && mergedAt < end;
@@ -80,9 +95,8 @@ function buildRow(date) {
   const hours = merged
     .map((pull) => (Date.parse(pull.mergedAt) - Date.parse(pull.createdAt)) / HOUR_MS)
     .sort((a, b) => a - b);
-  const openPrs = pulls.filter((pull) => pull.state === 'OPEN').length;
   const untriaged = issues.filter((issue) => issue.labels.length === 0).length;
-  return [date, issues.length, openPrs, merged.length, median(hours), untriaged].join(',');
+  return [date, issues.length, openPulls.length, merged.length, median(hours), untriaged].join(',');
 }
 
 function appendRow(out, row) {
