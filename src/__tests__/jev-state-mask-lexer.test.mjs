@@ -148,19 +148,22 @@ describe('the lexer of maskJevState: where a word ends', () => {
     const deep = `curl ${'"$('.repeat(500)} x ${')"'.repeat(500)} -U u:${SECRET}`;
     expect(asText(deep)).not.toContain(SECRET);
     // the same text at eight times the length, both timed in this run: a linear pass takes about eight times as long, a quadratic one
-    // sixty-four times. The bound is relative to the small run, so a slow machine slows both sides alike
+    // sixty-four times. The bound is relative to the small run, so a slow machine slows both sides alike. The sizes are above the
+    // floor of 50 ms on CI, so the small run sets the bound and the floor does not. The text is past the nesting depth from its
+    // first few characters, so the secret at its end is masked by the fail-closed path, and each size checks that once
     const time = (chars) => {
-      const text = `${'$('.repeat(chars / 2)} -U x`;
+      const text = `${'$('.repeat(chars / 2)} -U u:${SECRET}`;
       const best = [];
       for (let i = 0; i < 3; i++) {
         const started = performance.now();
-        asText(text);
+        const masked = asText(text);
         best.push(performance.now() - started);
+        if (i === 0) expect(masked, `${chars} chars`).not.toContain(SECRET);
       }
       return Math.min(...best);
     };
-    const small = time(16 * 1024);
-    const large = time(128 * 1024);
+    const small = time(256 * 1024);
+    const large = time(2 * 1024 * 1024);
     expect(large, `${small.toFixed(1)} ms, then ${large.toFixed(1)} ms`).toBeLessThan(Math.max(small, 50) * 24);
   });
 });
