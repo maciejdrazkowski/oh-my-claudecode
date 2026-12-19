@@ -93,16 +93,30 @@ describe("voice-pending note in the prompt hook", () => {
     expect(existsSync(marker)).toBe(false);
   });
 
-  it("interrupts the speech process of the previous reply", async () => {
+  it("interrupts the speech process of the previous reply and removes its spoken text", async () => {
     speaker = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
     speaker.unref();
     const pid = speaker.pid as number;
-    writeFileSync(join(stateDir, "voice-speaker.pid"), `${pid}\n${getProcessStartIdentitySync(pid)}\n`);
+    const text = join(stateDir, "voice-speech-0f3c2a1e-1111-4222-8333-444455556666.txt");
+    writeFileSync(text, "the whole reply");
+    writeFileSync(join(stateDir, "voice-speaker.pid"), `${pid}\n${getProcessStartIdentitySync(pid)}\n${text}\n`);
     writePending(Date.now() - 5_000);
 
     runHook(true);
 
     expect(await waitDead(pid)).toBe(true);
+    expect(existsSync(text)).toBe(false);
+  });
+
+  it("removes only a spoken-text file of the state directory that the record names", () => {
+    const outside = join(dir, "notes.txt");
+    writeFileSync(outside, "keep me");
+    writeFileSync(join(stateDir, "voice-speaker.pid"), `999999\n0\n${outside}\n`);
+    writePending(Date.now() - 5_000);
+
+    runHook(true);
+
+    expect(existsSync(outside)).toBe(true);
   });
 
   it("does not interrupt a process whose start identity differs from the speaker record", async () => {
@@ -110,13 +124,17 @@ describe("voice-pending note in the prompt hook", () => {
     speaker.unref();
     const pid = speaker.pid as number;
     // The record names this pid with an identity it does not have: the pid was reused by another process.
-    writeFileSync(join(stateDir, "voice-speaker.pid"), `${pid}\n0\n`);
+    const text = join(stateDir, "voice-speech-0f3c2a1e-1111-4222-8333-444455556666.txt");
+    writeFileSync(text, "the whole reply");
+    writeFileSync(join(stateDir, "voice-speaker.pid"), `${pid}\n0\n${text}\n`);
     writePending(Date.now() - 5_000);
 
     runHook(true);
 
     await new Promise((resolve) => setTimeout(resolve, 500));
     expect(isAlive(pid)).toBe(true);
+    // The runner that wrote the text file is gone, so the file is orphaned either way.
+    expect(existsSync(text)).toBe(false);
   });
 
   it("separates the note from the notes after it with a blank line", () => {

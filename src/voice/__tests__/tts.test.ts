@@ -1,9 +1,23 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { spawn } from "child_process";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { spawn, spawnSync } from "child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+import { getProcessStartIdentitySync } from "../../platform/process-utils.js";
 import { speak, stopSpeaking } from "../tts.js";
+
+vi.mock("child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("child_process")>();
+  return { ...actual, spawnSync: vi.fn(actual.spawnSync) };
+});
+
+vi.mock("../../platform/process-utils.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../platform/process-utils.js")>();
+  return { ...actual, getProcessStartIdentitySync: vi.fn(actual.getProcessStartIdentitySync) };
+});
+
+const TTS_SOURCE = join(dirname(fileURLToPath(import.meta.url)), "..", "tts.ts");
 
 function fakeEngine(dir: string, name: string, body: string): void {
   const path = join(dir, name);
@@ -116,6 +130,34 @@ describe("speak", () => {
 
     await waitFor(() => existsSync(out));
     await waitFor(() => !existsSync(speakerRecord));
+  });
+
+  it("ends the runner's whole process tree with taskkill on Windows, which has no process group", () => {
+    const stateDir = join(dir, "omc-home", "state");
+    mkdirSync(stateDir, { recursive: true });
+    const text = join(stateDir, "voice-speech-0f3c2a1e-1111-4222-8333-444455556666.txt");
+    writeFileSync(text, "a long reply");
+    writeFileSync(join(stateDir, "voice-speaker.pid"), `4242\nwin-identity\n${text}\n`);
+    const original = Object.getOwnPropertyDescriptor(process, "platform");
+    Object.defineProperty(process, "platform", { value: "win32" });
+    vi.mocked(getProcessStartIdentitySync).mockReturnValueOnce("win-identity");
+    vi.mocked(spawnSync).mockReturnValueOnce({ status: 0 } as ReturnType<typeof spawnSync>);
+    const kill = vi.spyOn(process, "kill").mockImplementation(() => true);
+    try {
+      expect(stopSpeaking()).toBe(true);
+      expect(spawnSync).toHaveBeenCalledWith("taskkill", ["/PID", "4242", "/T", "/F"], expect.objectContaining({ windowsHide: true }));
+      expect(kill).not.toHaveBeenCalled();
+      expect(existsSync(text)).toBe(false);
+    } finally {
+      if (original) Object.defineProperty(process, "platform", original);
+      kill.mockRestore();
+    }
+  });
+
+  it("starts the engine runner and the engine without a console window on Windows", () => {
+    const source = readFileSync(TTS_SOURCE, "utf8");
+    expect(source).toMatch(/detached: true,\s*stdio: "ignore",\s*windowsHide: true/);
+    expect(source).toMatch(/spawn\(cmd, args, \{ stdio: "ignore", windowsHide: true \}\)/);
   });
 
   it("does not signal a process that does not hold the start identity in the speaker record", async () => {

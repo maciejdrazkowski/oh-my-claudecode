@@ -164,6 +164,11 @@ describe("Stop hook speech (scripts/lib/voice-speak.mjs)", () => {
     }, 60_000);
   });
 
+  it("starts the detached speech runner without a console window on Windows", () => {
+    // Source assertion: a Windows console window opens for a detached child with ignored stdio unless windowsHide is set.
+    expect(readFileSync(HOOK_LIB, "utf8")).toMatch(/detached: true, stdio: 'ignore', windowsHide: true/);
+  });
+
   it("does nothing while OMC_VOICE is not 1", async () => {
     const out = fakeTts();
     const { speakStopReply } = await import(pathToFileURL(HOOK_LIB).href);

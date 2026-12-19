@@ -54,8 +54,11 @@ describe("omc voice listen", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  // The transcript is read from a file, so no shell expands `$(...)` or backticks in it.
   function setTranscript(text: string): void {
-    fakeCommand(dir, "fake-stt", `printf '%s\\n' "${text}"`);
+    const transcript = join(dir, "transcript.txt");
+    writeFileSync(transcript, `${text}\n`);
+    fakeCommand(dir, "fake-stt", `cat "${transcript}"`);
     process.env.OMC_VOICE_STT_CMD = "fake-stt {audio_path}";
   }
 
@@ -97,6 +100,24 @@ describe("omc voice listen", () => {
     await runVoice(["listen"]);
 
     expect(sendToPane).not.toHaveBeenCalled();
+  });
+
+  it("types the transcript escaped, so a shell in the pane cannot run it", async () => {
+    setTranscript("ok $(id) `id` \\ end");
+
+    await runVoice(["listen"]);
+
+    expect(sendToPane).toHaveBeenCalledWith("%7", "ok \\$(id) \\`id\\` \\\\ end", true);
+  });
+
+  it("exits with code 1 and writes no pending marker when the pane does not take the text", async () => {
+    setTranscript("run the tests");
+    vi.mocked(sendToPane).mockReturnValueOnce(false);
+
+    await runVoice(["listen"]);
+
+    expect(process.exitCode).toBe(1);
+    expect(existsSync(pendingPath())).toBe(false);
   });
 
   it("exits with code 1 when there is no pane to send to", async () => {

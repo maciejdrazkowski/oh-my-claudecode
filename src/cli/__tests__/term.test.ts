@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { Command } from 'commander';
@@ -9,6 +9,16 @@ import { registerTermCommand, renderTermSegment, termInitScript } from '../comma
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const hasShell = (shell: string): boolean => spawnSync(shell, ['-c', 'exit 0']).status === 0;
 
+interface SessionEntry {
+  id: string;
+  cwd: string;
+}
+
+interface ClaudeCall {
+  argv: string[];
+  cwd: string;
+}
+
 let root: string;
 let bin: string;
 let claudeLog: string;
@@ -16,27 +26,39 @@ let savedExitCode: typeof process.exitCode;
 let stdout: string;
 let stderr: string;
 
-// Fake `claude`: appends each call's argv to the log as one JSON array and prints TERM_TEST_CLAUDE_OUTPUT
-// (default: a JSON result with a cost and no usage fields).
+// Fake `claude`: appends each call's argv and cwd to the log as one JSON line, waits TERM_TEST_CLAUDE_DELAY_MS,
+// then fails with TERM_TEST_CLAUDE_FAIL set (stderr, exit 1) or prints TERM_TEST_CLAUDE_OUTPUT (default: a JSON
+// result with a cost and no usage fields).
 function writeFakeClaude(): void {
   const script = `#!${process.execPath}
 const fs = require('node:fs');
-fs.appendFileSync(${JSON.stringify(claudeLog)}, JSON.stringify(process.argv.slice(2)) + '\\n');
-const answer = process.env.TERM_TEST_CLAUDE_OUTPUT ?? JSON.stringify({ result: 'ok', session_id: 'U', total_cost_usd: 0.01 });
-process.stdout.write(answer + '\\n');
+const run = () => {
+  fs.appendFileSync(${JSON.stringify(claudeLog)}, JSON.stringify({ argv: process.argv.slice(2), cwd: process.cwd() }) + '\\n');
+  if (process.env.TERM_TEST_CLAUDE_FAIL) {
+    process.stderr.write('No conversation found with session ID\\n');
+    process.exitCode = 1;
+    return;
+  }
+  const answer = process.env.TERM_TEST_CLAUDE_OUTPUT ?? JSON.stringify({ result: 'ok', session_id: 'U', total_cost_usd: 0.01 });
+  process.stdout.write(answer + '\\n');
+};
+setTimeout(run, Number(process.env.TERM_TEST_CLAUDE_DELAY_MS ?? 0));
 `;
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, 'claude'), script);
   chmodSync(join(bin, 'claude'), 0o755);
 }
 
-function calls(): string[][] {
+function calls(): ClaudeCall[] {
   if (!existsSync(claudeLog)) return [];
-  return readFileSync(claudeLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as string[]);
+  return readFileSync(claudeLog, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line) as ClaudeCall);
 }
 
-function sessions(): Record<string, string> {
-  return JSON.parse(readFileSync(join(root, 'state', 'term', 'sessions.json'), 'utf8')) as Record<string, string>;
+function sessions(): Record<string, SessionEntry> {
+  return JSON.parse(readFileSync(join(root, 'state', 'term', 'sessions.json'), 'utf8')) as Record<string, SessionEntry>;
 }
 
 async function omc(...argv: string[]): Promise<void> {
@@ -89,8 +111,8 @@ describe.skipIf(process.platform === 'win32')('omc term run', () => {
   it('starts a named session with a new UUID, then resumes the same UUID', async () => {
     await omc('run', '--name', 'rev', '--', 'why?');
     await omc('run', '--name', 'rev', '--', 'and now?');
-    const [first, second] = calls();
-    const uuid = sessions().rev;
+    const [first, second] = calls().map((call) => call.argv);
+    const uuid = sessions().rev.id;
     expect(uuid).toMatch(UUID);
     expect(first).toEqual(expect.arrayContaining(['--session-id', uuid, '--name', 'rev']));
     expect(first).toContain('why?');
@@ -136,6 +158,34 @@ describe.skipIf(process.platform === 'win32')('omc term run', () => {
     await omc('run', '--name', 'bad', '--', 'x');
     expect(process.exitCode).toBe(1);
     expect(existsSync(join(root, 'state', 'term', 'sessions.json'))).toBe(false);
+  });
+
+  it('records the directory of the first run and resumes the session in that directory', async () => {
+    await omc('run', '--name', 'rev', '--', 'why?');
+    expect(sessions().rev.cwd).toBe(process.cwd());
+
+    const elsewhere = join(root, 'elsewhere');
+    mkdirSync(elsewhere);
+    const file = join(root, 'state', 'term', 'sessions.json');
+    const saved = sessions();
+    saved.rev.cwd = elsewhere;
+    writeFileSync(file, JSON.stringify(saved));
+    await omc('run', '--name', 'rev', '--', 'and now?');
+
+    expect(calls()[1].cwd).toBe(realpathSync(elsewhere));
+  });
+
+  it('shows the error that claude printed when it fails', async () => {
+    vi.stubEnv('TERM_TEST_CLAUDE_FAIL', '1');
+    await omc('run', '--name', 'rev', '--', 'x');
+    expect(process.exitCode).toBe(1);
+    expect(stderr).toContain('No conversation found with session ID');
+  });
+
+  it('keeps the names that other runs add while a first run waits for claude', async () => {
+    vi.stubEnv('TERM_TEST_CLAUDE_DELAY_MS', '300');
+    await Promise.all([omc('run', '--name', 'a', '--', 'x'), omc('run', '--name', 'b', '--', 'y')]);
+    expect(Object.keys(sessions()).sort()).toEqual(['a', 'b']);
   });
 });
 

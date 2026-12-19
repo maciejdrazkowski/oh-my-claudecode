@@ -101,6 +101,37 @@ describe("omc voice wake", () => {
     expect(sendToPane).toHaveBeenCalledWith("%9", "run the tests", true);
   });
 
+  it("reports each failed turn at once and keeps the detector running", async () => {
+    fakeCommand(dir, "fake-rec", "exit 1");
+    process.env.OMC_VOICE_REC_CMD = "fake-rec {audio_path}";
+    fakeCommand(dir, "fake-wake", "echo 'hey omc'; echo 'hey omc'");
+    process.env.OMC_VOICE_WAKE_CMD = "fake-wake";
+
+    await runVoice(["wake", "run"]);
+
+    expect(console.error).toHaveBeenCalledTimes(2);
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("exits with code 1 when OMC_VOICE_WAKE_CMD is not set", async () => {
+    delete process.env.OMC_VOICE_WAKE_CMD;
+
+    await runVoice(["wake", "run"]);
+
+    expect(process.exitCode).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("OMC_VOICE_WAKE_CMD"));
+  });
+
+  it("exits with code 1 when the detector exits non-zero", async () => {
+    fakeCommand(dir, "fake-wake", "exit 3");
+    process.env.OMC_VOICE_WAKE_CMD = "fake-wake";
+
+    await runVoice(["wake", "run"]);
+
+    expect(process.exitCode).toBe(1);
+    expect(console.error).toHaveBeenCalledWith(expect.stringContaining("exit code 3"));
+  });
+
   it("passes the trigger list to the detector as JSON", async () => {
     const seen = join(dir, "seen.txt");
     fakeCommand(dir, "fake-wake", `printf '%s' "$OMC_VOICE_WAKE_TRIGGERS" > "${seen}"`);
