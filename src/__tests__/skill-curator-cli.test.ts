@@ -88,7 +88,7 @@ function fixture(): { paths: Record<'A' | 'B' | 'C' | 'D' | 'E', string>; bytesA
     [paths.D]: record(NOW - 40 * DAY, { pinned: true }),
     [paths.E]: record(NOW - 40 * DAY),
   };
-  const { usageFile, stateFile } = skillCuratorPaths();
+  const { usageFile } = skillCuratorPaths();
   mkdirSync(join(usageFile, '..'), { recursive: true });
   writeFileSync(usageFile, JSON.stringify(usage));
   // The switch has been on for 120 days and the last session start with it on was an hour ago: no gap in observation.
