@@ -145,12 +145,12 @@ async function main() {
     const hashlineText = process.env.OMC_HASHLINE === '1' && toolName === 'Read'
       ? hashlineForRead({ displayPath: rawPath, filePath })
       : '';
-    const budget = CONTEXT_LIMIT_CHARS - (hashlineText ? hashlineText.length + PART_SEPARATOR.length : 0);
+    const budget = CONTEXT_LIMIT_CHARS;
     const rules = await rulesContextFor(args, budget).catch(() => null);
     const rulesText = rules?.text ?? '';
     const directoryBudget = budget - (rulesText ? rulesText.length + PART_SEPARATOR.length : 0);
     const directoryText = (await directoryContextFor(args, directoryBudget).catch(() => null)) ?? '';
-    const texts = [hashlineText, rulesText, directoryText].filter(Boolean);
+    const texts = [directoryText, rulesText, hashlineText].filter(Boolean);
 
     if (texts.length > 0) {
       console.log(JSON.stringify({
