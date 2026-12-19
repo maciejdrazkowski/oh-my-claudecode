@@ -89,25 +89,39 @@ export function redactTokens(input: string, options: { keyShapes?: boolean } = {
  * Whether `input` holds a credential shape that is unlikely in code and docs. The artifact publish gate uses this
  * rather than redactTokens: the key-shape scan also masks the value of any NAME: value or NAME=value whose name
  * contains KEY or PASS, so minified code (`{key:null}`) and prose (`Key: value`) would be refused. The shapes here
- * are the prefixed tokens (the Slack, Telegram, GitHub, Anthropic and AWS rules and the key prefixes), JWTs, and
- * NAME=value where NAME is UPPER_CASE and ends in KEY, TOKEN, SECRET, PASSWORD, PASSWD, PWD or CREDENTIALS (the
- * name may be that word alone) and the value has at least 16 characters of A-Za-z0-9_+/=.-. The key prefixes are
- * GATE_KEY_PREFIXES. The Bearer and Bot rules are left out (see AUTHORIZATION_RULES).
+ * are the prefixed tokens (the Slack, Telegram, GitHub, Anthropic and AWS rules), the key prefixes (GATE_KEY_PREFIXES),
+ * JWTs, the Authorization Bearer and Bot headers, and an assignment whose name contains a credential word (the same
+ * names as the log scan, see keyShapeRanges) and whose value is a credential (see isCredentialValue). The Bearer and
+ * Bot rules of the log scan are left out of the first group (see AUTHORIZATION_RULES).
  */
 export function containsCredentialShape(input: string): boolean {
-  return (
-    CREDENTIAL_SHAPE_RULES.some(([pattern]) => input.search(pattern) !== -1) ||
-    hasPrefixedKey(input) ||
-    hasJwt(input) ||
-    STRICT_ASSIGNMENT.test(input)
-  );
+  if (CREDENTIAL_SHAPE_RULES.some(([pattern]) => input.search(pattern) !== -1)) return true;
+  if (GATE_AUTHORIZATION_PATTERNS.some((pattern) => pattern.test(input))) return true;
+  if (hasPrefixedKey(input) || hasJwt(input)) return true;
+  const valueStarts: number[] = [];
+  keyShapeRanges(input, valueStarts);
+  return valueStarts.some((start) => isCredentialValue(input, start));
 }
 
 const CREDENTIAL_SHAPE_RULES = TOKEN_RULES.filter((rule) => !AUTHORIZATION_RULES.includes(rule));
 
-// An UPPER_CASE name that ends in a credential word, the word alone included (`TOKEN=`), then `=` and a value of at
-// least 16 characters. The lookbehind starts the match only at a word start, so the regex makes one attempt per word.
-const STRICT_ASSIGNMENT = /(?<![A-Za-z0-9_])(?:[A-Z][A-Z0-9_]*)?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIALS)=["']?[A-Za-z0-9_+/=.-]{16,}/;
+// Authorization headers. Bearer is also caught without the header, but only with a long value, so that prose such
+// as "use a bearer token" stays publishable.
+const GATE_AUTHORIZATION_PATTERNS: ReadonlyArray<RegExp> = [
+  /\bAuthorization:\s*(?:Bearer|Bot)\s+[A-Za-z0-9._~+/=-]{16,}/i,
+  /\bBearer\s+[A-Za-z0-9._~+/=-]{24,}/i,
+];
+
+// The value of an assignment that starts at `start` is a credential when it has at least 16 characters of the value
+// class with a digit and a letter. A placeholder such as `your-api-key-here` has no digit and is published. The scan
+// is capped at 256 characters per value, so the total cost stays linear in the input.
+const CREDENTIAL_VALUE = /[A-Za-z0-9_+/=.-]{0,256}/y;
+
+function isCredentialValue(input: string, start: number): boolean {
+  CREDENTIAL_VALUE.lastIndex = start;
+  const value = CREDENTIAL_VALUE.exec(input)?.[0] ?? '';
+  return value.length >= 16 && /\d/.test(value) && /[A-Za-z]/.test(value);
+}
 
 /** Whether a key with one of GATE_KEY_PREFIXES starts at a word boundary and is long enough (see keyShapeRanges). */
 function hasPrefixedKey(input: string): boolean {
@@ -349,7 +363,7 @@ function valueEnds(input: string, quote: string, escapes: boolean = quote === '"
  * the start before them ended (inside the run of characters of a key or of a JWT's first segment), so their
  * masks lie inside masks that were already made.
  */
-function keyShapeRanges(input: string): MaskRange[] {
+function keyShapeRanges(input: string, valueStarts?: number[]): MaskRange[] {
   const n = input.length;
   const ranges: MaskRange[] = [];
   const tables: KeyShapeTables = { ends: new Map(), keyEnds: new Map() };
@@ -364,6 +378,7 @@ function keyShapeRanges(input: string): MaskRange[] {
         while (valueStart < n && (input[valueStart] === ' ' || input[valueStart] === '\t')) valueStart++;
         const quote = input[valueStart] === '"' || input[valueStart] === "'" ? input[valueStart] : '';
         if (quote) valueStart++;
+        valueStarts?.push(valueStart);
         let table = tables.ends.get(quote);
         if (!table) tables.ends.set(quote, (table = valueEnds(input, quote)));
         if (table[valueStart] > valueStart) ranges.push([valueStart, table[valueStart], MASK]);
