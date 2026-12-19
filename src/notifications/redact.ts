@@ -90,8 +90,9 @@ export function redactTokens(input: string, options: { keyShapes?: boolean } = {
  * rather than redactTokens: the key-shape scan also masks the value of any NAME: value or NAME=value whose name
  * contains KEY or PASS, so minified code (`{key:null}`) and prose (`Key: value`) would be refused. The shapes here
  * are the prefixed tokens (the Slack, Telegram, GitHub, Anthropic and AWS rules and the key prefixes), JWTs, and
- * NAME=value where NAME is UPPER_CASE and ends in KEY, TOKEN, SECRET, PASSWORD, PASSWD, PWD or CREDENTIALS and
- * the value has at least 16 token characters. The Bearer and Bot rules are left out (see AUTHORIZATION_RULES).
+ * NAME=value where NAME is UPPER_CASE and ends in KEY, TOKEN, SECRET, PASSWORD, PASSWD, PWD or CREDENTIALS (the
+ * name may be that word alone) and the value has at least 16 characters of A-Za-z0-9_+/=.-. The key prefixes are
+ * GATE_KEY_PREFIXES. The Bearer and Bot rules are left out (see AUTHORIZATION_RULES).
  */
 export function containsCredentialShape(input: string): boolean {
   return (
@@ -104,16 +105,16 @@ export function containsCredentialShape(input: string): boolean {
 
 const CREDENTIAL_SHAPE_RULES = TOKEN_RULES.filter((rule) => !AUTHORIZATION_RULES.includes(rule));
 
-// A whole UPPER_CASE name ending in a credential word, then `=` and a value. The lookbehind starts the match only
-// at a word start, so the regex makes one attempt per word.
-const STRICT_ASSIGNMENT = /(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIALS)=["']?[A-Za-z0-9_-]{16,}/;
+// An UPPER_CASE name that ends in a credential word, the word alone included (`TOKEN=`), then `=` and a value of at
+// least 16 characters. The lookbehind starts the match only at a word start, so the regex makes one attempt per word.
+const STRICT_ASSIGNMENT = /(?<![A-Za-z0-9_])(?:[A-Z][A-Z0-9_]*)?(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIALS)=["']?[A-Za-z0-9_+/=.-]{16,}/;
 
-/** Whether a key with one of REDACT_KEY_SHAPES_PREFIXES starts at a word boundary and is long enough (see keyShapeRanges). */
+/** Whether a key with one of GATE_KEY_PREFIXES starts at a word boundary and is long enough (see keyShapeRanges). */
 function hasPrefixedKey(input: string): boolean {
   const n = input.length;
   for (let i = 0; i < n; i++) {
     if (i > 0 && isWordChar(input.charCodeAt(i - 1))) continue; // not a word boundary (\b)
-    for (const [prefix, minLength] of REDACT_KEY_SHAPES_PREFIXES) {
+    for (const [prefix, minLength] of GATE_KEY_PREFIXES) {
       if (!input.startsWith(prefix, i)) continue;
       let j = i + prefix.length;
       while (j < n && isTokenChar(input.charCodeAt(j))) j++;
@@ -189,6 +190,12 @@ const REDACT_KEY_SHAPES_PREFIXES: ReadonlyArray<readonly [prefix: string, minLen
   ['xai-', 20],
   ['hf_', 20],
 ];
+
+// The key prefixes of the gate: REDACT_KEY_SHAPES_PREFIXES with sk- at 20 characters. The log scan keeps 8, but
+// `sk-folding-cube` (a CSS class) is 12 characters after the prefix and real keys are much longer.
+const GATE_KEY_PREFIXES: ReadonlyArray<readonly [prefix: string, minLength: number]> = REDACT_KEY_SHAPES_PREFIXES.map(
+  ([prefix, minLength]): readonly [string, number] => [prefix, prefix === 'sk-' ? 20 : minLength],
+);
 
 // Name fragments that make a NAME=value or NAME: value assignment a candidate (matched case-insensitively).
 const REDACT_KEY_SHAPES_PHRASES = ['KEY', 'TOKEN', 'SECRET', 'PASSWORD', 'PASSWD', 'PASS', 'PWD', 'CREDENTIALS'];
