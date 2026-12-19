@@ -198,6 +198,24 @@ describe('git-guardrails hook', () => {
       'git checkout . (working-tree discard)',
     ],
     ['git --no-pager restore .', 'git restore . (working-tree discard)'],
+    // Whole-tree pathspecs that name the same tree as `.`: `./`, `./.`, `:/`, `:/.` and `*`, with or without `--`.
+    ['git checkout ./', 'git checkout . (working-tree discard)'],
+    ['git checkout ./.', 'git checkout . (working-tree discard)'],
+    ['git checkout :/', 'git checkout . (working-tree discard)'],
+    ['git checkout :/.', 'git checkout . (working-tree discard)'],
+    ['git checkout -- ./', 'git checkout . (working-tree discard)'],
+    ['git checkout -- ./.', 'git checkout . (working-tree discard)'],
+    ['git checkout -- :/', 'git checkout . (working-tree discard)'],
+    ['git checkout -- :/.', 'git checkout . (working-tree discard)'],
+    ["git checkout '*'", 'git checkout . (working-tree discard)'],
+    ["git checkout -- '*'", 'git checkout . (working-tree discard)'],
+    ['git -C /tmp -c user.name=agent checkout ./', 'git checkout . (working-tree discard)'],
+    ['git restore ./', 'git restore . (working-tree discard)'],
+    ['git restore ./.', 'git restore . (working-tree discard)'],
+    ['git restore :/', 'git restore . (working-tree discard)'],
+    ['git restore -- ./', 'git restore . (working-tree discard)'],
+    ['git restore -- :/.', 'git restore . (working-tree discard)'],
+    ["git restore -- '*'", 'git restore . (working-tree discard)'],
     // Allowed before the shared parser was added to the guard: a redirection glued to the subcommand or to an option, a
     // redirection before the command word, between the command word and the subcommand, or before the -c flag, and an
     // ANSI-C word. Bash runs each of them as the destructive command.
@@ -818,6 +836,13 @@ describe('git-guardrails hook', () => {
     'git restore src/foo.ts',
     'git restore ./file',
     'git restore -- ./file',
+    // Near-misses of the whole-tree pathspecs: a single path under the tree, a root-relative path, and a commit that carries -c.
+    'git checkout ./src/file.ts',
+    'git checkout -- path',
+    'git checkout :/src/file.ts',
+    'git restore ./src/file.ts',
+    'git restore -- :/src/file.ts',
+    'git -c user.name=x commit',
     'git --no-pager log --oneline -5',
     'git --no-pager push --dry-run origin main',
     'git --git-dir push status',
