@@ -107,27 +107,27 @@ function speakerPidPath(): string {
 interface SpeakerRecord {
   pid: number;
   startIdentity: string;
+  textPath: string;
 }
 
-/** The record is two lines: the runner's pid, then its start identity. */
+/** The record is three lines: the runner's pid, its start identity, and the text file it speaks. */
 function readSpeaker(): SpeakerRecord | null {
   const path = speakerPidPath();
   if (!existsSync(path)) return null;
-  const [pidText = "", identity = ""] = readFileSync(path, "utf8").split("\n");
+  const [pidText = "", identity = "", textPath = ""] = readFileSync(path, "utf8").split("\n");
   const pid = Number.parseInt(pidText, 10);
   const startIdentity = identity.trim();
-  return Number.isInteger(pid) && pid > 0 && startIdentity !== "" ? { pid, startIdentity } : null;
+  return Number.isInteger(pid) && pid > 0 && startIdentity !== "" && textPath !== ""
+    ? { pid, startIdentity, textPath }
+    : null;
 }
 
 /**
- * Stops the speech started by speak(). The runner leads its own process group, so the group is signalled.
- * A pid is signalled only while its process still has the start identity recorded for it: a pid that
- * was reused belongs to another process, whose group must not be signalled.
+ * Signals the speech's process group. A pid is signalled only while its process still has the start identity
+ * recorded for it: a pid that was reused belongs to another process, whose group must not be signalled.
  */
-export function stopSpeaking(): boolean {
-  const speaker = readSpeaker();
-  rmSync(speakerPidPath(), { force: true });
-  if (speaker === null || getProcessStartIdentitySync(speaker.pid) !== speaker.startIdentity) return false;
+function signalSpeaker(speaker: SpeakerRecord): boolean {
+  if (getProcessStartIdentitySync(speaker.pid) !== speaker.startIdentity) return false;
   try {
     if (process.platform === "win32") process.kill(speaker.pid, "SIGTERM");
     else process.kill(-speaker.pid, "SIGTERM");
@@ -135,6 +135,23 @@ export function stopSpeaking(): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Stops the speech started by speak(). The runner leads its own process group, so the group is signalled.
+ * The spoken text file is removed here too: a runner that is signalled or killed never reaches its own cleanup.
+ */
+export function stopSpeaking(): boolean {
+  const speaker = readSpeaker();
+  rmSync(speakerPidPath(), { force: true });
+  if (speaker === null) return false;
+  const stopped = signalSpeaker(speaker);
+  try {
+    rmSync(speaker.textPath, { force: true });
+  } catch {
+    // Best effort: on Windows the engine may still hold the file open for a moment after it is signalled.
+  }
+  return stopped;
 }
 
 /**
@@ -167,7 +184,7 @@ export function speak(text: string, options: TtsOptions = {}): number | null {
   // Without a start identity the runner cannot be told apart from a reused pid later, so no record is written
   // and the speech cannot be stopped by a later reply.
   const startIdentity = getProcessStartIdentitySync(child.pid);
-  if (startIdentity !== null) writeFileSync(speakerPidPath(), `${child.pid}\n${startIdentity}\n`, { mode: 0o600 });
+  if (startIdentity !== null) writeFileSync(speakerPidPath(), `${child.pid}\n${startIdentity}\n${textPath}\n`, { mode: 0o600 });
   return child.pid;
 }
 
