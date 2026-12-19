@@ -19,6 +19,9 @@ const POST_HOOK = join(ROOT, 'scripts', 'post-tool-verifier.mjs');
 const SESSION = 'ultragoal-ask-s1';
 const OTHER_SESSION = 'ultragoal-ask-s2';
 const BLOCKER_CMD = 'omc ultragoal record-user-blocker --goal-id g1 --evidence "the production database password is needed and only the user has it"';
+// Free-text evidence with shell punctuation inside its quotes: the shell takes it as one argument, so the mark is written.
+const QUOTED_PUNCTUATION_CMD = "omc ultragoal record-user-blocker --goal-id g1 --evidence 'need the `STRIPE_KEY`; only the user has it'";
+const MULTILINE_CMD = 'omc ultragoal record-user-blocker --goal-id g1 --evidence "the staging key is needed;\nonly the user can send it & it is not in the repo"';
 
 const Q = (question) => ({
   question,
@@ -216,6 +219,42 @@ describe('ultragoal AskUserQuestion guard (OMC_ULTRAGOAL_ASK_GUARD)', () => {
   it('does not treat a chained command as the recording command', () => {
     writeUltragoalState(SESSION);
     postBash(`${BLOCKER_CMD} && npm test`);
+    expect(existsSync(markerPath(SESSION))).toBe(false);
+  });
+
+  it('writes the marker when single-quoted evidence holds backticks and a semicolon', () => {
+    writeUltragoalState(SESSION);
+    postBash(QUOTED_PUNCTUATION_CMD);
+    expect(existsSync(markerPath(SESSION))).toBe(true);
+  });
+
+  it('writes the marker when double-quoted evidence holds a newline, a semicolon and an ampersand', () => {
+    writeUltragoalState(SESSION);
+    postBash(MULTILINE_CMD);
+    expect(existsSync(markerPath(SESSION))).toBe(true);
+  });
+
+  it('writes no marker when double-quoted evidence holds a command substitution', () => {
+    writeUltragoalState(SESSION);
+    postBash('omc ultragoal record-user-blocker --goal-id g1 --evidence "the key is needed; $(cat ~/.key)"');
+    expect(existsSync(markerPath(SESSION))).toBe(false);
+  });
+
+  it('writes no marker when double-quoted evidence holds a backtick substitution', () => {
+    writeUltragoalState(SESSION);
+    postBash('omc ultragoal record-user-blocker --goal-id g1 --evidence "the key is needed; `cat ~/.key`"');
+    expect(existsSync(markerPath(SESSION))).toBe(false);
+  });
+
+  it('writes no marker when a command follows quoted evidence', () => {
+    writeUltragoalState(SESSION);
+    postBash(`${QUOTED_PUNCTUATION_CMD}; echo done`);
+    expect(existsSync(markerPath(SESSION))).toBe(false);
+  });
+
+  it('writes no marker when an ANSI-C quoted word hides a command separator', () => {
+    writeUltragoalState(SESSION);
+    postBash("omc ultragoal record-user-blocker --goal-id g1 --evidence $'x\\'Y' ; echo '");
     expect(existsSync(markerPath(SESSION))).toBe(false);
   });
 
