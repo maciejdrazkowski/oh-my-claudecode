@@ -1,7 +1,8 @@
 /* global process */
 // The note text follows oh-my-pi src/live/prompts/voice-request.md (MIT).
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { processStartIdentity } from './state-lock.mjs';
 
@@ -15,25 +16,51 @@ export const VOICE_PENDING_MAX_AGE_MS = 60_000;
 export const SPOKEN_REQUEST_NOTE =
   'Spoken request: answer in up to 3 short sentences, no tables or code, ask one question at a time.';
 
+const SPOKEN_TEXT_FILE = /^voice-speech-[0-9a-f-]+\.txt$/;
+
 /**
- * Stops the speech whose record is in stateRoot. The record is two lines: the runner's pid, then its start
- * identity (src/voice/tts.ts). The group is signalled only while the pid still has that identity: a reused pid
- * belongs to another process.
+ * Stops the speech whose record is in stateRoot. The record is three lines: the runner's pid, its start identity,
+ * and the spoken text file (src/voice/tts.ts). The speech is stopped only while the pid still has that identity:
+ * a reused pid belongs to another process. The text file is removed either way, because the runner that wrote it
+ * is gone once the record names a pid without that identity. A record of two lines, from before the text path was
+ * recorded, has no text file to remove.
  */
 function interruptSpeech(stateRoot) {
   const pidPath = join(stateRoot, VOICE_SPEAKER_PID_FILE);
   if (!existsSync(pidPath)) return;
-  const [pidText = '', identity = ''] = readFileSync(pidPath, 'utf8').split('\n');
+  const [pidText = '', identity = '', textPath = ''] = readFileSync(pidPath, 'utf8').split('\n');
   rmSync(pidPath, { force: true });
   const pid = Number.parseInt(pidText, 10);
   const startIdentity = identity.trim();
-  if (!Number.isInteger(pid) || pid <= 0 || startIdentity === '') return;
-  if (processStartIdentity(pid) !== startIdentity) return;
+  if (Number.isInteger(pid) && pid > 0 && startIdentity !== '' && processStartIdentity(pid) === startIdentity) {
+    stopSpeechTree(pid);
+  }
+  removeSpokenText(stateRoot, textPath.trim());
+}
+
+function stopSpeechTree(pid) {
   try {
-    // The speech runner leads its own process group; the group holds the engine.
-    process.kill(-pid, 'SIGTERM');
+    if (process.platform === 'win32') {
+      // Windows has no process group: taskkill /T ends the runner and the engine it started.
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    } else {
+      // The speech runner leads its own process group; the group holds the engine.
+      process.kill(-pid, 'SIGTERM');
+    }
   } catch {
     // Already finished.
+  }
+}
+
+/** Removes the text file only when the record names a voice-speech file directly in stateRoot. */
+function removeSpokenText(stateRoot, textPath) {
+  if (textPath === '') return;
+  const path = resolve(textPath);
+  if (dirname(path) !== resolve(stateRoot) || !SPOKEN_TEXT_FILE.test(basename(path))) return;
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // Best effort: the engine may still hold the file open for a moment on Windows.
   }
 }
 

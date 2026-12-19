@@ -12,7 +12,7 @@
  * apps/docs/content/en/user-guide/features/tts.md (MIT).
  */
 
-import { spawn } from "child_process";
+import { spawn, spawnSync } from "child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 import { randomUUID } from "crypto";
@@ -42,7 +42,7 @@ const cleanup = () => {
     if (readFileSync(pidPath, "utf8").split("\\n")[0] === String(process.pid)) unlinkSync(pidPath);
   } catch {}
 };
-const child = spawn(cmd, args, { stdio: "ignore" });
+const child = spawn(cmd, args, { stdio: "ignore", windowsHide: true });
 child.on("error", () => { cleanup(); process.exit(1); });
 child.on("exit", (code) => { cleanup(); process.exit(code ?? 1); });
 `;
@@ -123,14 +123,17 @@ function readSpeaker(): SpeakerRecord | null {
 }
 
 /**
- * Signals the speech's process group. A pid is signalled only while its process still has the start identity
- * recorded for it: a pid that was reused belongs to another process, whose group must not be signalled.
+ * Ends the speech's process tree. A pid is signalled only while its process still has the start identity recorded
+ * for it: a pid that was reused belongs to another process, whose tree must not be ended. On Windows there is no
+ * process group, so taskkill /T ends the runner and the engine it started.
  */
 function signalSpeaker(speaker: SpeakerRecord): boolean {
   if (getProcessStartIdentitySync(speaker.pid) !== speaker.startIdentity) return false;
+  if (process.platform === "win32") {
+    return spawnSync("taskkill", ["/PID", String(speaker.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }).status === 0;
+  }
   try {
-    if (process.platform === "win32") process.kill(speaker.pid, "SIGTERM");
-    else process.kill(-speaker.pid, "SIGTERM");
+    process.kill(-speaker.pid, "SIGTERM");
     return true;
   } catch {
     return false;
@@ -138,7 +141,7 @@ function signalSpeaker(speaker: SpeakerRecord): boolean {
 }
 
 /**
- * Stops the speech started by speak(). The runner leads its own process group, so the group is signalled.
+ * Stops the speech started by speak(). The runner leads its own process group on POSIX, so the group is signalled.
  * The spoken text file is removed here too: a runner that is signalled or killed never reaches its own cleanup.
  */
 export function stopSpeaking(): boolean {
@@ -174,6 +177,7 @@ export function speak(text: string, options: TtsOptions = {}): number | null {
   const child = spawn(process.execPath, ["-e", RUNNER_SCRIPT, speakerPidPath(), textPath, cmd, ...args], {
     detached: true,
     stdio: "ignore",
+    windowsHide: true,
     env: engineEnv(env),
   });
   child.unref();

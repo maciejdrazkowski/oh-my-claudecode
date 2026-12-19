@@ -25,6 +25,9 @@ function fakeEngine(dir: string, name: string, body: string): void {
   chmodSync(path, 0o755);
 }
 
+/** The fake engine creates its output file before it writes it: an empty file is not finished yet. */
+const written = (path: string): boolean => existsSync(path) && readFileSync(path, "utf8") !== "";
+
 function waitFor(check: () => boolean, timeoutMs = 5000): Promise<void> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
@@ -79,7 +82,7 @@ describe("speak", () => {
     const pid = speak("Done. See link.", { env: { ...process.env, OMC_VOICE_TTS_CMD: "fake-tts {text_path}" } });
 
     expect(pid).toBeTypeOf("number");
-    await waitFor(() => existsSync(out) && existsSync(envDump));
+    await waitFor(() => written(out) && written(envDump));
     expect(readFileSync(out, "utf8")).toBe("Done. See link.");
     expect(readFileSync(envDump, "utf8")).not.toContain("OMC_TELEGRAM_BOT_TOKEN");
     expect(readFileSync(envDump, "utf8")).not.toContain("secret-token-value");

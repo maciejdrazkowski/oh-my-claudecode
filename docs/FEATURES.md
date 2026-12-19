@@ -429,9 +429,9 @@ Read assistant replies aloud, speak requests into a tmux pane, and start a turn 
 - `omc voice status`: switch, engine, chosen voice.
 - `omc voice list [limit]`: up to 50 voices, 12 by default.
 - `omc voice set <id|name|part of a name>`: saves `voice.voiceId` to `.omc-config.json`.
-- `omc voice listen [--pane <id>]`: records one utterance and types its text into the pane (`TMUX_PANE` by default) with Enter. The stop phrase (`voice.stopPhrase`, default `stop`) only interrupts speech.
+- `omc voice listen [--pane <id>]`: records one utterance and types its text into the pane (`TMUX_PANE` by default) with Enter. The pane must run Claude Code: the text is typed into it, and a shell pane would run it as a command. The stop phrase (`voice.stopPhrase`, default `stop`) only interrupts speech.
 - `omc voice wake get|set <words...>`: trigger words, default `hey omc`; at most 32, 64 characters each.
-- `omc voice wake run [--pane <id>]`: runs `OMC_VOICE_WAKE_CMD`; each wake line runs one `listen` turn.
+- `omc voice wake run [--pane <id>]`: runs `OMC_VOICE_WAKE_CMD`; each wake line runs one `listen` turn. A failed turn is printed at once and the detector keeps running.
 
 ### Variables
 

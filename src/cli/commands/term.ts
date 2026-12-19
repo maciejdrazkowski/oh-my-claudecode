@@ -12,6 +12,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../../lib/atomic-write.js';
+import { withStateFileMutationLock } from '../../lib/mode-state-io.js';
 import { getGlobalOmcStateRoot } from '../../utils/paths.js';
 
 const NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -30,6 +31,12 @@ export interface TermAnswer {
   total_cost_usd?: number;
 }
 
+/** A named session: the conversation's UUID and the directory it was started in (claude keeps conversations per directory). */
+interface SessionEntry {
+  id: string;
+  cwd: string;
+}
+
 function termDir(): string {
   return join(getGlobalOmcStateRoot(), 'term');
 }
@@ -44,13 +51,13 @@ export function resolveSessionName(given: string | undefined): string {
   return name;
 }
 
-function readSessions(file: string): Record<string, string> {
+function readSessions(file: string): Record<string, SessionEntry> {
   if (!existsSync(file)) return {};
   const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'));
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`${file} does not hold a JSON object`);
   }
-  return parsed as Record<string, string>;
+  return parsed as Record<string, SessionEntry>;
 }
 
 /** The last lines of the shell history, without the zsh extended-history prefix. */
@@ -72,17 +79,25 @@ function promptText(text: string, includeHistory: boolean): string {
   return history ? `${text}\n\nRecent shell commands:\n${history}` : text;
 }
 
-function askClaude(args: string[]): Promise<string> {
+function askClaude(args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    const child = spawn('claude', args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    const child = spawn('claude', args, { cwd, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
+    let stderr = '';
     child.stdout?.on('data', (chunk: Buffer) => {
       stdout += chunk.toString('utf8');
     });
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderr += chunk.toString('utf8');
+    });
     child.on('error', reject);
     child.on('close', (code) => {
-      if (code === 0) resolve(stdout);
-      else reject(new Error(`claude exited with code ${code}`));
+      if (code === 0) {
+        resolve(stdout);
+        return;
+      }
+      const lastLine = stderr.trim().split('\n').pop() ?? '';
+      reject(new Error(`claude exited with code ${code}${lastLine ? `: ${lastLine}` : ''}`));
     });
   });
 }
@@ -101,8 +116,8 @@ function parseAnswer(stdout: string): TermAnswer {
 }
 
 /**
- * Sends the text to the named session: the first run for a name starts a session with a new UUID,
- * later runs resume that UUID. The name-to-UUID map is written only after a successful answer.
+ * Sends the text to the named session: the first run for a name starts a session with a new UUID in the current
+ * directory, later runs resume that UUID in that directory. The name is recorded only after a successful answer.
  */
 export async function termRun(options: { name?: string; includeHistory?: boolean }, text: string): Promise<void> {
   const name = resolveSessionName(options.name);
@@ -116,18 +131,36 @@ export async function termRun(options: { name?: string; includeHistory?: boolean
   const sessions = readSessions(file);
   const known = Object.prototype.hasOwnProperty.call(sessions, name) ? sessions[name] : undefined;
   const prompt = promptText(text, options.includeHistory === true);
-  const uuid = known ?? randomUUID();
+  const uuid = known?.id ?? randomUUID();
+  const cwd = known?.cwd ?? process.cwd();
   const args = known
     ? ['-p', prompt, '--resume', uuid, '--output-format', 'json']
     : ['-p', prompt, '--session-id', uuid, '--name', name, '--output-format', 'json'];
-  const answer = parseAnswer(await askClaude(args));
+  const answer = parseAnswer(await askClaude(args, cwd));
   mkdirSync(termDir(), { recursive: true });
-  if (!known) {
-    sessions[name] = uuid;
-    atomicWriteJsonSync(file, sessions);
-  }
   atomicWriteFileSync(join(termDir(), `${name}.seg`), renderTermSegment(name, answer));
   process.stdout.write(`${answer.result}\n`);
+  if (!known) recordSession(file, name, { id: uuid, cwd });
+}
+
+/**
+ * Adds the name's entry to sessions.json. The file is read again under its lock: other shells may have added entries
+ * while claude ran, and writing back the copy read before the run would drop them. An entry that another run added
+ * for the same name is kept, so the next run resumes that conversation.
+ */
+function recordSession(file: string, name: string, entry: SessionEntry): void {
+  const locked = withStateFileMutationLock(
+    file,
+    () => {
+      const current = readSessions(file);
+      if (!Object.prototype.hasOwnProperty.call(current, name)) {
+        current[name] = entry;
+        atomicWriteJsonSync(file, current);
+      }
+    },
+    true,
+  );
+  if (!locked.acquired) throw new Error(`could not lock ${file}; run the command again`);
 }
 
 function contextWindow(): number {

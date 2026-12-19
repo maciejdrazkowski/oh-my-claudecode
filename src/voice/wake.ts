@@ -60,12 +60,15 @@ export function lineWakes(line: string, triggers: string[]): boolean {
 
 /**
  * Runs the detector and calls onWake for each wake line, one at a time, until
- * the detector exits. Rejects when OMC_VOICE_WAKE_CMD is missing or exits non-zero.
+ * the detector exits. A turn that fails goes to onTurnError at once, and the
+ * detector keeps running. Rejects when OMC_VOICE_WAKE_CMD is missing or the
+ * detector exits non-zero. The detector's stderr goes to this process's stderr.
  */
 export async function runWakeDetector(
   env: NodeJS.ProcessEnv,
   triggers: string[],
   onWake: () => Promise<void>,
+  onTurnError: (error: Error) => void,
 ): Promise<void> {
   const configured = env.OMC_VOICE_WAKE_CMD?.trim();
   if (!configured) throw new Error("no wake detector: set OMC_VOICE_WAKE_CMD");
@@ -73,23 +76,21 @@ export async function runWakeDetector(
   const childEnv = { ...engineEnv(env), OMC_VOICE_WAKE_TRIGGERS: JSON.stringify(triggers) };
 
   await new Promise<void>((resolve, reject) => {
-    const child = spawn(cmd, args, { env: childEnv, stdio: ["ignore", "pipe", "ignore"] });
+    const child = spawn(cmd, args, { env: childEnv, stdio: ["ignore", "pipe", "inherit"] });
     const lines = createInterface({ input: child.stdout });
-    // Turns run one after another; the first failed turn is reported when the detector exits.
+    // Turns run one after another; each one ends in onTurnError or in success, so the chain never rejects.
     let chain: Promise<void> = Promise.resolve();
-    let turnFailure: Error | null = null;
     lines.on("line", (line) => {
       if (!lineWakes(line, triggers)) return;
-      chain = chain.then(() => onWake()).catch((error: unknown) => {
-        turnFailure ??= error instanceof Error ? error : new Error(String(error));
-      });
+      chain = chain
+        .then(() => onWake())
+        .catch((error: unknown) => onTurnError(error instanceof Error ? error : new Error(String(error))));
     });
     child.on("error", (error) => reject(new Error(`wake detector ${cmd} failed to start: ${error.message}`)));
     child.on("close", (code) => {
       lines.close();
       void chain.then(() => {
-        if (turnFailure) reject(turnFailure);
-        else if (code === 0) resolve();
+        if (code === 0) resolve();
         else reject(new Error(`wake detector ${cmd} ended with exit code ${code}`));
       });
     });

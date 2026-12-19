@@ -61,7 +61,7 @@ export function registerVoiceCommand(program: Command): void {
   voice
     .command("listen")
     .description("Record one utterance and type its text into a tmux pane")
-    .option("--pane <id>", "tmux pane id (default: TMUX_PANE)")
+    .option("--pane <id>", "tmux pane id (default: TMUX_PANE); the pane must run Claude Code, the text is typed into it")
     .action((options: { pane?: string }) =>
       runAction(async () => {
         const pane = options.pane ?? process.env.TMUX_PANE;
@@ -95,14 +95,19 @@ export function registerVoiceCommand(program: Command): void {
   wake
     .command("run")
     .description("Run OMC_VOICE_WAKE_CMD; each wake line records one utterance into the pane")
-    .option("--pane <id>", "tmux pane id (default: TMUX_PANE)")
+    .option("--pane <id>", "tmux pane id (default: TMUX_PANE); the pane must run Claude Code, the text is typed into it")
     .action((options: { pane?: string }) =>
       runAction(async () => {
         const pane = options.pane ?? process.env.TMUX_PANE;
         if (!pane) throw new Error("no pane: run inside tmux or pass --pane <id>");
-        await runWakeDetector(process.env, readWakeTriggers(), async () => {
-          console.log(`voice: ${await listenOnce(pane)}`);
-        });
+        await runWakeDetector(
+          process.env,
+          readWakeTriggers(),
+          async () => {
+            console.log(`voice: ${await listenOnce(pane)}`);
+          },
+          (error) => console.error(`omc voice: ${error.message}`),
+        );
       }),
     );
 

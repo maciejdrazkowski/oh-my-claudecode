@@ -10,6 +10,9 @@ const HOOK_LIB = join(REPO_ROOT, "scripts", "lib", "voice-speak.mjs");
 const REPLY_MODULE = join(REPO_ROOT, "dist", "voice", "reply.js");
 const PERSISTENT_MODE = join(REPO_ROOT, "scripts", "persistent-mode.mjs");
 
+/** The fake engine creates its output file before it writes it: an empty file is not finished yet. */
+const written = (path: string): boolean => existsSync(path) && readFileSync(path, "utf8") !== "";
+
 function waitFor(check: () => boolean, timeoutMs = 5000): Promise<void> {
   const started = Date.now();
   return new Promise((resolve, reject) => {
@@ -76,7 +79,7 @@ describe("Stop hook speech (scripts/lib/voice-speak.mjs)", () => {
     );
 
     expect(spoke).toBe(true);
-    await waitFor(() => existsSync(out));
+    await waitFor(() => written(out));
     expect(readFileSync(out, "utf8")).toBe("Done. See link.");
   });
 
@@ -127,7 +130,7 @@ describe("Stop hook speech (scripts/lib/voice-speak.mjs)", () => {
       const run = runStopHook({ ...process.env, OMC_VOICE: "1", OMC_VOICE_TTS_CMD: "fake-tts {text_path}" });
 
       expect(run.status).toBe(0);
-      await waitFor(() => existsSync(out), 15000);
+      await waitFor(() => written(out), 15000);
       expect(readFileSync(out, "utf8")).toBe("Done. See link.");
     }, 60_000);
 
@@ -159,7 +162,7 @@ describe("Stop hook speech (scripts/lib/voice-speak.mjs)", () => {
 
       expect(run.status).toBe(0);
       expect(run.elapsedMs).toBeLessThan(5000);
-      await waitFor(() => existsSync(out), 30000);
+      await waitFor(() => written(out), 30000);
       expect(readFileSync(out, "utf8")).toBe("Rewritten reply.");
     }, 60_000);
   });

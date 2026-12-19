@@ -40,7 +40,7 @@ export async function speakStopReply(data, env = process.env) {
     const child = spawn(
       process.execPath,
       ['--input-type=module', '-e', REPLY_RUNNER, pathToFileURL(modulePath).href, replyPath],
-      { detached: true, stdio: 'ignore', env },
+      { detached: true, stdio: 'ignore', windowsHide: true, env },
     );
     // A spawn failure is reported as an error event; without a listener it would end the hook.
     child.on('error', () => {});
