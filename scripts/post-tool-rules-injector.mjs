@@ -152,7 +152,7 @@ async function main() {
       }
     }
     const budget = CONTEXT_LIMIT_CHARS - (hashlineText ? hashlineText.length + PART_SEPARATOR.length : 0);
-    const rules = await rulesContextFor(args, budget).catch(() => null);
+    const rules = await rulesContextFor(args, CONTEXT_LIMIT_CHARS).catch(() => null);
     const rulesText = rules?.text ?? '';
     const directoryBudget = budget - (rulesText ? rulesText.length + PART_SEPARATOR.length : 0);
     const directoryText = (await directoryContextFor(args, directoryBudget).catch(() => null)) ?? '';
