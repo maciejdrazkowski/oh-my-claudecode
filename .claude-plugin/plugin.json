@@ -50,6 +50,7 @@
     "./skills/graph/",
     "./skills/handoff/",
     "./skills/harbor/",
+    "./skills/healthcheck/",
     "./skills/hillclimb/",
     "./skills/how/",
     "./skills/hud/",
