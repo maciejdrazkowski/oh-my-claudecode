@@ -362,7 +362,7 @@ async function sendSourceBreakpoints(session: DebugSession, path: string, limit:
     'setBreakpoints',
     {
       source: { path },
-      breakpoints: list.map((bp) => ({ line: bp.line, ...(bp.condition !== undefined ? { condition: bp.condition } : {}) })),
+      breakpoints: list.map((bp) => ({ line: bp.line })),
     },
     limit,
   )) as { breakpoints?: Array<{ verified?: boolean; message?: string }> } | undefined;
