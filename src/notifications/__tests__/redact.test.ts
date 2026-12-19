@@ -811,7 +811,7 @@ describe('redactTokens keyShapes option', () => {
 
 describe('containsCredentialShape (artifact publish gate)', () => {
   it.each([
-    ['bare TOKEN assignment', 'TOKEN=abcdefghijklmnopqrstu'],
+    ['bare TOKEN assignment', 'TOKEN=abcdefghijklmnopqrs1'],
     ['bare SECRET assignment', 'SECRET=0123456789abcdefghij'],
     ['bare PASSWORD assignment', 'export PASSWORD=Sup3rS3cretValue99'],
     ['bare PASSWD assignment', 'PASSWD=Sup3rS3cretValue99'],
@@ -824,6 +824,13 @@ describe('containsCredentialShape (artifact publish gate)', () => {
     ['AWS access key ID', 'AKIA' + 'IOSFODNN7EXAMPLE'],
     ['GitHub token', 'ghp_aaaaaaaaaaaaaaaaaaaa'],
     ['OpenAI-style key', 'sk-abcdefghijklmnopqrstuvwx'],
+    ['spaced quoted SECRET_KEY assignment', 'SECRET_KEY = "k3Jh5G9sd0qPz81xVbn72LmT"'],
+    ['colon form with a prefix-less API_KEY', 'API_KEY: Zk41vQ9xLp2mRt8wYc3dQ'],
+    ['quoted lowercase JSON password', '{"password": "Sup3rS3cretValue99"}'],
+    ['lowercase db_password assignment', 'db_password=Sup3rS3cretValue99'],
+    ['name that continues after the credential word', 'SECRET_KEY_BASE=k3Jh5G9sd0qPz81xVbn72LmT'],
+    ['Authorization Bearer header with an opaque token', 'Authorization: Bearer ' + '8f3a9c2e41b7d605aa91c3e4f7b2d9018e'],
+    ['bare Bearer with a long OAuth-style token', 'Bearer ' + 'ya29.a0AfH6SMBx9Qk2LpZr7TvWc4NgE1Yh3Jd8Mo5Ua'],
   ])('refuses %s', (_label, text) => {
     expect(containsCredentialShape(text)).toBe(true);
   });
@@ -837,6 +844,10 @@ describe('containsCredentialShape (artifact publish gate)', () => {
     ['markup class with sk- prefix', '<div class="sk-folding-cube"></div>'],
     ['CSS class with sk- prefix', '.sk-chase-dot { color: red }'],
     ['short bare value', 'TOKEN=short'],
+    ['short braced key value', '{key:"short"}'],
+    ['placeholder with no digit', 'export OPENAI_API_KEY=your-api-key-here'],
+    ['process.env reference', 'API_KEY=process.env.MY_PUBLIC_KEY'],
+    ['Bearer in prose', 'Use a bearer token to sign in, see the docs'],
   ])('publishes %s', (_label, text) => {
     expect(containsCredentialShape(text)).toBe(false);
   });
