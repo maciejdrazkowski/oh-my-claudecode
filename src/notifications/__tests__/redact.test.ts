@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { redactTokens } from '../redact.js';
+import { containsCredentialShape, redactTokens } from '../redact.js';
 
 describe('redactTokens', () => {
   const SWITCH = 'OMC_REDACT_KEY_SHAPES';
@@ -806,5 +806,38 @@ describe('redactTokens keyShapes option', () => {
   it('keeps a key shape unmasked without the option and without the switch', () => {
     const text = 'api key sk-Q7vLm2Xp9Rt4Wz8Yc3Bn in use';
     expect(redactTokens(text)).toBe(text);
+  });
+});
+
+describe('containsCredentialShape (artifact publish gate)', () => {
+  it.each([
+    ['bare TOKEN assignment', 'TOKEN=abcdefghijklmnopqrstu'],
+    ['bare SECRET assignment', 'SECRET=0123456789abcdefghij'],
+    ['bare PASSWORD assignment', 'export PASSWORD=Sup3rS3cretValue99'],
+    ['bare PASSWD assignment', 'PASSWD=Sup3rS3cretValue99'],
+    ['bare PWD assignment', 'PWD=Sup3rS3cretValue99'],
+    ['bare CREDENTIALS assignment', 'CREDENTIALS=Sup3rS3cretValue99'],
+    ['API_KEY assignment without a known prefix', 'API_KEY=Zk41vQ9xLp2mRt8wYc3d'],
+    ['AWS secret key with a slash', 'AWS_SECRET_ACCESS_KEY=wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY'],
+    ['JWT', 'eyJhbGciOiJIUzI1NiJ9.' + 'eyJzdWIiOiIxMjM0NTY3ODkwIn0.dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'],
+    ['Slack bot token', 'xoxb-' + '1234567890-abcdefghijklmn'],
+    ['AWS access key ID', 'AKIA' + 'IOSFODNN7EXAMPLE'],
+    ['GitHub token', 'ghp_aaaaaaaaaaaaaaaaaaaa'],
+    ['OpenAI-style key', 'sk-abcdefghijklmnopqrstuvwx'],
+  ])('refuses %s', (_label, text) => {
+    expect(containsCredentialShape(text)).toBe(true);
+  });
+
+  it.each([
+    ['object literal with a key: null', 'var a={key:null,ref:null};'],
+    ['passive option in a call', 'el.addEventListener("x",f,{passive:!0});'],
+    ['JSON keys and token', '{"keys":["a"],"token":1}'],
+    ['README line', 'Robot arm. Key: value'],
+    ['prose with bearer', 'Bearer token: see the docs'],
+    ['markup class with sk- prefix', '<div class="sk-folding-cube"></div>'],
+    ['CSS class with sk- prefix', '.sk-chase-dot { color: red }'],
+    ['short bare value', 'TOKEN=short'],
+  ])('publishes %s', (_label, text) => {
+    expect(containsCredentialShape(text)).toBe(false);
   });
 });

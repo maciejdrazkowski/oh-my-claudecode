@@ -154,6 +154,16 @@ describe('artifact_publish refusals before any request', () => {
     expect(calls).toEqual([]);
   });
 
+  it('refuses a bare PASSWORD assignment, without echoing the value', async () => {
+    const value = 'Sup3rS3cretValue99';
+    writeFiles(join(root, 'site'), { 'index.html': 'ok', 'deploy.txt': `export PASSWORD=${value}\n` });
+    const result = await call('artifact_publish', { dir: 'site', provider: 'fake', confirm_public: true });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain('deploy.txt');
+    expect(result.text).not.toContain(value);
+    expect(calls).toEqual([]);
+  });
+
   it('refuses a Markdown file', async () => {
     writeFiles(root, { 'notes.md': '# notes' });
     const result = await call('artifact_publish', { dir: 'notes.md', provider: 'fake', confirm_public: true });
