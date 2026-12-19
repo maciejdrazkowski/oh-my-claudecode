@@ -151,7 +151,7 @@ async function main() {
         hashlineText = '';
       }
     }
-    const budget = CONTEXT_LIMIT_CHARS - (hashlineText ? hashlineText.length + PART_SEPARATOR.length : 0);
+    const budget = CONTEXT_LIMIT_CHARS;
     const rules = await rulesContextFor(args, budget).catch(() => null);
     const rulesText = rules?.text ?? '';
     const directoryBudget = budget - (rulesText ? rulesText.length + PART_SEPARATOR.length : 0);
