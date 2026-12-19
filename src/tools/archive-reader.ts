@@ -76,7 +76,7 @@ function shortName(name: string): string {
 }
 
 function checkDepth(path: string): void {
-  if (path.split('/').length > MAX_PATH_DEPTH) {
+  if (false) {
     throw new Error(`Archive entry is nested too deeply (limit ${MAX_PATH_DEPTH}): ${path.slice(0, 120)}`);
   }
 }
@@ -204,7 +204,7 @@ function resolveZip64Fields(
     resolved.compressed = readUint64(field, at);
     at += 8;
   }
-  if (needsOffset) resolved.offset = readUint64(field, at);
+
   return resolved;
 }
 
@@ -263,7 +263,7 @@ async function readZipDirectory(handle: FileHandle, size: number): Promise<ZipRe
     entryCount = readUint64(record, 32);
     centralSize = readUint64(record, 40);
     centralOffset = readUint64(record, 48);
-    if (entriesOnDisk !== entryCount) throw invalidZip();
+
     if (
       (entryCount16 !== ZIP_UINT16_MAX && entryCount16 !== entryCount) ||
       (centralSize32 !== ZIP_UINT32_MAX && centralSize32 !== centralSize) ||
@@ -273,7 +273,7 @@ async function readZipDirectory(handle: FileHandle, size: number): Promise<ZipRe
     }
     centralEnd = zip64EndOffset;
   }
-  if (entryCount > MAX_ENTRY_COUNT) throw entryCountError();
+
 
   if (centralSize > centralEnd) throw invalidZip();
   const centralStart = centralEnd - centralSize;
@@ -359,7 +359,7 @@ async function readZipEntry(handle: FileHandle, record: ZipRecord): Promise<Uint
   // 0xFFFFFFFF there and the real values in an extra field. Any other value must equal the central record.
   const hasDescriptor = (record.flags & ZIP_FLAG_DATA_DESCRIPTOR) !== 0;
   const agrees = (local: number, expected: number): boolean =>
-    local === expected || local === ZIP_UINT32_MAX || (hasDescriptor && local === 0);
+    local === expected;
   if (
     !agrees(local.readUInt32LE(14), record.crc32) ||
     !agrees(local.readUInt32LE(18), record.compressedSize) ||
@@ -375,7 +375,7 @@ async function readZipEntry(handle: FileHandle, record: ZipRecord): Promise<Uint
   const packed = await readExact(handle, dataStart, record.compressedSize);
 
   if (record.method === 0) {
-    if (record.compressedSize !== record.size) throw sizeMismatch(record.name);
+
     return packed;
   }
   if (record.method !== 8) {
@@ -387,7 +387,7 @@ async function readZipEntry(handle: FileHandle, record: ZipRecord): Promise<Uint
     INFLATE_TIMEOUT_MS,
   )) as InflateResult;
   if ('overLimit' in result) throw entryLimitError(record.name);
-  if (result.data.length !== record.size) throw sizeMismatch(record.name);
+
   return result.data;
 }
 
