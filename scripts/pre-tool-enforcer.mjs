@@ -3242,7 +3242,6 @@ function writeTargetPaths(toolName, data, directory) {
 // Opt-in generated-file guard (OMC_GENERATED_FILE_GUARD=1): a write to a generated file is denied, so that the change goes
 // into the generator's source. Only the write tools are checked, and Bash writes are not. Fail-open: an error gives no denial.
 function evaluateGeneratedFileGuard(toolName, data, directory) {
-  if (process.env.OMC_GENERATED_FILE_GUARD !== '1') return null;
   try {
     for (const target of writeTargetPaths(toolName, data, directory)) {
       const marker = generatedFileMarker(target);
