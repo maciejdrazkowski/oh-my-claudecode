@@ -1287,7 +1287,7 @@ async function main() {
     // fire for a failed call). The mark is written atomically; a write that fails leaves no mark, so the next question is refused.
     const markSessionId = data.session_id || data.sessionId || '';
     if (toolName === 'Bash' && String(process.env.OMC_ULTRAGOAL_ASK_GUARD ?? '').trim() === '1' && SESSION_ID_ALLOWLIST.test(markSessionId)
-      && matchesOmcCliSubcommand(toolInput.command, ULTRAGOAL_RECORD_BLOCKER_PATTERN)) {
+      && matchesOmcCliSubcommand(toolInput.command, ULTRAGOAL_RECORD_BLOCKER_PATTERN, { quotedArgs: true })) {
       try {
         const markDir = join(await resolveOmcStateRoot(directory), 'state', 'sessions', markSessionId);
         mkdirSync(markDir, { recursive: true });
