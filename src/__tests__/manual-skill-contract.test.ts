@@ -10,6 +10,7 @@ const SKILLS_DIR = join(REPO_ROOT, 'skills');
 // each SKILL.md. One entry per line, sorted by name; other steps add their own entries.
 export const MANUAL_SKILLS: Array<{ name: string; maxBytes: number }> = [
   { name: 'actions-audit', maxBytes: 7000 },
+  { name: 'bot-webhook-ui', maxBytes: 4000 },
   { name: 'curate-skills', maxBytes: 3000 },
   { name: 'data-analysis', maxBytes: 4500 },
   { name: 'repo-health', maxBytes: 6000 },
