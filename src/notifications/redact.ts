@@ -91,17 +91,28 @@ export function redactTokens(input: string, options: { keyShapes?: boolean } = {
  * contains KEY or PASS, so minified code (`{key:null}`) and prose (`Key: value`) would be refused. The shapes here
  * are the prefixed tokens (the Slack, Telegram, GitHub, Anthropic and AWS rules), the key prefixes (GATE_KEY_PREFIXES),
  * JWTs, the Authorization Bearer and Bot headers, and an assignment whose name contains a credential word (the same
- * names as the log scan, see keyShapeRanges) and whose value is a credential (see isCredentialValue). The Bearer and
+ * names as the log scan, see keyShapeRanges) and whose value is a credential (see isCredentialValue; the password
+ * words PASSWORD, PASSWD, PWD, CREDENTIALS and SECRET accept shorter values with symbols). The Bearer and
  * Bot rules of the log scan are left out of the first group (see AUTHORIZATION_RULES).
  */
 export function containsCredentialShape(input: string): boolean {
   if (CREDENTIAL_SHAPE_RULES.some(([pattern]) => input.search(pattern) !== -1)) return true;
   if (GATE_AUTHORIZATION_PATTERNS.some((pattern) => pattern.test(input))) return true;
   if (hasPrefixedKey(input) || hasJwt(input)) return true;
-  const valueStarts: number[] = [];
-  keyShapeRanges(input, valueStarts);
-  return valueStarts.some((start) => isCredentialValue(input, start));
+  const values: AssignedValue[] = [];
+  keyShapeRanges(input, values);
+  return values.some((value) => isCredentialValue(input, value));
 }
+
+/** The value of one NAME=value or NAME: value: where it starts and ends, and whether NAME is a password word. */
+interface AssignedValue {
+  start: number;
+  end: number;
+  strong: boolean;
+}
+
+// The names whose values are checked with isStrongCredentialValue: password words, which are often short or have symbols.
+const STRONG_CREDENTIAL_NAME = /PASSWORD|PASSWD|PWD|CREDENTIALS|SECRET/i;
 
 const CREDENTIAL_SHAPE_RULES = TOKEN_RULES.filter((rule) => !AUTHORIZATION_RULES.includes(rule));
 
@@ -112,15 +123,22 @@ const GATE_AUTHORIZATION_PATTERNS: ReadonlyArray<RegExp> = [
   /\bBearer\s+[A-Za-z0-9._~+/=-]{24,}/i,
 ];
 
-// The value of an assignment that starts at `start` is a credential when it has at least 16 characters of the value
-// class with a digit and a letter. A placeholder such as `your-api-key-here` has no digit and is published. The scan
-// is capped at 256 characters per value, so the total cost stays linear in the input.
+// A value of a key, token or pass name is a credential when it has at least 16 characters of the value class with a
+// digit and a letter. A placeholder such as `your-api-key-here` has no digit and is published. The scan is capped at
+// 256 characters per value, so the total cost stays linear in the input.
 const CREDENTIAL_VALUE = /[A-Za-z0-9_+/=.-]{0,256}/y;
 
-function isCredentialValue(input: string, start: number): boolean {
+function isCredentialValue(input: string, { start, end, strong }: AssignedValue): boolean {
+  if (strong) return isStrongCredentialValue(input.slice(start, end));
   CREDENTIAL_VALUE.lastIndex = start;
   const value = CREDENTIAL_VALUE.exec(input)?.[0] ?? '';
   return value.length >= 16 && /\d/.test(value) && /[A-Za-z]/.test(value);
+}
+
+// A value of a password word is a credential from six characters, unless it is code or a reference: a call, an index,
+// a template, a placeholder such as `your-password`, or a dotted name such as `process.env.DB_PASSWORD`.
+function isStrongCredentialValue(value: string): boolean {
+  return value.length >= 6 && !/[([{<$`]/.test(value) && !/^your/i.test(value) && !/^[A-Za-z_]\w*(\.\w+)+$/.test(value);
 }
 
 /** Whether a key with one of GATE_KEY_PREFIXES starts at a word boundary and is long enough (see keyShapeRanges). */
@@ -363,7 +381,7 @@ function valueEnds(input: string, quote: string, escapes: boolean = quote === '"
  * the start before them ended (inside the run of characters of a key or of a JWT's first segment), so their
  * masks lie inside masks that were already made.
  */
-function keyShapeRanges(input: string, valueStarts?: number[]): MaskRange[] {
+function keyShapeRanges(input: string, values?: AssignedValue[]): MaskRange[] {
   const n = input.length;
   const ranges: MaskRange[] = [];
   const tables: KeyShapeTables = { ends: new Map(), keyEnds: new Map() };
@@ -373,14 +391,15 @@ function keyShapeRanges(input: string, valueStarts?: number[]): MaskRange[] {
     if (i > 0 && isWordChar(input.charCodeAt(i - 1))) continue; // not a word boundary (\b)
     const nameEnd = assignmentNameEnd(input, i);
     if (nameEnd >= 0) {
+      const strong = STRONG_CREDENTIAL_NAME.test(input.slice(i, nameEnd));
       for (const separator of separatorsAfter(input, nameEnd, tables)) {
         let valueStart = separator + 1;
         while (valueStart < n && (input[valueStart] === ' ' || input[valueStart] === '\t')) valueStart++;
         const quote = input[valueStart] === '"' || input[valueStart] === "'" ? input[valueStart] : '';
         if (quote) valueStart++;
-        valueStarts?.push(valueStart);
         let table = tables.ends.get(quote);
         if (!table) tables.ends.set(quote, (table = valueEnds(input, quote)));
+        values?.push({ start: valueStart, end: table[valueStart], strong });
         if (table[valueStart] > valueStart) ranges.push([valueStart, table[valueStart], MASK]);
       }
     }
