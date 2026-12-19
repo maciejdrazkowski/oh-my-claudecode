@@ -147,9 +147,21 @@ describe('the lexer of maskJevState: where a word ends', () => {
   it('keeps the nesting bounded: a text nested deeper than the lexer reads is read to its end (fail closed), in time', () => {
     const deep = `curl ${'"$('.repeat(500)} x ${')"'.repeat(500)} -U u:${SECRET}`;
     expect(asText(deep)).not.toContain(SECRET);
-    const started = performance.now();
-    asText(`${'$('.repeat(2_000_000)} -U x`);
-    expect(performance.now() - started).toBeLessThan(2000);
+    // the same text at eight times the length, both timed in this run: a linear pass takes about eight times as long, a quadratic one
+    // sixty-four times. The bound is relative to the small run, so a slow machine slows both sides alike
+    const time = (chars) => {
+      const text = `${'$('.repeat(chars / 2)} -U x`;
+      const best = [];
+      for (let i = 0; i < 3; i++) {
+        const started = performance.now();
+        asText(text);
+        best.push(performance.now() - started);
+      }
+      return Math.min(...best);
+    };
+    const small = time(16 * 1024);
+    const large = time(128 * 1024);
+    expect(large, `${small.toFixed(1)} ms, then ${large.toFixed(1)} ms`).toBeLessThan(Math.max(small, 50) * 24);
   });
 });
 
