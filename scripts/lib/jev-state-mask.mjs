@@ -288,7 +288,7 @@ const DQ = 3;
 const SUB = 4;
 const BACK = 5;
 const GROUP = 6;
-const LEX_MAX_DEPTH = Infinity;
+const LEX_MAX_DEPTH = 64;
 const WHITE = /\s/;
 
 /**
@@ -340,7 +340,7 @@ function lexShell(text) {
   let dollar = -2;
   let i = 0;
   while (i < n && tooDeep < 0) {
-    const kind = stack.map((id) => regionKind[id]).at(-1) ?? 0;
+    const kind = stack.length > 0 ? regionKind[stack[stack.length - 1]] : 0;
     if (kind === SQ) {
       const end = text.indexOf("'", i);
       if (end === -1) break;
