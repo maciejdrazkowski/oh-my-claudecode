@@ -42,6 +42,7 @@ jobs:
       - if: ${{ inputs.build == 'true' }}
         run: npm run build
       - name: tests
+        shell: bash
         env:
           CMD: ${{ inputs.cmd }}
         run: bash -eo pipefail -c "$CMD"
