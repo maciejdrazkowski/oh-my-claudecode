@@ -1404,7 +1404,7 @@ export async function pollFeishu(
     for (const msg of messages) {
       const createMs = Number(msg.create_time);
       if (!Number.isFinite(createMs)) continue;
-      if (createMs < cursor) continue;
+      if (createMs < cursor || (createMs === cursor && seenIds.includes(msg.message_id))) continue;
 
       // AT-MOST-ONCE: the cursor is saved before the message is acted on
       if (createMs > cursor) {
@@ -1414,6 +1414,7 @@ export async function pollFeishu(
         seenIds = [...seenIds, msg.message_id];
       }
       state.feishuLastCreateTimeMs = cursor;
+      state.feishuLastMessageIds = seenIds;
       writeDaemonState(state);
 
       await handleFeishuMessage(msg, config, target, state, rateLimiter);

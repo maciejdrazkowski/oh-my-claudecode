@@ -37,12 +37,27 @@ export function stateDirFor(omcRoot, id) {
   return join(omcRoot, 'state', 'pr-program', id);
 }
 
-// git decides ignores relative to the directory that owns the omc root (the repository top level).
-function assertIgnored(omcRoot, path) {
-  const owner = dirname(omcRoot);
-  const target = relative(owner, path);
-  const result = spawnSync('git', ['-C', owner, 'check-ignore', '-q', '--', target], { stdio: 'ignore' });
-  if (result.status !== 0) throw new NotIgnoredError(target);
+function nearestExistingDir(path) {
+  let cursor = path;
+  while (!existsSync(cursor) && dirname(cursor) !== cursor) cursor = dirname(cursor);
+  return cursor;
+}
+
+// git decides ignores in the repository that contains the state directory. A directory outside every work tree
+// (OMC_STATE_DIR, a workspace without a repository, ~/.omc) is never committed, so there is nothing to ignore.
+function assertIgnored(path) {
+  const base = nearestExistingDir(dirname(path));
+  const env = { ...process.env, LC_ALL: 'C' };
+  const probe = spawnSync('git', ['-C', base, 'rev-parse', '--is-inside-work-tree'], { encoding: 'utf8', env });
+  if (probe.error) throw new Error(`git is needed to check that ${path} is ignored: ${probe.error.message}`);
+  if (probe.status === 128 && /not a git repository/.test(probe.stderr)) return;
+  if (probe.status !== 0) throw new Error(`git rev-parse failed in ${base}: ${probe.stderr.trim()}`);
+  if (probe.stdout.trim() !== 'true') return;
+  const target = relative(base, path);
+  const check = spawnSync('git', ['-C', base, 'check-ignore', '-q', '--', target], { stdio: 'ignore', env });
+  if (check.status === 0) return;
+  if (check.status === 1) throw new NotIgnoredError(target);
+  throw new Error(`git check-ignore failed in ${base} (exit ${check.status})`);
 }
 
 function readJson(path) {
@@ -62,7 +77,7 @@ export async function recordRun({ root, id, current, every = null, resetBaseline
   const dir = stateDirFor(omcRoot, id);
   const monitorPath = join(dir, 'monitor.json');
   const baselinePath = join(dir, 'baseline.json');
-  assertIgnored(omcRoot, monitorPath);
+  assertIgnored(monitorPath);
   mkdirSync(dir, { recursive: true });
   if (resetBaseline) rmSync(baselinePath, { force: true });
 
