@@ -2800,7 +2800,7 @@ function isCodexPreToolUse(input) {
 
 // The file writers reach the opt-in shell checks whatever their path field says: a relative path (read from the cwd of the input) or a symbolic link can name /dev.
 function isDevFileCall(toolName) {
-  return ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(toolName) || isEditFileTool(toolName);
+  return ['Write', 'Edit', 'MultiEdit', 'NotebookEdit'].includes(toolName);
 }
 
 // Warnings of the opt-in shell checks (OMC_SHELL_CHECKS=1) ride on whatever output the hook emits, unless it denies.
@@ -3203,7 +3203,7 @@ function appendPlanWriteGuardRow(data, toolName, stateDir, row) {
 const REVIEW_RECORDS_FILE = 'review-records.jsonl';
 
 function evaluateReviewRecordsGuard(toolName, data, directory, stateDir) {
-  if (process.env.OMC_ULTRAGOAL_STRICT_GATE !== '1' || !isWriteTool(toolName)) return null;
+  if ((process.env.OMC_ULTRAGOAL_STRICT_GATE !== '1' && !isEditFileTool(toolName)) || !isWriteTool(toolName)) return null;
   const cwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : directory;
   const filePaths = writeTargetValues(toolName, data);
   const recordsPath = filePaths.find((candidate) => basename(resolve(cwd, candidate)) === REVIEW_RECORDS_FILE);
@@ -3242,7 +3242,7 @@ function writeTargetPaths(toolName, data, directory) {
 // Opt-in generated-file guard (OMC_GENERATED_FILE_GUARD=1): a write to a generated file is denied, so that the change goes
 // into the generator's source. Only the write tools are checked, and Bash writes are not. Fail-open: an error gives no denial.
 function evaluateGeneratedFileGuard(toolName, data, directory) {
-  if (process.env.OMC_GENERATED_FILE_GUARD !== '1') return null;
+  if (process.env.OMC_GENERATED_FILE_GUARD !== '1' && !isEditFileTool(toolName)) return null;
   try {
     for (const target of writeTargetPaths(toolName, data, directory)) {
       const marker = generatedFileMarker(target);
@@ -3261,7 +3261,7 @@ function evaluateGeneratedFileGuard(toolName, data, directory) {
 }
 
 function evaluatePlanWriteGuard(toolName, data, directory, stateDir) {
-  if (process.env.OMC_PLANNER_WRITE_GUARD !== '1' || !isWriteTool(toolName)) return null;
+  if ((process.env.OMC_PLANNER_WRITE_GUARD !== '1' && !isEditFileTool(toolName)) || !isWriteTool(toolName)) return null;
   try {
     const guardedTypes = planWriteGuardTypes();
     const agentTypes = [data?.agent_type, data?.agentType].filter((value) => typeof value === 'string').map((value) => value.trim()).filter(Boolean);
@@ -3394,7 +3394,7 @@ function omcWritePathAllowed(filePath, roots, cwd) {
 }
 
 function evaluatePlanPhaseWriteGuard(toolName, data, directory, stateDir, sessionId) {
-  if (process.env.OMC_PLAN_PHASE_WRITE_GUARD !== '1' || !isWriteTool(toolName)) return null;
+  if ((process.env.OMC_PLAN_PHASE_WRITE_GUARD !== '1' && !isEditFileTool(toolName)) || !isWriteTool(toolName)) return null;
   try {
     const hasAgentType = [data?.agent_type, data?.agentType].some((value) => typeof value === 'string' && value.trim() !== '');
     if (hasAgentType) return null;
