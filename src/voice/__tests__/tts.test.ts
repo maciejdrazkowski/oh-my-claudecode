@@ -92,7 +92,7 @@ describe("speak", () => {
 
   it("removes the speaker record once the engine has ended", async () => {
     const out = join(dir, "done.txt");
-    const speakerRecord = join(dir, "omc-home", "voice-speaker.pid");
+    const speakerRecord = join(dir, "omc-home", "state", "voice-speaker.pid");
     fakeEngine(dir, "quick-tts", `cat "$1" > "${out}"`);
 
     speak("short reply", { env: { ...process.env, OMC_VOICE_TTS_CMD: "quick-tts {text_path}" } });
@@ -102,13 +102,13 @@ describe("speak", () => {
   });
 
   it("does not signal a process that does not hold the start identity in the speaker record", async () => {
-    mkdirSync(join(dir, "omc-home"), { recursive: true });
+    mkdirSync(join(dir, "omc-home", "state"), { recursive: true });
     const other = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
     other.unref();
     const pid = other.pid as number;
     try {
       // The record names the pid but carries an identity the process does not have: a reused pid.
-      writeFileSync(join(dir, "omc-home", "voice-speaker.pid"), `${pid}\n0\n`);
+      writeFileSync(join(dir, "omc-home", "state", "voice-speaker.pid"), `${pid}\n0\n`);
 
       expect(stopSpeaking()).toBe(false);
       await new Promise((resolve) => setTimeout(resolve, 300));

@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { whatsNewList, whatsNewRecord } from '../../../cli/commands/whats-new.js';
 import { getRuntimePackageVersion } from '../../../lib/version.js';
 import { ledgerPath, readLedger, writeLedger } from '../ledger.js';
@@ -11,6 +11,7 @@ import { whatsNewNotice } from '../notice.js';
 import { buildWhatsNewReport } from '../report.js';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../../..');
+const NOTICE_MODULE = join(REPO_ROOT, 'dist', 'features', 'whats-new', 'notice.js');
 const CURRENT = '5.13.0';
 const NO_TOKEN = () => false;
 
@@ -57,6 +58,17 @@ describe('whats-new manifest', () => {
 });
 
 describe('whats-new consent', () => {
+  beforeAll(() => {
+    // The session-start notice loads the compiled module from dist/; it is built here when missing.
+    if (!existsSync(NOTICE_MODULE)) {
+      execFileSync(process.execPath, [join(REPO_ROOT, 'node_modules', 'typescript', 'bin', 'tsc'), '-p', join(REPO_ROOT, 'tsconfig.build.json')], {
+        cwd: REPO_ROOT,
+        stdio: 'pipe',
+        timeout: 600_000,
+      });
+    }
+  }, 600_000);
+
   let home: string;
   let config: string;
   let saved: Record<string, string | undefined>;
