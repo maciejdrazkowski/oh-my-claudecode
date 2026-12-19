@@ -81,6 +81,8 @@ export async function runInChildProcess(task: string, payload: unknown, timeoutM
     const timer = setTimeout(() => {
       timedOut = true;
       child.kill('SIGKILL');
+      settled = true;
+      reject(new Error(`Tool task ${task} timed out after ${timeoutMs} ms`));
     }, timeoutMs);
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk: string) => {
