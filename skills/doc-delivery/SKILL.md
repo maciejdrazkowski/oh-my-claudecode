@@ -1,6 +1,6 @@
 ---
 name: doc-delivery
-description: Export a Markdown document to PPTX, DOCX, PDF or Markdown with a local pandoc, after the user confirms the text.
+description: Export a Markdown document to PPTX, DOCX, PDF or Markdown with pandoc, after the user confirms it.
 argument-hint: "<file.md> [pptx|docx|pdf|md]"
 disable-model-invocation: true
 ---
