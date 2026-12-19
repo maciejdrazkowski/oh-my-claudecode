@@ -1,0 +1,101 @@
+name: grok-review
+run-name: "grok-review ${{ inputs.ref }} ${{ inputs.label }}"
+
+# Sends one review task to the xAI API (Grok) and stores the answer.
+# Input: a prompt file from .github/grok/prompts on this branch, plus code from the target ref:
+# either the diff base..ref limited to paths, or (no base) the full text of the paths with line numbers.
+# Output: artifact grok-review (prompt sent, raw answer, model used); also posted to the issue when given.
+# Needs the repository secret XAI_API_KEY.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: commit SHA or tag to review
+        required: true
+      base:
+        description: base commit for a diff review (empty = send the full files)
+        required: false
+        default: ""
+      paths:
+        description: space-separated paths to include (empty = whole diff)
+        required: false
+        default: ""
+      prompt:
+        description: prompt file name in .github/grok/prompts
+        required: true
+      model:
+        description: xAI model id (empty = newest reasoning grok model the key can use)
+        required: false
+        default: ""
+      issue:
+        description: issue number in this repository to post the answer to (empty = artifact only)
+        required: false
+        default: ""
+      label:
+        description: free label shown in the run name
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tools
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          path: target
+          fetch-depth: 0
+      - name: build input
+        shell: bash
+        env:
+          BASE: ${{ inputs.base }}
+          REF: ${{ inputs.ref }}
+          PATHS: ${{ inputs.paths }}
+        run: |
+          set -eo pipefail
+          mkdir -p out
+          cd target
+          read -ra P <<< "$PATHS"
+          if [ -n "$BASE" ]; then
+            git diff "$BASE" "$REF" -- "${P[@]}" > ../out/code.txt
+          else
+            [ ${#P[@]} -gt 0 ] || { echo "paths is required when base is empty"; exit 1; }
+            for f in "${P[@]}"; do
+              printf '===== %s (at %s) =====\n' "$f" "$REF"
+              nl -ba -w5 -s'  ' "$f"
+            done > ../out/code.txt
+          fi
+          wc -c ../out/code.txt
+      - name: ask grok
+        env:
+          XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          PROMPT_FILE: tools/.github/grok/prompts/${{ inputs.prompt }}
+          MODEL: ${{ inputs.model }}
+        run: python3 tools/.github/grok/ask.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: grok-review
+          path: out/
+      - name: post to issue
+        if: ${{ inputs.issue != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE: ${{ inputs.issue }}
+          REF: ${{ inputs.ref }}
+          LABEL: ${{ inputs.label }}
+        run: |
+          {
+            printf 'Review of `%s` %s, model `%s`, run %s\n\n' "$REF" "$LABEL" "$(cat out/model.txt)" "${{ github.run_id }}"
+            head -c 60000 out/answer.md
+          } > out/comment.md
+          gh issue comment "$ISSUE" -R "${{ github.repository }}" --body-file out/comment.md
