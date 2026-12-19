@@ -3,6 +3,7 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { processStartIdentity } from './state-lock.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -14,12 +15,20 @@ export const VOICE_PENDING_MAX_AGE_MS = 60_000;
 export const SPOKEN_REQUEST_NOTE =
   'Spoken request: answer in up to 3 short sentences, no tables or code, ask one question at a time.';
 
+/**
+ * Stops the speech whose record is in stateRoot. The record is two lines: the runner's pid, then its start
+ * identity (src/voice/tts.ts). The group is signalled only while the pid still has that identity: a reused pid
+ * belongs to another process.
+ */
 function interruptSpeech(stateRoot) {
   const pidPath = join(stateRoot, VOICE_SPEAKER_PID_FILE);
   if (!existsSync(pidPath)) return;
-  const pid = Number.parseInt(readFileSync(pidPath, 'utf8').trim(), 10);
+  const [pidText = '', identity = ''] = readFileSync(pidPath, 'utf8').split('\n');
   rmSync(pidPath, { force: true });
-  if (!Number.isInteger(pid) || pid <= 0) return;
+  const pid = Number.parseInt(pidText, 10);
+  const startIdentity = identity.trim();
+  if (!Number.isInteger(pid) || pid <= 0 || startIdentity === '') return;
+  if (processStartIdentity(pid) !== startIdentity) return;
   try {
     // The speech runner leads its own process group; the group holds the engine.
     process.kill(-pid, 'SIGTERM');
@@ -46,7 +55,8 @@ export function consumeVoicePending(stateRoot, now) {
   const age = now - createdAt;
   if (!Number.isFinite(age) || age < 0 || age > VOICE_PENDING_MAX_AGE_MS) return null;
   interruptSpeech(stateRoot);
-  return SPOKEN_REQUEST_NOTE;
+  // The blank line ends this note as the other prompt notes do; without it the next note is glued to it.
+  return `${SPOKEN_REQUEST_NOTE}\n\n`;
 }
 
 /** Resolves the global state root from the compiled helper, then consumes the marker. */

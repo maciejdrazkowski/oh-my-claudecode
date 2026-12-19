@@ -44,7 +44,7 @@ export const WHATS_NEW_MANIFEST: readonly WhatsNewEntry[] = [
     env: 'OMC_JEV_GUARD',
     value: '1',
     since: '5.13.0',
-    summary: 'Jev delivery guard: warns at session start when the hook timeout is too short for Jev.',
+    summary: 'Jev delivery guard: warns at session start when the hook timeout is too short for Jev. Works only while OMC_JEV has model-routing active.',
     decision: 'required',
   },
 ];

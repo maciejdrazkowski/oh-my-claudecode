@@ -1,12 +1,12 @@
 /**
  * Writes one accepted switch into the user's settings.json `env`. Claude Code passes that env to
- * the hook processes too, so the switch reaches them. The earlier file is kept as settings.json.bak;
- * the merge runs in scripts/settings-merge.mjs, which writes the result atomically and never
- * touches its input.
+ * the hook processes too, so the switch reaches them. The settings from before the first switch
+ * was written are kept as settings.json.bak; the merge runs in scripts/settings-merge.mjs, which
+ * writes the result atomically and reads its input before it replaces it.
  */
 
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getRuntimePackageRoot } from '../../installer/index.js';
@@ -14,11 +14,28 @@ import { atomicWriteFileSync } from '../../lib/atomic-write.js';
 import { getClaudeConfigDir } from '../../utils/config-dir.js';
 import type { WhatsNewEntry } from './manifest.js';
 
-export function writeSwitchToUserSettings(entry: WhatsNewEntry): void {
+/** The switch is already set to another value in settings.json; nothing was written. */
+export class SwitchConflictError extends Error {}
+
+function currentEnvValue(settingsPath: string, name: string): unknown {
+  const settings = JSON.parse(readFileSync(settingsPath, 'utf8').replace(/^\uFEFF/, '')) as { env?: Record<string, unknown> } | null;
+  return settings?.env?.[name];
+}
+
+export function writeSwitchToUserSettings(entry: WhatsNewEntry, options: { force?: boolean } = {}): void {
   const settingsPath = join(getClaudeConfigDir(), 'settings.json');
   const backupPath = `${settingsPath}.bak`;
-  if (existsSync(settingsPath)) copyFileSync(settingsPath, backupPath);
-  else atomicWriteFileSync(backupPath, '{}\n');
+  const current = existsSync(settingsPath) ? currentEnvValue(settingsPath, entry.env) : undefined;
+  if (current !== undefined && current !== entry.value && options.force !== true) {
+    throw new SwitchConflictError(
+      `${entry.env} is already ${JSON.stringify(current)} in settings.json; it was not changed. ` +
+        `To set it to ${JSON.stringify(entry.value)}, run: omc whats-new record ${entry.id} on --force`,
+    );
+  }
+
+  if (!existsSync(settingsPath)) atomicWriteFileSync(settingsPath, '{}\n');
+  // The first copy is kept, so a later switch does not replace the user's own settings in the backup.
+  if (!existsSync(backupPath)) copyFileSync(settingsPath, backupPath);
 
   const dir = mkdtempSync(join(tmpdir(), 'omc-whats-new-'));
   try {
@@ -28,7 +45,7 @@ export function writeSwitchToUserSettings(entry: WhatsNewEntry): void {
       process.execPath,
       [
         join(getRuntimePackageRoot(), 'scripts', 'settings-merge.mjs'),
-        '--settings', backupPath,
+        '--settings', settingsPath,
         '--output', settingsPath,
         '--patch', patchPath,
       ],

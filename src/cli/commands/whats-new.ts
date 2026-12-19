@@ -11,7 +11,7 @@ import {
 } from '../../features/whats-new/report.js';
 import { ledgerPath, readLedger, writeLedger, type WhatsNewAnswer } from '../../features/whats-new/ledger.js';
 import { WHATS_NEW_MANIFEST, type WhatsNewEntry, type WhatsNewRequirement } from '../../features/whats-new/manifest.js';
-import { writeSwitchToUserSettings } from '../../features/whats-new/record.js';
+import { SwitchConflictError, writeSwitchToUserSettings } from '../../features/whats-new/record.js';
 import { getRuntimePackageVersion } from '../../lib/version.js';
 
 export interface WhatsNewCommandOptions {
@@ -70,7 +70,7 @@ export function whatsNewList(options: WhatsNewCommandOptions & { json?: boolean 
 }
 
 export function whatsNewRecord(
-  options: WhatsNewCommandOptions & { id: string; decision: string },
+  options: WhatsNewCommandOptions & { id: string; decision: string; force?: boolean },
 ): WhatsNewCommandResult {
   const { id, decision } = options;
   if (!DECISIONS.includes(decision)) {
@@ -87,7 +87,7 @@ export function whatsNewRecord(
 
   try {
     // Settings first: a failed write leaves the ledger unanswered, so the switch is offered again.
-    if (decision === 'on') writeSwitchToUserSettings(entry);
+    if (decision === 'on') writeSwitchToUserSettings(entry, { force: options.force === true });
     const path = ledgerPath();
     const ledger = readLedger(path);
     ledger.answered[id] = decision as WhatsNewAnswer;
@@ -95,6 +95,7 @@ export function whatsNewRecord(
     writeLedger(path, ledger);
     return { exitCode: 0, output: `${id}: ${decision}` };
   } catch (error) {
+    if (error instanceof SwitchConflictError) return { exitCode: 2, output: error.message };
     return { exitCode: 1, output: errorMessage(error) };
   }
 }

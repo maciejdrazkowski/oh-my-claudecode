@@ -214,7 +214,7 @@ describe('whats-new consent', () => {
 
     expect(whatsNewNotice()).toBe('');
     process.env.OMC_WHATS_NEW_NOTICE = '1';
-    expect(whatsNewNotice()).toBe('1 new switches wait for a decision: /oh-my-claudecode:whats-new');
+    expect(whatsNewNotice()).toBe('1 new switch waits for a decision: /oh-my-claudecode:whats-new');
   });
 
   it('session start adds the notice to additionalContext only with OMC_WHATS_NEW_NOTICE=1', () => {
@@ -251,7 +251,7 @@ describe('whats-new consent', () => {
       return output.hookSpecificOutput?.additionalContext ?? '';
     };
 
-    expect(run(true)).toContain('1 new switches wait');
-    expect(run(false)).not.toContain('new switches wait');
+    expect(run(true)).toContain('1 new switch waits for a decision');
+    expect(run(false)).not.toContain('wait for a decision');
   }, 120000);
 });

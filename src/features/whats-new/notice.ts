@@ -18,5 +18,7 @@ export function whatsNewNotice(): string {
     requirementMet: defaultRequirementMet,
   });
   const count = report.offer.length;
-  return count > 0 ? `${count} new switches wait for a decision: /oh-my-claudecode:whats-new` : '';
+  if (count === 0) return '';
+  const waiting = count === 1 ? '1 new switch waits' : `${count} new switches wait`;
+  return `${waiting} for a decision: /oh-my-claudecode:whats-new`;
 }

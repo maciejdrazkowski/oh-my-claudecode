@@ -440,7 +440,7 @@ Read assistant replies aloud, speak requests into a tmux pane, and start a turn 
 | `OMC_VOICE` | off | `1` reads each Stop reply aloud and adds the spoken-request note to prompts within 60 seconds of a spoken request. Read by `scripts/persistent-mode.mjs` and `scripts/keyword-detector.mjs`. |
 | `OMC_VOICE_LANG` | `en` | Language for the speech text (`en` or `pl`). |
 | `OMC_VOICE_REWRITE` | deterministic | `model` rewrites the reply with `claude -p --model haiku`; any failure or 8 seconds falls back to the deterministic text. |
-| `OMC_VOICE_TTS_CMD` | platform engine | Argv template with `{text_path}`, `{audio_path}`, `{voice}`; run without a shell. Default: `say` on macOS, `espeak-ng` on Linux. |
+| `OMC_VOICE_TTS_CMD` | platform engine | Argv template with `{text_path}` and `{voice}` (the `voice.voiceId` from `omc voice set`); run without a shell. Default: `say` on macOS, `espeak-ng` on Linux. |
 | `OMC_VOICE_LIST_CMD` | platform list | Prints one voice per line: `id<TAB>name`. |
 | `OMC_VOICE_REC_CMD` | SoX `rec`, else ffmpeg | Argv template with `{audio_path}`; runs until it exits. |
 | `OMC_VOICE_STT_CMD` | none | Argv template with `{audio_path}`; prints the text on stdout. |

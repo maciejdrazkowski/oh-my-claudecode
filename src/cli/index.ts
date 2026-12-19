@@ -1462,8 +1462,9 @@ Examples:
 whatsNewCmd
   .command('record <id> <decision>')
   .description('Record your answer for one switch: on (writes it to settings.json), off, or later')
-  .action(async (id: string, decision: string) => {
-    const result = whatsNewRecord({ id, decision });
+  .option('--force', 'With on: overwrite the value the switch already has in settings.json')
+  .action(async (id: string, decision: string, options: { force?: boolean }) => {
+    const result = whatsNewRecord({ id, decision, force: options.force === true });
     (result.exitCode === 0 ? console.log : console.error)(result.output);
     process.exit(result.exitCode);
   });
