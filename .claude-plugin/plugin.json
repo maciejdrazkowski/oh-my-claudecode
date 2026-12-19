@@ -104,6 +104,7 @@
     "./skills/verify/",
     "./skills/visual-verdict/",
     "./skills/what-did-i-get-done/",
+    "./skills/whats-new/",
     "./skills/why/",
     "./skills/wiki/"
   ],
