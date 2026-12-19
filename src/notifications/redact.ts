@@ -7,6 +7,13 @@
  * @see https://github.com/Yeachan-Heo/oh-my-claudecode/issues/1162
  */
 
+// Bearer and Bot values. The log redactor masks them, but the words also occur in prose ("Robot arm", "bearer
+// token"), so containsCredentialShape leaves these two rules out.
+const AUTHORIZATION_RULES: ReadonlyArray<readonly [pattern: RegExp, replacement: string]> = [
+  [/(Bearer\s+)\S+/gi, '$1****'],
+  [/(Bot\s+)\S+/gi, '$1****'],
+];
+
 // The regex rules, in the order they run, each with its replacement: the captured head stays visible and the
 // rest of the match becomes ****.
 const TOKEN_RULES: ReadonlyArray<readonly [pattern: RegExp, replacement: string]> = [
@@ -18,8 +25,7 @@ const TOKEN_RULES: ReadonlyArray<readonly [pattern: RegExp, replacement: string]
   // Telegram bot tokens standalone: 123456789:AAHfoo-bar_Baz
   [/\b(\d{8,12}):[A-Za-z0-9_-]{20,}\b/g, '$1:****'],
   // Bearer/Bot authorization values in error strings
-  [/(Bearer\s+)\S+/gi, '$1****'],
-  [/(Bot\s+)\S+/gi, '$1****'],
+  ...AUTHORIZATION_RULES,
   // Anthropic API keys: sk-ant-api...
   [/\b(sk-ant-api)[A-Za-z0-9_-]+/g, '$1****'],
   // GitHub tokens: ghp_, gho_, ghs_, github_pat_
@@ -77,6 +83,65 @@ export function redactTokens(input: string, options: { keyShapes?: boolean } = {
   }
   for (const range of keyShapeRanges(input)) ranges.push(range);
   return applyMasks(input, ranges);
+}
+
+/**
+ * Whether `input` holds a credential shape that is unlikely in code and docs. The artifact publish gate uses this
+ * rather than redactTokens: the key-shape scan also masks the value of any NAME: value or NAME=value whose name
+ * contains KEY or PASS, so minified code (`{key:null}`) and prose (`Key: value`) would be refused. The shapes here
+ * are the prefixed tokens (the Slack, Telegram, GitHub, Anthropic and AWS rules and the key prefixes), JWTs, and
+ * NAME=value where NAME is UPPER_CASE and ends in KEY, TOKEN, SECRET, PASSWORD, PASSWD, PWD or CREDENTIALS and
+ * the value has at least 16 token characters. The Bearer and Bot rules are left out (see AUTHORIZATION_RULES).
+ */
+export function containsCredentialShape(input: string): boolean {
+  return (
+    CREDENTIAL_SHAPE_RULES.some(([pattern]) => input.search(pattern) !== -1) ||
+    hasPrefixedKey(input) ||
+    hasJwt(input) ||
+    STRICT_ASSIGNMENT.test(input)
+  );
+}
+
+const CREDENTIAL_SHAPE_RULES = TOKEN_RULES.filter((rule) => !AUTHORIZATION_RULES.includes(rule));
+
+// A whole UPPER_CASE name ending in a credential word, then `=` and a value. The lookbehind starts the match only
+// at a word start, so the regex makes one attempt per word.
+const STRICT_ASSIGNMENT = /(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PWD|CREDENTIALS)=["']?[A-Za-z0-9_-]{16,}/;
+
+/** Whether a key with one of REDACT_KEY_SHAPES_PREFIXES starts at a word boundary and is long enough (see keyShapeRanges). */
+function hasPrefixedKey(input: string): boolean {
+  const n = input.length;
+  for (let i = 0; i < n; i++) {
+    if (i > 0 && isWordChar(input.charCodeAt(i - 1))) continue; // not a word boundary (\b)
+    for (const [prefix, minLength] of REDACT_KEY_SHAPES_PREFIXES) {
+      if (!input.startsWith(prefix, i)) continue;
+      let j = i + prefix.length;
+      while (j < n && isTokenChar(input.charCodeAt(j))) j++;
+      if (j - (i + prefix.length) >= minLength) return true;
+      break; // at most one prefix can match at a position
+    }
+  }
+  return false;
+}
+
+/** Whether `input` holds a JWT: three base64url segments, the first starting with eyJ (see keyShapeRanges). */
+function hasJwt(input: string): boolean {
+  const n = input.length;
+  let skipUntil = 0; // a start inside a run that was already read ends the same run and fails the same way
+  for (let i = 0; i < n; i++) {
+    if (i < skipUntil || (i > 0 && isWordChar(input.charCodeAt(i - 1))) || !input.startsWith('eyJ', i)) continue;
+    let j = i + 3;
+    while (j < n && isTokenChar(input.charCodeAt(j))) j++;
+    skipUntil = j;
+    if (j - i < 11 || input[j] !== '.') continue;
+    let k = j + 1;
+    while (k < n && isTokenChar(input.charCodeAt(k))) k++;
+    if (k - (j + 1) < 8 || input[k] !== '.') continue;
+    let m = k + 1;
+    while (m < n && isTokenChar(input.charCodeAt(m))) m++;
+    if (m - (k + 1) >= 8) return true;
+  }
+  return false;
 }
 
 /**

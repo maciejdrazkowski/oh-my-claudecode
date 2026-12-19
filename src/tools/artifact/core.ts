@@ -13,7 +13,7 @@ import { join, posix, resolve } from 'path';
 import { z } from 'zod';
 import { atomicWriteJsonSync, ensureDirSync } from '../../lib/atomic-write.js';
 import { getOmcRoot } from '../../lib/worktree-paths.js';
-import { redactTokens } from '../../notifications/redact.js';
+import { containsCredentialShape } from '../../notifications/redact.js';
 import { resolveToolFile } from '../tool-output.js';
 
 export type ArtifactCapability = 'static' | 'spa' | 'server' | 'sqlite' | 'kv' | 'blob' | 'cron';
@@ -147,12 +147,12 @@ const SECRET_NAME = /^(\.env(\..+)?|\.npmrc|id_(rsa|ed25519|ecdsa).*|.*\.pem)$/;
 /** Folders of version history, tool state and keys. They are refused wherever they sit in the folder. */
 const REFUSED_FOLDER = new Set(['.git', '.omc', '.ssh']);
 
-/** Refuses a text file in which the key-shape redaction would change anything. The message never shows the token. */
+/** Refuses a text file that holds a credential-shaped token (see containsCredentialShape). The message never shows the token. */
 function refuseCredentialText(path: string, bytes: Buffer): void {
   if (bytes.includes(0)) return; // binary
   const text = bytes.toString('utf8');
   if (!Buffer.from(text, 'utf8').equals(bytes)) return; // not UTF-8 text
-  if (redactTokens(text, { keyShapes: true }) !== text) {
+  if (containsCredentialShape(text)) {
     throw new Error(`${path} contains a token that looks like a credential; remove it before publishing.`);
   }
 }
