@@ -10,6 +10,9 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { hardenWindowsExeSearch } from '../../../scripts/lib/windows-search.mjs';
+
+hardenWindowsExeSearch();
 
 const HEADER = 'date,open_issues,open_prs,prs_merged_7d,median_pr_merge_hours_7d,untriaged_issues';
 const DEFAULT_OUT = '.omc/repo-health/metrics-timeseries.csv';

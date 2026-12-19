@@ -145,6 +145,8 @@ describe('multi-repo path gate (scripts/lib/skill-curator-lock.mjs)', () => {
       windowsHide: true,
     });
 
+    // The gate reports its verdict only after it scanned the tree; a crash would otherwise pass this check vacuously.
+    expect(`${gate.stdout}${gate.stderr}`).toMatch(/multirepo-paths gate: (OK|FAIL)/);
     expect(gate.stderr).not.toMatch(/skill-curator-lock\.mjs/);
   });
 });

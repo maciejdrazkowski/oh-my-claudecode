@@ -30,9 +30,11 @@ const SOURCES: ReadonlySet<string> = new Set<SkillSource>(['extracted', 'promote
 export function runSkillCuratorAtSessionStart(now: number): CurationResult | null {
   if (!isSkillCuratorEnabled()) return null;
   const schedule = readSchedule();
-  writeSchedule({ ...schedule, sessionStartAt: now });
+  const trackingStartedAt = schedule.trackingStartedAt ?? now;
+  writeSchedule({ ...schedule, sessionStartAt: now, trackingStartedAt });
   if (!shouldRun({ lastRunAt: schedule.lastRunAt, previousSessionStartAt: schedule.sessionStartAt }, now)) return null;
-  const result = applyCuration(planCuration(now, scanCuratorSkills(process.cwd(), 'user'), readSkillUsage()), now);
+  const plan = planCuration(now, scanCuratorSkills(process.cwd(), 'user'), readSkillUsage(), trackingStartedAt);
+  const result = applyCuration(plan, now);
   markCurationRun(now);
   return result;
 }

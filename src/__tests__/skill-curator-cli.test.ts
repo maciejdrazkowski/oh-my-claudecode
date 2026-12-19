@@ -80,9 +80,11 @@ function fixture(): { paths: Record<'A' | 'B' | 'C' | 'D' | 'E', string>; bytesA
     [paths.D]: record(NOW - 40 * DAY, { pinned: true }),
     [paths.E]: record(NOW - 40 * DAY),
   };
-  const { usageFile } = skillCuratorPaths();
+  const { usageFile, stateFile } = skillCuratorPaths();
   mkdirSync(join(usageFile, '..'), { recursive: true });
   writeFileSync(usageFile, JSON.stringify(usage));
+  // The switch has been on for 120 days, so usage counts from then.
+  writeFileSync(stateFile, JSON.stringify({ lastRunAt: null, sessionStartAt: null, trackingStartedAt: NOW - 120 * DAY }));
   return { paths, bytesA: readFileSync(paths.A) };
 }
 
@@ -179,6 +181,14 @@ describe('omc skill-curator (sub-step c)', () => {
     expect(run(['status', '--json'])).toBe(0);
     const after = JSON.parse(out.join('\n')) as Array<{ name: string; locked: boolean }>;
     expect(after.find((row) => row.name === 'C')?.locked).toBe(false);
+  });
+
+  it('run does not archive a never-used skill before the switch has been on', () => {
+    const path = writeSkill('N', 'extracted', NOW - 90 * DAY);
+
+    expect(run(['run'])).toBe(0);
+
+    expect(existsSync(path)).toBe(true);
   });
 
   it('an unknown subcommand exits with code 2', () => {

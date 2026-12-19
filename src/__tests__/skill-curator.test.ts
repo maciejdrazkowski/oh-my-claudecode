@@ -30,6 +30,8 @@ import { writeSkill } from '../hooks/learner/writer.js';
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
 const NOW = Date.parse('2026-12-18T12:00:00Z');
+/** Tracking started a year ago, so the planner tests that do not exercise the idle clock are not limited by it. */
+const TRACKING_STARTED_AT = NOW - 365 * DAY;
 
 const SAVED_ENV = { OMC_HOME: process.env.OMC_HOME, OMC_SKILL_CURATOR: process.env.OMC_SKILL_CURATOR };
 
@@ -135,7 +137,7 @@ describe('curation plan and apply (sub-step b)', () => {
     };
 
     const decisions = Object.fromEntries(
-      planCuration(NOW, skills, usage, DEFAULT_CURATION_CONFIG).map((e): [string, string] => [e.path, e.decision]),
+      planCuration(NOW, skills, usage, TRACKING_STARTED_AT, DEFAULT_CURATION_CONFIG).map((e): [string, string] => [e.path, e.decision]),
     );
 
     expect(decisions).toEqual({
@@ -157,7 +159,7 @@ describe('curation plan and apply (sub-step b)', () => {
     };
 
     const decisions = Object.fromEntries(
-      planCuration(NOW, skills, usage).map((e): [string, string] => [e.path, e.decision]),
+      planCuration(NOW, skills, usage, TRACKING_STARTED_AT).map((e): [string, string] => [e.path, e.decision]),
     );
 
     expect(decisions).toEqual({ '/p/.omc/skills/P.md': 'report', '/u/L.md': 'skipped' });
@@ -169,7 +171,7 @@ describe('curation plan and apply (sub-step b)', () => {
     writeUsage({ [archivedSource]: usageRecord({ lastInjected: NOW - 31 * DAY }) });
 
     const skills = scanCuratorSkills(projectRoot, 'user');
-    const plan = planCuration(NOW, skills, readSkillUsage());
+    const plan = planCuration(NOW, skills, readSkillUsage(), TRACKING_STARTED_AT);
     const result = applyCuration(plan, NOW);
 
     expect(result.archived).toEqual([archivedSource]);

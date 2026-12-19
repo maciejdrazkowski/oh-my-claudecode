@@ -133,18 +133,20 @@ export interface CurationResult {
  * Plans one curation pass. Pure: reads no file and writes nothing.
  * Scope: user skills with source extracted or promoted, and manual skills the user adopted. Project skills and
  * other manual skills are reported only. A pinned or locked skill is skipped. Idle time counts from the last
- * injection, or from the file change when the skill was never injected.
+ * injection, or from the file change when the skill was never injected. It never starts before trackingStartedAt, the
+ * first session start with the switch on: usage is not counted before that, so older time is not idle time.
  */
 export function planCuration(
   now: number,
   skills: CuratorSkill[],
   usage: SkillUsageMap,
+  trackingStartedAt: number,
   config: CurationConfig = DEFAULT_CURATION_CONFIG,
 ): CurationEntry[] {
   return skills.map((skill): CurationEntry => {
     const record = usage[skill.path];
     const lastUsed = record?.lastInjected ?? null;
-    const idleDays = (now - (lastUsed ?? skill.mtimeMs)) / DAY_MS;
+    const idleDays = (now - Math.max(lastUsed ?? skill.mtimeMs, trackingStartedAt)) / DAY_MS;
     const entry = (decision: CurationDecision, reason: string): CurationEntry => ({
       path: skill.path,
       decision,
@@ -345,6 +347,11 @@ export interface CuratorSchedule {
   lastRunAt: number | null;
   /** Epoch milliseconds of the most recent session start recorded by the session-start hook. */
   sessionStartAt: number | null;
+  /**
+   * Epoch milliseconds of the first session start with the switch on. Set once and never moved. A switch that was
+   * turned off and on again keeps this value: usage is not recorded while the switch is off, and that gap is not seen.
+   */
+  trackingStartedAt: number | null;
 }
 
 export function readSchedule(): CuratorSchedule {
@@ -353,10 +360,19 @@ export function readSchedule(): CuratorSchedule {
     return {
       lastRunAt: typeof parsed.lastRunAt === 'number' ? parsed.lastRunAt : null,
       sessionStartAt: typeof parsed.sessionStartAt === 'number' ? parsed.sessionStartAt : null,
+      trackingStartedAt: typeof parsed.trackingStartedAt === 'number' ? parsed.trackingStartedAt : null,
     };
   } catch {
-    return { lastRunAt: null, sessionStartAt: null };
+    return { lastRunAt: null, sessionStartAt: null, trackingStartedAt: null };
   }
+}
+
+/**
+ * Start of the idle clock for a plan made outside the session-start pass (`omc skill-curator status` and `run`): the
+ * recorded tracking start, or now when none is recorded, so no skill counts as idle yet.
+ */
+export function idleClockStart(now: number): number {
+  return readSchedule().trackingStartedAt ?? now;
 }
 
 export function writeSchedule(schedule: CuratorSchedule): void {

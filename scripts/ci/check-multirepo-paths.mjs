@@ -41,6 +41,9 @@ const WHITELIST_FILES = new Set([
   'templates/hooks/code-simplifier.mjs',
   // Multi-repo smoke test (constructs fake .omc trees)
   'scripts/smoke-multirepo.mjs',
+  // Skill curator lock guard: reads the global usage file under the same root as getGlobalOmcStateRoot in
+  // src/utils/paths.ts (OMC_HOME, XDG state, or ~/.omc/state). It is per-user state, not workspace state.
+  'scripts/lib/skill-curator-lock.mjs',
 ].map(p => resolve(REPO_ROOT, p)));
 
 // Entire directories whitelisted (raw paths are legitimate in these contexts).

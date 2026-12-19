@@ -8,12 +8,23 @@
  * $XDG_STATE_HOME/omc (default ~/.local/state/omc) on Linux, ~/.omc/state on macOS and Windows. Keep both in step.
  */
 
-import { readFileSync } from 'fs';
+import { readFileSync, realpathSync } from 'fs';
 import { homedir } from 'os';
-import { join, resolve } from 'path';
+import { basename, dirname, join, resolve } from 'path';
 
 const LOCK_TOOLS = new Set(['Write', 'Edit', 'MultiEdit']);
 const PATH_FIELDS = ['file_path', 'filePath', 'path'];
+
+// Real path of a file, following symlinks. A path that does not exist yet keeps its last name under the real path of
+// its directory, so a new file is compared the same way as an existing one.
+function canonicalPath(path) {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    return parent === path ? path : join(canonicalPath(parent), basename(path));
+  }
+}
 
 function globalOmcStateRoot(env) {
   const explicitRoot = env.OMC_HOME?.trim();
@@ -46,6 +57,11 @@ export function skillCuratorLockDeny(toolName, toolInput, cwd, env = process.env
   const raw = PATH_FIELDS.map((field) => toolInput?.[field]).find((value) => typeof value === 'string' && value.trim() !== '');
   if (!raw) return null;
   const target = resolve(cwd || process.cwd(), raw);
-  if (readUsage(env)[target]?.locked !== true) return null;
+  // The learner exposes a skill through a symlink under ~/.claude/skills, so both the target and each locked key are
+  // compared by their real path.
+  const real = canonicalPath(target);
+  const usage = readUsage(env);
+  const locked = Object.keys(usage).some((key) => usage[key]?.locked === true && canonicalPath(key) === real);
+  if (!locked) return null;
   return `[SKILL CURATOR] "${target}" is a locked learned skill. Only the user unlocks it, with "omc skill-curator unlock <name>"; do not edit it.`;
 }

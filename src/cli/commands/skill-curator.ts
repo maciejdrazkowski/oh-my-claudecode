@@ -11,6 +11,7 @@ import {
   applyCuration,
   archiveSkill,
   archiveStamp,
+  idleClockStart,
   latestArchiveOf,
   listArchived,
   markCurationRun,
@@ -110,7 +111,8 @@ function dispatchSkillCurator(args: string[], io: SkillCuratorIo): number {
     case 'status': {
       const skills = scanCuratorSkills(cwd, 'all');
       const usage = readSkillUsage();
-      const decisions = new Map(planCuration(now, skills, usage).map((entry): [string, CurationEntry] => [entry.path, entry]));
+      const plan = planCuration(now, skills, usage, idleClockStart(now));
+      const decisions = new Map(plan.map((entry): [string, CurationEntry] => [entry.path, entry]));
       const rows = skills.map((skill) => {
         const record = usage[skill.path];
         return {
@@ -139,7 +141,7 @@ function dispatchSkillCurator(args: string[], io: SkillCuratorIo): number {
     }
 
     case 'run': {
-      const entries = planCuration(now, scanCuratorSkills(cwd, 'all'), readSkillUsage());
+      const entries = planCuration(now, scanCuratorSkills(cwd, 'all'), readSkillUsage(), idleClockStart(now));
       if (flags.has('--dry-run')) {
         for (const entry of entries) out(describeEntry(entry));
         return 0;
