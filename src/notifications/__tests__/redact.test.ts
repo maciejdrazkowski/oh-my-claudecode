@@ -829,6 +829,10 @@ describe('containsCredentialShape (artifact publish gate)', () => {
     ['quoted lowercase JSON password', '{"password": "Sup3rS3cretValue99"}'],
     ['lowercase db_password assignment', 'db_password=Sup3rS3cretValue99'],
     ['name that continues after the credential word', 'SECRET_KEY_BASE=k3Jh5G9sd0qPz81xVbn72LmT'],
+    ['PASSWORD with symbols and a short value', 'export PASSWORD=Hunter2024!x'],
+    ['DB_PASSWORD with an at sign', 'DB_PASSWORD=P@ssw0rd2024'],
+    ['quoted passphrase with spaces', 'password: "correct horse battery staple"'],
+    ['PASSWD with no digit', 'PASSWD=correcthorsebatterystaple'],
     ['Authorization Bearer header with an opaque token', 'Authorization: Bearer ' + '8f3a9c2e41b7d605aa91c3e4f7b2d9018e'],
     ['bare Bearer with a long OAuth-style token', 'Bearer ' + 'ya29.a0AfH6SMBx9Qk2LpZr7TvWc4NgE1Yh3Jd8Mo5Ua'],
   ])('refuses %s', (_label, text) => {
@@ -848,6 +852,10 @@ describe('containsCredentialShape (artifact publish gate)', () => {
     ['placeholder with no digit', 'export OPENAI_API_KEY=your-api-key-here'],
     ['process.env reference', 'API_KEY=process.env.MY_PUBLIC_KEY'],
     ['Bearer in prose', 'Use a bearer token to sign in, see the docs'],
+    ['passwordInput assigned from a call', 'const passwordInput = document.getElementById("pw")'],
+    ['password assigned from a function call', 'password = input("Enter password: ")'],
+    ['PASSWORD placeholder', 'PASSWORD=your-password-here'],
+    ['PASSWORD read from the environment', 'PASSWORD=process.env.DB_PASSWORD'],
   ])('publishes %s', (_label, text) => {
     expect(containsCredentialShape(text)).toBe(false);
   });
