@@ -133,6 +133,27 @@ describe('artifact_publish refusals before any request', () => {
     expect(calls).toEqual([]);
   });
 
+  it('publishes benign code and docs that only look like assignments', async () => {
+    writeFiles(join(root, 'site'), {
+      'index.html': '<p>Robot arm. Key: value</p>',
+      'app.js': 'var a={key:null,ref:null};el.addEventListener("x",f,{passive:!0});',
+      'data.json': '{"keys":["a"],"token":1}',
+    });
+    const result = await call('artifact_publish', { dir: 'site', provider: 'fake', confirm_public: true });
+    expect(result.isError).toBe(false);
+    expect(calls.filter((line) => line.startsWith('publish:'))).toHaveLength(1);
+  });
+
+  it('still refuses an OPENAI_API_KEY assignment, without echoing the value', async () => {
+    const value = 'sk-abcdefghijklmnopqrstuvwx';
+    writeFiles(join(root, 'site'), { 'index.html': 'ok', 'notes.txt': `OPENAI_API_KEY=${value}\n` });
+    const result = await call('artifact_publish', { dir: 'site', provider: 'fake', confirm_public: true });
+    expect(result.isError).toBe(true);
+    expect(result.text).toContain('notes.txt');
+    expect(result.text).not.toContain(value);
+    expect(calls).toEqual([]);
+  });
+
   it('refuses a Markdown file', async () => {
     writeFiles(root, { 'notes.md': '# notes' });
     const result = await call('artifact_publish', { dir: 'notes.md', provider: 'fake', confirm_public: true });
