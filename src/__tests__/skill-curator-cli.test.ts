@@ -13,8 +13,10 @@ import { skillCuratorCommand } from '../cli/commands/skill-curator.js';
 import { skillCuratorPaths, type SkillUsageMap } from '../hooks/learner/curator.js';
 
 const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
 const NOW = Date.parse('2026-12-18T12:00:00Z');
 const SAVED_OMC_HOME = process.env.OMC_HOME;
+const SAVED_SKILL_CURATOR = process.env.OMC_SKILL_CURATOR;
 
 let tmp = '';
 let omcHome = '';
@@ -57,6 +59,12 @@ function record(lastInjected: number | null, extra: Record<string, boolean> = {}
   };
 }
 
+function writeSchedule(schedule: { lastRunAt: number | null; sessionStartAt: number | null; trackingStartedAt: number | null }): void {
+  const { stateFile } = skillCuratorPaths();
+  mkdirSync(join(stateFile, '..'), { recursive: true });
+  writeFileSync(stateFile, JSON.stringify(schedule));
+}
+
 function snapshotDir(dir: string): string {
   if (!existsSync(dir)) return '';
   return readdirSync(dir)
@@ -83,8 +91,8 @@ function fixture(): { paths: Record<'A' | 'B' | 'C' | 'D' | 'E', string>; bytesA
   const { usageFile, stateFile } = skillCuratorPaths();
   mkdirSync(join(usageFile, '..'), { recursive: true });
   writeFileSync(usageFile, JSON.stringify(usage));
-  // The switch has been on for 120 days, so usage counts from then.
-  writeFileSync(stateFile, JSON.stringify({ lastRunAt: null, sessionStartAt: null, trackingStartedAt: NOW - 120 * DAY }));
+  // The switch has been on for 120 days and the last session start with it on was an hour ago: no gap in observation.
+  writeSchedule({ lastRunAt: null, sessionStartAt: NOW - HOUR, trackingStartedAt: NOW - 120 * DAY });
   return { paths, bytesA: readFileSync(paths.A) };
 }
 
@@ -95,6 +103,7 @@ beforeEach(() => {
   userDir = join(omcHome, 'skills');
   mkdirSync(projectRoot, { recursive: true });
   process.env.OMC_HOME = omcHome;
+  process.env.OMC_SKILL_CURATOR = '1';
   out = [];
   err = [];
 });
@@ -102,6 +111,8 @@ beforeEach(() => {
 afterEach(() => {
   if (SAVED_OMC_HOME === undefined) delete process.env.OMC_HOME;
   else process.env.OMC_HOME = SAVED_OMC_HOME;
+  if (SAVED_SKILL_CURATOR === undefined) delete process.env.OMC_SKILL_CURATOR;
+  else process.env.OMC_SKILL_CURATOR = SAVED_SKILL_CURATOR;
   rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -189,6 +200,88 @@ describe('omc skill-curator (sub-step c)', () => {
     expect(run(['run'])).toBe(0);
 
     expect(existsSync(path)).toBe(true);
+  });
+
+  it('run without the switch on archives nothing: usage is not recorded, so no skill is idle', () => {
+    const { paths } = fixture();
+    delete process.env.OMC_SKILL_CURATOR;
+
+    expect(run(['run'])).toBe(0);
+
+    expect(existsSync(paths.A)).toBe(true);
+  });
+
+  it('run after a gap in observation (no session start with the switch on for over 7 days) archives nothing', () => {
+    const { paths } = fixture();
+    writeSchedule({ lastRunAt: NOW - 200 * DAY, sessionStartAt: NOW - 200 * DAY, trackingStartedAt: NOW - 400 * DAY });
+
+    expect(run(['run'])).toBe(0);
+
+    expect(existsSync(paths.A)).toBe(true);
+  });
+
+  it('run after restore does not archive the restored skill again', () => {
+    const { paths } = fixture();
+    expect(run(['run'])).toBe(0);
+    expect(existsSync(paths.A)).toBe(false);
+    expect(run(['restore', 'A'])).toBe(0);
+
+    expect(run(['run'])).toBe(0);
+
+    expect(existsSync(paths.A)).toBe(true);
+  });
+
+  it('archive refuses a pinned skill and a project skill and moves neither', () => {
+    const { paths } = fixture();
+    const projectSkill = join(projectRoot, '.omc', 'skills', 'P.md');
+    mkdirSync(join(projectSkill, '..'), { recursive: true });
+    writeFileSync(projectSkill, skillText('P', 'extracted'));
+
+    expect(run(['archive', 'D'])).toBe(1);
+    expect(err.join('\n')).toMatch(/pinned skills are not archived/);
+    expect(run(['archive', 'P'])).toBe(1);
+    expect(err.join('\n')).toMatch(/project skills are reported only/);
+
+    expect(existsSync(paths.D)).toBe(true);
+    expect(existsSync(projectSkill)).toBe(true);
+  });
+
+  it('pin keeps a skill out of the next curation run', () => {
+    const { paths } = fixture();
+    expect(run(['pin', 'A'])).toBe(0);
+
+    expect(run(['run'])).toBe(0);
+
+    expect(existsSync(paths.A)).toBe(true);
+  });
+
+  it('purge --yes deletes the archived file and writes a purge row with its sha256', () => {
+    const { paths, bytesA } = fixture();
+    expect(run(['run'])).toBe(0);
+    const [archivedName] = readdirSync(skillCuratorPaths().archiveDir);
+    const archived = join(skillCuratorPaths().archiveDir, archivedName);
+
+    expect(run(['purge', 'A', '--yes'])).toBe(0);
+
+    expect(existsSync(archived)).toBe(false);
+    expect(existsSync(paths.A)).toBe(false);
+    const purgeRow = readFileSync(skillCuratorPaths().ledgerFile, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as { action: string; sha256?: string })
+      .find((row) => row.action === 'purge');
+    expect(purgeRow?.sha256).toBe(createHash('sha256').update(bytesA).digest('hex'));
+  });
+
+  it('purge of a skill restored since its archive is refused and deletes nothing', () => {
+    fixture();
+    expect(run(['run'])).toBe(0);
+    expect(run(['restore', 'A'])).toBe(0);
+    const before = snapshotDir(skillCuratorPaths().archiveDir);
+
+    expect(run(['purge', 'A', '--yes'])).toBe(1);
+
+    expect(snapshotDir(skillCuratorPaths().archiveDir)).toBe(before);
   });
 
   it('an unknown subcommand exits with code 2', () => {

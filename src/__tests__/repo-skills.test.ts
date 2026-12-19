@@ -46,6 +46,10 @@ describe('repo-health skill', () => {
   });
 });
 
+function rows(count: number, make: (number: number) => object): object[] {
+  return Array.from({ length: count }, (_, index) => make(index + 1));
+}
+
 const ISSUES = [
   { number: 1, labels: [] },
   { number: 2, labels: [] },
@@ -69,15 +73,26 @@ const MERGED_AND_OPEN_PRS = [
   { number: 23, state: 'OPEN', createdAt: '2026-12-15T00:00:00Z', mergedAt: null },
 ];
 
-// Fake gh on PATH. A null PR list makes the fake exit 1, as gh does when it fails.
-function writeFakeGh(dir: string, prs: unknown[] | null): void {
+// Fake gh on PATH. The pull request list answers `--state merged` with `merged` and every other state with `open`.
+// A null pull request list makes the fake exit 1, as gh does when it fails.
+function writeFakeGh(
+  dir: string,
+  pulls: { open: unknown[]; merged: unknown[] } | null,
+  issues: unknown[] = ISSUES,
+): void {
   mkdirSync(dir, { recursive: true });
-  const prOutput = prs === null ? 'exit 1' : `cat <<'EOF'\n${JSON.stringify(prs)}\nEOF`;
+  const prBody = (rows: unknown[]) => `cat <<'EOF'\n${JSON.stringify(rows)}\nEOF`;
+  const prOutput = pulls === null
+    ? 'exit 1'
+    : `case "$*" in
+      *"--state merged"*) ${prBody(pulls.merged)} ;;
+      *) ${prBody(pulls.open)} ;;
+    esac`;
   const script = `#!/bin/sh
 case "$1 $2" in
   "issue list")
     cat <<'EOF'
-${JSON.stringify(ISSUES)}
+${JSON.stringify(issues)}
 EOF
     ;;
   "pr list")
@@ -113,8 +128,11 @@ describe.skipIf(process.platform === 'win32')('repo-health collect-metrics.mjs',
     okDir = join(root, 'gh-open');
     mergedDir = join(root, 'gh-merged');
     failDir = join(root, 'gh-fail');
-    writeFakeGh(okDir, THREE_OPEN_PRS);
-    writeFakeGh(mergedDir, MERGED_AND_OPEN_PRS);
+    writeFakeGh(okDir, { open: THREE_OPEN_PRS, merged: [] });
+    writeFakeGh(mergedDir, {
+      open: MERGED_AND_OPEN_PRS.filter((pull) => pull.state === 'OPEN'),
+      merged: MERGED_AND_OPEN_PRS.filter((pull) => pull.state === 'MERGED'),
+    });
     writeFakeGh(failDir, null);
   });
 
@@ -149,6 +167,29 @@ describe.skipIf(process.platform === 'win32')('repo-health collect-metrics.mjs',
     const result = runCollector(failDir, ['--out', out, '--date', '2026-12-16']);
     expect(result.status).toBe(2);
     expect(readFileSync(out, 'utf8')).toBe('OLD\n');
+  });
+
+  it('exits 2 and writes nothing when the open issue list reaches the 1000-row limit', () => {
+    const limitDir = join(root, 'gh-issue-limit');
+    writeFakeGh(limitDir, { open: THREE_OPEN_PRS, merged: [] }, rows(1000, (number) => ({ number, labels: [] })));
+    const out = join(root, 'issue-limit.csv');
+    const result = runCollector(limitDir, ['--out', out, '--date', '2026-12-16']);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toMatch(/truncated at 1000/);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('exits 2 and writes nothing when the open pull request list reaches the 1000-row limit', () => {
+    const limitDir = join(root, 'gh-pr-limit');
+    writeFakeGh(limitDir, {
+      open: rows(1000, (number) => ({ number, state: 'OPEN', createdAt: '2026-12-01T00:00:00Z', mergedAt: null })),
+      merged: [],
+    });
+    const out = join(root, 'pr-limit.csv');
+    const result = runCollector(limitDir, ['--out', out, '--date', '2026-12-16']);
+    expect(result.status).toBe(2);
+    expect(result.stderr).toMatch(/truncated at 1000/);
+    expect(existsSync(out)).toBe(false);
   });
 
   it('exits 2 and writes nothing for an impossible date', () => {

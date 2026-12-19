@@ -7,17 +7,20 @@ import { createHash } from 'crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { markSkillsInjected } from '../hooks/learner/bridge.js';
 import {
   DEFAULT_CURATION_CONFIG,
   applyCuration,
+  archiveSkill,
   isSkillLocked,
   planCuration,
   readLedger,
   readSchedule,
   readSkillUsage,
+  recordSkillUsage,
+  restoreSkill,
   setSkillFlag,
   shouldRun,
   skillCuratorPaths,
@@ -283,9 +286,74 @@ describe('idle clock (sub-step e)', () => {
     const old = writeUserSkill('old', 'extracted', NOW - 60 * DAY);
     expect(runSkillCuratorAtSessionStart(NOW)).toBeNull();
 
-    const result = runSkillCuratorAtSessionStart(NOW + 8 * DAY);
-
-    expect(result?.archived).toEqual([]);
+    // The first session start 8 days later follows a gap of 8 days: the gap starts a new observation run and no pass runs.
+    expect(runSkillCuratorAtSessionStart(NOW + 8 * DAY)).toBeNull();
     expect(existsSync(old)).toBe(true);
+  });
+
+  it('does not archive a skill used during a gap in observation when the switch comes back on', () => {
+    const old = writeUserSkill('gap', 'extracted', NOW - 400 * DAY);
+    const { stateFile, usageFile } = skillCuratorPaths();
+    mkdirSync(join(stateFile, '..'), { recursive: true });
+    writeFileSync(
+      stateFile,
+      JSON.stringify({ lastRunAt: NOW - 200 * DAY, sessionStartAt: NOW - 200 * DAY, trackingStartedAt: NOW - 400 * DAY }),
+    );
+    writeFileSync(usageFile, JSON.stringify({ [old]: usageRecord({ lastInjected: NOW - 200 * DAY }) }));
+
+    expect(runSkillCuratorAtSessionStart(NOW)).toBeNull();
+
+    expect(existsSync(old)).toBe(true);
+    expect(readSchedule().trackingStartedAt).toBe(NOW);
+  });
+});
+
+describe('restore and archive (review fix)', () => {
+  it('does not archive a restored skill again on the next pass', () => {
+    const path = writeUserSkill('restored', 'extracted', NOW - 60 * DAY);
+    recordSkillUsage([path], NOW - 31 * DAY);
+    const archive = archiveSkill(path, NOW);
+    restoreSkill(archive, path, NOW);
+
+    const [entry] = planCuration(
+      NOW + 8 * DAY,
+      [{ path, scope: 'user', source: 'extracted', mtimeMs: NOW - 60 * DAY }],
+      readSkillUsage(),
+      NOW - 365 * DAY,
+    );
+
+    expect(existsSync(path)).toBe(true);
+    expect(entry.decision).not.toBe('archive');
+  });
+
+  it('archive removes a copy-style Claude Code compat entry and restore recreates it', async () => {
+    const claudeDir = join(tmp, 'claude');
+    const savedClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+    process.env.CLAUDE_CONFIG_DIR = claudeDir;
+    vi.resetModules();
+    try {
+      const learnedDir = join(claudeDir, 'skills', 'omc-learned');
+      const learned = join(learnedDir, 'compat.md');
+      const compat = join(claudeDir, 'skills', 'compat', 'SKILL.md');
+      mkdirSync(learnedDir, { recursive: true });
+      writeFileSync(learned, skillBody('compat', 'extracted'));
+      mkdirSync(join(compat, '..'), { recursive: true });
+      writeFileSync(compat, skillBody('compat', 'extracted'));
+      const curator = await import('../hooks/learner/curator.js');
+
+      const archive = curator.archiveSkill(learned, NOW);
+
+      expect(existsSync(learned)).toBe(false);
+      expect(existsSync(compat)).toBe(false);
+
+      curator.restoreSkill(archive, learned, NOW);
+
+      expect(existsSync(learned)).toBe(true);
+      expect(existsSync(compat)).toBe(true);
+    } finally {
+      if (savedClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+      else process.env.CLAUDE_CONFIG_DIR = savedClaudeConfigDir;
+      vi.resetModules();
+    }
   });
 });
