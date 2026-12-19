@@ -909,7 +909,7 @@ function readShellOptions(command, tokens, spec, nextValue) {
 // The long options the verdict tests, per subcommand. git takes any unique prefix of a long option (reset --har, clean --f, branch --forc), so a
 // word that abbreviates one of them is read as that option; the verdict tests the full name.
 const RESET_LONGS = ['--hard'];
-const CLEAN_LONGS = ['--force', '--dry-run', '--exclude'];
+const CLEAN_LONGS = ['--force', '--dry-run', '--no-dry-run', '--exclude'];
 const BRANCH_LONGS = ['--delete', '--force', '--format', '--sort'];
 
 // The long option a word names, with the value it carries (--exclude=x): the full name of the option of longs that it abbreviates, or the word as written.
@@ -949,6 +949,19 @@ function containsForceFlag(options, valueOptions = []) {
   );
 }
 
+// git's dry run is a boolean: -n and --dry-run set it, --no-dry-run clears it, and the last of them given decides.
+function cleanDryRun(options) {
+  let dryRun = false;
+  for (const option of options) {
+    if (option === '--no-dry-run') {
+      dryRun = false;
+    } else if (option === '--dry-run' || hasShortOption([option], 'n', ['e'])) {
+      dryRun = true;
+    }
+  }
+  return dryRun;
+}
+
 // The subcommands whose flags and pathspecs decide the verdict: an undecoded argument of one of them may be such a flag or pathspec.
 const DESTRUCTIVE_SUBCOMMANDS = new Set(['reset', 'clean', 'branch', 'checkout', 'restore']);
 
@@ -983,8 +996,7 @@ function destructiveLabel(tokens) {
 
   if (subcommand === 'clean') {
     const options = optionsBeforeSeparator(args, ['-e', '--exclude'], CLEAN_LONGS);
-    const dryRun =
-      options.includes('--dry-run') || hasShortOption(options, 'n', ['e']);
+    const dryRun = cleanDryRun(options);
     const force = containsForceFlag(options, ['e']);
     return force && !dryRun ? LABELS.clean : null;
   }
