@@ -16,6 +16,7 @@ import {
   isSkillLocked,
   planCuration,
   readLedger,
+  readSchedule,
   readSkillUsage,
   setSkillFlag,
   shouldRun,
@@ -23,7 +24,7 @@ import {
   type CuratorSkill,
   type SkillUsageMap,
 } from '../hooks/learner/curator.js';
-import { scanCuratorSkills } from '../hooks/learner/curator-scan.js';
+import { runSkillCuratorAtSessionStart, scanCuratorSkills } from '../hooks/learner/curator-scan.js';
 import { writeSkill } from '../hooks/learner/writer.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -247,5 +248,42 @@ describe('run schedule (sub-step e)', () => {
 
   it('does not run before 7 days since the last run', () => {
     expect(shouldRun({ lastRunAt: NOW - 6 * DAY, previousSessionStartAt: NOW - 3 * HOUR }, NOW)).toBe(false);
+  });
+});
+
+describe('idle clock (sub-step e)', () => {
+  it('idles a never-injected skill from the start of tracking, not from its old mtime', () => {
+    const skills: CuratorSkill[] = [{ path: '/u/N.md', scope: 'user', source: 'extracted', mtimeMs: NOW - 60 * DAY }];
+
+    const [entry] = planCuration(NOW, skills, {}, NOW - 1 * DAY, DEFAULT_CURATION_CONFIG);
+
+    expect(entry.decision).toBe('active');
+    expect(entry.idleDays).toBeCloseTo(1, 5);
+  });
+
+  it('counts the 30-day archive window from the start of tracking for a never-injected skill', () => {
+    const skills: CuratorSkill[] = [{ path: '/u/N.md', scope: 'user', source: 'extracted', mtimeMs: NOW - 90 * DAY }];
+
+    const [entry] = planCuration(NOW, skills, {}, NOW - 20 * DAY, DEFAULT_CURATION_CONFIG);
+
+    expect(entry.decision).toBe('stale');
+    expect(entry.idleDays).toBeCloseTo(20, 5);
+  });
+
+  it('records the tracking start once, at the first session start with the switch on', () => {
+    runSkillCuratorAtSessionStart(NOW);
+    runSkillCuratorAtSessionStart(NOW + 3 * DAY);
+
+    expect(readSchedule().trackingStartedAt).toBe(NOW);
+  });
+
+  it('does not archive a skill that was already old when the switch was turned on', () => {
+    const old = writeUserSkill('old', 'extracted', NOW - 60 * DAY);
+    expect(runSkillCuratorAtSessionStart(NOW)).toBeNull();
+
+    const result = runSkillCuratorAtSessionStart(NOW + 8 * DAY);
+
+    expect(result?.archived).toEqual([]);
+    expect(existsSync(old)).toBe(true);
   });
 });

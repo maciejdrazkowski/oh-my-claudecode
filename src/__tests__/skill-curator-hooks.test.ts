@@ -3,9 +3,9 @@
  * the session-start trigger silent (sub-step e). Every hook run gets its own temporary home and OMC_HOME.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { dirname, join } from 'path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 vi.unmock('child_process');
@@ -120,6 +120,32 @@ describe('skill curator lock guard (sub-step d)', () => {
 
   it('does not deny the locked file when OMC_SKILL_CURATOR is off', () => {
     expect(decisionOf(runPreTool('Edit', skillPath, { OMC_SKILL_CURATOR: undefined }))).not.toBe('deny');
+  });
+});
+
+describe('skill curator lock guard through a symlink', () => {
+  it.skipIf(process.platform === 'win32')('denies Edit through a symlink that points at a locked skill', () => {
+    // The learner exposes each learned skill to Claude Code as ~/.claude/skills/<name>/SKILL.md, a link to the file.
+    const alias = join(homeDir, '.claude', 'skills', 'locked', 'SKILL.md');
+    mkdirSync(dirname(alias), { recursive: true });
+    symlinkSync(skillPath, alias);
+
+    const result = runPreTool('Edit', alias, { OMC_SKILL_CURATOR: '1' });
+
+    expect(decisionOf(result)).toBe('deny');
+    expect(result.stdout).toMatch(/omc skill-curator unlock/);
+  });
+});
+
+describe('multi-repo path gate (scripts/lib/skill-curator-lock.mjs)', () => {
+  it('reports no raw .omc construction in the lock guard', () => {
+    const gate = spawnSync(process.execPath, [join(process.cwd(), 'scripts', 'ci', 'check-multirepo-paths.mjs')], {
+      encoding: 'utf8',
+      timeout: 60000,
+      windowsHide: true,
+    });
+
+    expect(gate.stderr).not.toMatch(/skill-curator-lock\.mjs/);
   });
 });
 
