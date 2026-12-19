@@ -278,7 +278,7 @@ export async function notify(
           if (
             r.success &&
             r.messageId &&
-            (r.platform === "discord-bot" || r.platform === "telegram" || r.platform === "slack-bot" || r.platform === "feishu")
+            (r.platform === "discord-bot" || r.platform === "telegram" || r.platform === "slack-bot")
           ) {
             registerMessage({
               platform: r.platform,
