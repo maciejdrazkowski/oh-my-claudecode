@@ -85,8 +85,12 @@ function writeFakeGh(
   const prOutput = pulls === null
     ? 'exit 1'
     : `case "$*" in
-      *"--state merged"*) ${prBody(pulls.merged)} ;;
-      *) ${prBody(pulls.open)} ;;
+      *"--state merged"*)
+        ${prBody(pulls.merged)}
+        ;;
+      *)
+        ${prBody(pulls.open)}
+        ;;
     esac`;
   const script = `#!/bin/sh
 case "$1 $2" in
