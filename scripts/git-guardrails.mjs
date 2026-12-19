@@ -906,11 +906,26 @@ function readShellOptions(command, tokens, spec, nextValue) {
   return { texts, scripted };
 }
 
-function optionsBeforeSeparator(args, valueOptions = []) {
+// The long options the verdict tests, per subcommand. git takes any unique prefix of a long option (reset --har, clean --f, branch --forc), so a
+// word that abbreviates one of them is read as that option; the verdict tests the full name.
+const RESET_LONGS = ['--hard'];
+const CLEAN_LONGS = ['--force', '--dry-run', '--exclude'];
+const BRANCH_LONGS = ['--delete', '--force', '--format', '--sort'];
+
+// The long option a word names, with the value it carries (--exclude=x): the full name of the option of longs that it abbreviates, or the word as written.
+function fullLongOption(word, longs) {
+  if (!word.startsWith('--')) return word;
+  const eq = word.indexOf('=');
+  const name = eq === -1 ? word : word.slice(0, eq);
+  const full = longOption(longs, name);
+  return full === undefined ? word : full + word.slice(name.length);
+}
+
+function optionsBeforeSeparator(args, valueOptions = [], longs = []) {
   const values = new Set(valueOptions);
   const options = [];
   for (let index = 0; index < args.length && args[index] !== '--'; index += 1) {
-    const option = args[index];
+    const option = fullLongOption(args[index], longs);
     options.push(option);
     if (values.has(option)) index += 1;
   }
@@ -962,12 +977,12 @@ function destructiveLabel(tokens) {
   }
 
   if (subcommand === 'reset') {
-    const options = optionsBeforeSeparator(args);
+    const options = optionsBeforeSeparator(args, [], RESET_LONGS);
     return options.includes('--hard') ? LABELS.hardReset : null;
   }
 
   if (subcommand === 'clean') {
-    const options = optionsBeforeSeparator(args, ['-e', '--exclude']);
+    const options = optionsBeforeSeparator(args, ['-e', '--exclude'], CLEAN_LONGS);
     const dryRun =
       options.includes('--dry-run') || hasShortOption(options, 'n', ['e']);
     const force = containsForceFlag(options, ['e']);
@@ -975,7 +990,7 @@ function destructiveLabel(tokens) {
   }
 
   if (subcommand === 'branch') {
-    const options = optionsBeforeSeparator(args, ['--format', '--sort']);
+    const options = optionsBeforeSeparator(args, ['--format', '--sort'], BRANCH_LONGS);
     const deletes = options.some(
       (option) =>
         option === '--delete' ||
