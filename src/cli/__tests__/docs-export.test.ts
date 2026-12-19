@@ -1,9 +1,9 @@
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { docsExportCommand } from '../commands/docs-export.js';
+import { docsExportCommand, type DocsExportOptions } from '../commands/docs-export.js';
 
 // The fake pandoc records its arguments and writes the file named after -o. It uses only shell builtins,
 // because PATH holds only the fake tools while a test runs.
@@ -137,5 +137,60 @@ describe('omc docs export', () => {
 
     expect(code).toBe(0);
     expect(readFileSync(join(cwd, 'a.docx')).subarray(0, 2).toString('latin1')).toBe('PK');
+  });
+
+  it('refuses a symbolic link to a file outside the allowed directories, and leaves that file unchanged with --force', () => {
+    const outside = join(work, 'outside.pptx');
+    writeFileSync(outside, 'original bytes');
+    symlinkSync(outside, join(cwd, 'link.pptx'));
+
+    const code = docsExportCommand('a.md', { to: 'pptx', out: 'link.pptx', force: true });
+
+    expect(code).toBe(1);
+    expect(readFileSync(outside, 'utf8')).toBe('original bytes');
+    expect(existsSync(join(bin, 'args.txt'))).toBe(false);
+  });
+
+  it('refuses a dangling symbolic link and does not call pandoc', () => {
+    symlinkSync(join(work, 'missing.pptx'), join(cwd, 'dangling.pptx'));
+
+    const code = docsExportCommand('a.md', { to: 'pptx', out: 'dangling.pptx', force: true });
+
+    expect(code).toBe(1);
+    expect(existsSync(join(bin, 'args.txt'))).toBe(false);
+  });
+
+  it('follows a symbolic link to a file inside the allowed directories and replaces that file with --force', () => {
+    writeFileSync(join(cwd, 'real.pptx'), 'original bytes');
+    symlinkSync('real.pptx', join(cwd, 'link.pptx'));
+
+    const code = docsExportCommand('a.md', { to: 'pptx', out: 'link.pptx', force: true });
+
+    expect(code).toBe(0);
+    expect(readFileSync(join(cwd, 'real.pptx'), 'utf8')).toBe('fake');
+    expect(lstatSync(join(cwd, 'link.pptx')).isSymbolicLink()).toBe(true);
+  });
+
+  it.each<[string, string, DocsExportOptions]>([
+    ['an unknown --to', 'a.md', { to: 'html' }],
+    ['an output path with the wrong extension', 'a.md', { to: 'pptx', out: 'a.docx' }],
+    ['a missing input file', 'missing.md', { to: 'pptx' }],
+    ['a missing output directory', 'a.md', { to: 'pptx', out: 'nope/a.pptx' }],
+  ])('exits 1 without calling pandoc for %s', (_case, input, options) => {
+    const code = docsExportCommand(input, options);
+
+    expect(code).toBe(1);
+    expect(existsSync(join(bin, 'args.txt'))).toBe(false);
+  });
+
+  it('reports the pandoc error and exits 1 when pandoc exits non-zero', () => {
+    writeExecutable(bin, 'pandoc', ['#!/bin/sh', '[ "$1" = --version ] && exit 0', 'echo "bad input" >&2', 'exit 3', ''].join('\n'));
+
+    const code = docsExportCommand('a.md', { to: 'pptx', out: 'a.pptx' });
+
+    expect(code).toBe(1);
+    const message = vi.mocked(console.error).mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(message).toContain('pandoc failed: bad input');
+    expect(existsSync(join(cwd, 'a.pptx'))).toBe(false);
   });
 });

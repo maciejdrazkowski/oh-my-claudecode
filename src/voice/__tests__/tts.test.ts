@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { spawn } from "child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import { speak, stopSpeaking } from "../tts.js";
@@ -90,6 +90,23 @@ describe("speak", () => {
     expect(speak("", { env: { ...process.env, OMC_VOICE_TTS_CMD: "fake-tts {text_path}" } })).toBeNull();
   });
 
+  it("removes the spoken text when stopSpeaking() interrupts the engine", async () => {
+    const stateDir = join(dir, "omc-home", "state");
+    const pidFile = join(dir, "long-engine.pid");
+    fakeEngine(dir, "long-tts", `echo $$ > "${pidFile}"; exec sleep 30`);
+    const env = { ...process.env, OMC_VOICE_TTS_CMD: "long-tts {text_path}" };
+    const spokenTexts = () => readdirSync(stateDir).filter((name) => name.startsWith("voice-speech-"));
+
+    speak("a long reply", { env });
+    await waitFor(() => existsSync(pidFile));
+    const engine = Number(readFileSync(pidFile, "utf8").trim());
+    expect(spokenTexts()).toHaveLength(1);
+
+    expect(stopSpeaking()).toBe(true);
+    expect(spokenTexts()).toEqual([]);
+    await waitFor(() => !isAlive(engine));
+  });
+
   it("removes the speaker record once the engine has ended", async () => {
     const out = join(dir, "done.txt");
     const speakerRecord = join(dir, "omc-home", "state", "voice-speaker.pid");
@@ -108,7 +125,7 @@ describe("speak", () => {
     const pid = other.pid as number;
     try {
       // The record names the pid but carries an identity the process does not have: a reused pid.
-      writeFileSync(join(dir, "omc-home", "state", "voice-speaker.pid"), `${pid}\n0\n`);
+      writeFileSync(join(dir, "omc-home", "state", "voice-speaker.pid"), `${pid}\n0\n${join(dir, "omc-home", "state", "voice-speech-old.txt")}\n`);
 
       expect(stopSpeaking()).toBe(false);
       await new Promise((resolve) => setTimeout(resolve, 300));
