@@ -18,13 +18,17 @@ on:
         description: free label shown in the run name (red / green / step id)
         required: false
         default: ""
+      os:
+        description: runner image (ubuntu-latest or windows-latest)
+        required: false
+        default: ubuntu-latest
 
 permissions:
   contents: read
 
 jobs:
   pliki:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.os || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
