@@ -23,8 +23,11 @@ vi.mock('fs', async () => {
     existsSync: vi.fn((pathLike: Parameters<typeof actual.existsSync>[0]) =>
       actual.existsSync(withRedirect(pathLike))
     ),
+    // File descriptors (the installer reads user files through one descriptor) are not paths: pass them through.
     readFileSync: vi.fn((pathLike: Parameters<typeof actual.readFileSync>[0], options?: Parameters<typeof actual.readFileSync>[1]) =>
-      actual.readFileSync(withRedirect(pathLike), options as never)
+      typeof pathLike === 'number'
+        ? actual.readFileSync(pathLike, options as never)
+        : actual.readFileSync(withRedirect(pathLike), options as never)
     ),
   };
 });
