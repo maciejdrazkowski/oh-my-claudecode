@@ -97,7 +97,6 @@ async function gracefulShutdown(signal: string): Promise<void> {
   console.error(`OMC MCP Server: received ${signal}, disconnecting LSP servers...`);
 
   // A debug adapter started by the debug tool is a child process too; close it with the server.
-  await shutdownDebugSessions();
   try {
     await cleanupOwnedBridgeSessions();
   } catch {
