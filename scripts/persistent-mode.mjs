@@ -1286,7 +1286,6 @@ function isProviderProcess() {
   return Boolean(process.env.OMC_PROVIDER) || String(process.env.OMC_DOSTAWCA ?? "").trim() === "zai"; // omc-lokalne: + OMC_DOSTAWCA=zai, the marker the GLM executor launchers set
 }
 
-
 // The progress state of the current block series, kept in the ultragoal state
 // (tolerant read: a broken state restarts the counter, a dependency failure
 // must not trap the session).
