@@ -505,6 +505,8 @@ describe('review 6.7: the other token prefixes behind an underscore', () => {
       expect(visible).toEqual([]);
     });
   }
+  // omc-lokalne: `my_sk-<12 or more characters>` is read as a key by the upstream sk- rule behind `_` (split-values test: env_sk-<12> is masked),
+  // so the ordinary name here is short (5.8.9 had `my_sk-antropic-agent-notes.md`, which that rule now masks).
   it('an ordinary name that is no such key shape stays as it was', () => {
     for (const mask of [maskSecrets, shellMaskSecrets, maskListText, masks['series question'], masks.state]) {
       for (const text of ['run_tasks_gsk.sh and xai_client-v2.ts', 'task_sklearn_feature_importance.py', 'my_sk-notes.md', 'docs_github_workflow_steps.md', 'lib_hf_peft_utils_v2.py', 'pip_sklearn_export_v2.py']) {
@@ -528,8 +530,9 @@ describe('review 6.9: blank lines, other line breaks, a value cut by a separator
     ['U+2028 in JSON text', j('{"command":"cd dir2 && echo api_token:', '\\u2028', 'cd dir2 && echo ', PW, '"}'), [PW]],
     ['cut by a parenthesis', `export API_TOKEN=${'\n'}  ${qx}(${zm}`, [qx, zm]],
     ['cut by a comma', `export API_TOKEN=${'\n'}  ${qx},${zm}`, [qx, zm]],
-    // omc-lokalne: no space after the colon: `name: value` lines are no value lines (upstream split-values pins `Content-Type: …` kept)
-    ['cut by a colon', `export API_TOKEN=${'\n'}  ${qx}:${zm}`, [qx, zm]],
+    // omc-lokalne: the value cut by `: ` (as in 5.8.9). The shared copy skips a `name: value` line in its split rule (upstream split-values pins the
+    // `Content-Type:` header kept), and its other rules still hide the value; the series and the task list copies read the line as its value.
+    ['cut by a colon', `export API_TOKEN=${'\n'}  ${qx}: ${zm}`, [qx, zm]],
     ['cut by an ampersand', `export API_TOKEN=${'\n'}  ${qx}&${zm}`, [qx, zm]],
     ['cut by an ampersand, no digit in the second part', `export API_TOKEN=${'\n'}  ${qx}&zmkd`, [qx, 'zmkd']],
     ['cut by a parenthesis, in a trace line', trace(`${qx}(${zm}`), [qx, zm]],

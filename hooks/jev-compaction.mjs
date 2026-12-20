@@ -701,8 +701,7 @@ const LINE_EDGE_CHARS = 4 * MASK_SLACK_CHARS;
 // such as a grep hit, stay out).
 const SECRET_LINE = '[line omitted: secret path]';
 // What Jev gets instead of the part of a line cut at a head or tail edge that does not end within LINE_EDGE_CHARS:
-// the rest of that line is not read, so it may name a secret path (fail closed). A head edge reads the whole line
-// (headPart), so it gets this only when that line names a secret or private path.
+// the rest of that line is not read, so it may name a secret path (fail closed).
 const LONG_LINE = '[line omitted: too long to check]';
 // A tool may take a path in parts ({ directory, name }, { root, relative }, segments in an array, a directory as a key).
 // The last line of a string or key whose last two segments name .ssh, .aws or .config, or which ends with a private
@@ -813,21 +812,27 @@ export function classifyFailure(result, now = Date.now()) {
 function maskedHeadTail(text, head, tail, privatePaths = []) {
   const clean = (part) => omitSecretLines(maskSecrets(part), privatePaths); // omc-lokalne: masked while the line of the name is still there
   if (text.length <= head + tail + 2 * MASK_SLACK_CHARS) return headTail(clean(text), head, tail);
-  const first = clean(headPart(text, head + MASK_SLACK_CHARS, privatePaths)).slice(0, head);
+  const first = clean(headPart(text, head + MASK_SLACK_CHARS)).slice(0, head);
   const last = clean(tailPart(text, text.length - tail - MASK_SLACK_CHARS)).slice(-tail);
   return `${first}\n[... ${text.length - head - tail} chars omitted ...]\n${last}`;
 }
 // The text up to `end` and the text from `start`, each widened to the whole line its edge falls in (at most
-// LINE_EDGE_CHARS more), so omitSecretLines sees that line. A line that does not end within that is read whole once
-// (omc-lokalne: as upstream cuts a long input, its start is kept when the line names no secret or private path; a line
-// that names one becomes LONG_LINE, so its start is never sent).
-function headPart(text, end, privatePaths = []) {
+// LINE_EDGE_CHARS more), so omitSecretLines sees that line; a line that does not end within that becomes LONG_LINE.
+function headPart(text, end) {
   if (end >= text.length) return text;
   const nl = text.indexOf('\n', end);
   if (nl >= 0 ? nl <= end + LINE_EDGE_CHARS : text.length <= end + LINE_EDGE_CHARS) return nl >= 0 ? text.slice(0, nl) : text;
-  const start = text.lastIndexOf('\n', end - 1) + 1; // omc-lokalne: the edge line is read whole, not only its first LINE_EDGE_CHARS
+  return text.slice(0, text.lastIndexOf('\n', end - 1) + 1) + LONG_LINE;
+}
+// omc-lokalne: headPart for sentInputJson only: the edge line is read whole, and a long one that names no secret or private path keeps its
+// start up to the cut (as upstream cuts a long input, so a 2 MB command still shows its start); one that names one becomes LONG_LINE.
+function sentHeadPart(text, end, privatePaths) {
+  if (end >= text.length) return text;
+  const nl = text.indexOf('\n', end);
+  if (nl >= 0 ? nl <= end + LINE_EDGE_CHARS : text.length <= end + LINE_EDGE_CHARS) return nl >= 0 ? text.slice(0, nl) : text;
+  const start = text.lastIndexOf('\n', end - 1) + 1;
   if (!namesSecretPath(text.slice(start, nl >= 0 ? nl : text.length), privatePaths)) return text.slice(0, end); // omc-lokalne
-  return text.slice(0, start) + LONG_LINE;
+  return text.slice(0, start) + LONG_LINE; // omc-lokalne
 }
 function tailPart(text, start) {
   if (start <= 0) return text;
@@ -1674,7 +1679,7 @@ function inputSummary(tool, input) {
   else if (tool === 'WebFetch') text = pick('url');
   else if (tool === 'WebSearch') text = pick('query');
   else if (tool === 'Agent' || tool === 'Task') text = pick('subagent_type', 'description');
-  if (!text) return oneLine(maskedInputJson(i)); // omc-lokalne
+  if (!text) return oneLine(maskSecrets(maskedInputJson(i).slice(0, MASK_SLACK_CHARS))); // omc-lokalne: the JSON masked as a whole (`password":"x"` needs its key), bounded like the other masks of an input
   return oneLine(maskSecrets(text.slice(0, MASK_SLACK_CHARS))); // omc-lokalne: bounded like the other masks of an input
 }
 
@@ -1713,11 +1718,11 @@ export function omitSecretLines(text, privatePaths) {
 // The input of a call as sent: every string through maskSecrets, then omitSecretLines, after a cut at `keep` plus MASK_SLACK_CHARS characters (`keep` being the most of
 // the serialised input the caller keeps; a serialised string is never shorter than its text, so a long input costs bounded time; without `keep` nothing is cut); every key
 // through omitSecretLines. Exported for the tests of the sent input.
-// omc-lokalne: the cut is made by headPart, so the line at the edge is whole for omitSecretLines (a line too long for that is LONG_LINE, never a cut piece of a line that
+// omc-lokalne: the cut is made by sentHeadPart, so the line at the edge is whole for omitSecretLines (a line too long for that is LONG_LINE, never a cut piece of a line that
 // names a secret path), and the mask runs before the omit, so a value on the line after its name is read while the line of its name is still there.
 export function sentInputJson(input, privatePaths, keep = Infinity) {
   const clean = (v) => {
-    if (typeof v === 'string') return omitSecretLines(maskSecrets(headPart(v, keep + MASK_SLACK_CHARS, privatePaths)), privatePaths); // omc-lokalne: see above
+    if (typeof v === 'string') return omitSecretLines(maskSecrets(sentHeadPart(v, keep + MASK_SLACK_CHARS, privatePaths)), privatePaths); // omc-lokalne: see above
     if (v && typeof v === 'object' && !Array.isArray(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [omitSecretLines(k, privatePaths), x]));
     return v;
   };
@@ -2778,7 +2783,7 @@ function userTask(messages, instructions, queued = new Map(), privatePaths = [],
   let left = limits.chars;
   const clean = (text) => omitSecretLines(maskSecrets(text), privatePaths); // omc-lokalne: masked while the line of the name is still there
   const mention = [];
-  const raw = instructions ? headPart(String(instructions), left + MASK_SLACK_CHARS, privatePaths) : '';
+  const raw = instructions ? headPart(String(instructions), left + MASK_SLACK_CHARS) : '';
   const instr = instructions ? clip(clean(raw), left) : undefined;
   if (instr) {
     mention.push(raw);
@@ -2788,7 +2793,7 @@ function userTask(messages, instructions, queued = new Map(), privatePaths = [],
   let tasks = '';
   if (state) {
     const words = ownerRows(messages.slice(0, 1), state.rowPrefixes, state.blockTraces).length ? userWords(messages[0], notUserPrefixes) : [];
-    if (words.length) goal = clip(clean(headPart(words[0], GOAL_CHARS + MASK_SLACK_CHARS, privatePaths)), Math.min(GOAL_CHARS, left));
+    if (words.length) goal = clip(clean(headPart(words[0], GOAL_CHARS + MASK_SLACK_CHARS)), Math.min(GOAL_CHARS, left));
     left -= goal.length;
     const line = openTasksLine(messages, privatePaths);
     if (line) tasks = clip(line, Math.min(TASK_LINE_CHARS, left));
@@ -2800,7 +2805,7 @@ function userTask(messages, instructions, queued = new Map(), privatePaths = [],
     const own = state && messages[i].isMeta === true ? [] : userWords(messages[i], notUserPrefixes);
     const words = [...own, ...(queued.get(i) || []).flatMap(blockWords)];
     for (let k = words.length - 1; k >= 0 && picked.length < limits.messages && left > 0; k--) {
-      const part = headPart(words[k], left + MASK_SLACK_CHARS, privatePaths);
+      const part = headPart(words[k], left + MASK_SLACK_CHARS);
       const text = clip(clean(part), left);
       picked.unshift(text);
       mention.push(part);
@@ -2885,7 +2890,7 @@ const digestField = (name, line, max) => {
 };
 export function errorDigestOf(text, privatePaths = []) {
   const s = String(text ?? '');
-  const read = s.length <= ERROR_DIGEST_HEAD + ERROR_DIGEST_TAIL ? s : `${headPart(s, ERROR_DIGEST_HEAD, privatePaths)}\n${tailPart(s, s.length - ERROR_DIGEST_TAIL)}`;
+  const read = s.length <= ERROR_DIGEST_HEAD + ERROR_DIGEST_TAIL ? s : `${headPart(s, ERROR_DIGEST_HEAD)}\n${tailPart(s, s.length - ERROR_DIGEST_TAIL)}`;
   if (maskSecrets(omitSecretLines(read, privatePaths)) !== read) return '';
   const lines = read.split('\n').map((line) => line.trim()).filter((line) => line && line !== LONG_LINE);
   const exitAt = lines.findIndex((line) => EXIT_LINE.test(line));

@@ -312,7 +312,8 @@ function maskAssignments(text) {
 const SEGMENT_NAME = new RegExp(String.raw`(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]*[_.-])?(?:key|token|secret|pass|passwd|password|pwd|${localNames(false)})(?![A-Za-z0-9])[A-Za-z0-9_.-]*["'\]]*[^\S\n]*[:=](?![^\S\n]*(?:[^\s"'&;|)]|\\*["'][^\S\n]*\S))`, 'i');
 export function maskListText(text) {
   // A value on the line after a whole secret name is read before the other rules (the split rule of scripts/lib/jev-mask.mjs).
-  let s = maskSplitValues(String(text ?? ''), SEGMENT_NAME);
+  // omc-lokalne: no line after the name is skipped as no value here (a `name: value` line holds the value, as in 5.8.9).
+  let s = maskSplitValues(String(text ?? ''), SEGMENT_NAME, null);
   for (const [re, to] of LIST_SECRET_RULES) s = s.replace(re, to);
   // omc-lokalne: key shapes behind `_` (`env_<key>`), where `\b` sees no start, after the assignments, which need the names around it.
   // omc-lokalne: Nothing but a letter or a digit may precede such a prefix. Behind `_` the keys of the prefixes that the rules above do not read

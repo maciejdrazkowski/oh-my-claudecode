@@ -35,6 +35,12 @@ const FORMS = [
   ['an xai- token', `curl ${join('xa', 'i-', BODY, BODY20_TAIL)}`, BODY],
   ['a temporary AWS key id', `aws configure set id ${join('AS', 'IA', 'QZ7RT4LM2XPB9KWD')}`, 'QZ7RT4LM2XPB9KWD'],
 ];
+// omc-lokalne: 11 characters behind the prefix, as in 5.8.9. The series masks gsk_ and xai- from 8 characters; the shared mask (upstream threshold 20)
+// does not, so these cases are checked for the question and the file only.
+const SERIES_FORMS = [
+  ['a short gsk_ token', `curl ${join('gs', 'k_', BODY)}`, BODY],
+  ['a short xai- token',`curl ${join('xa', 'i-', BODY)}`, BODY],
+];
 const seriesOf = (command) => `${trace(command)}\n${call(1)}\n${call(2)}`;
 const CONTROL = `${call(11)}\n${call(12)}\n${call(13)}`;
 // A value both masks hide in the same way.
@@ -82,6 +88,11 @@ NAMES.push(
   ['32 hex digits behind a toolu id in an MCP name', named(`mcp__toolu_${ALNUM.slice(0, 32)}__${HEX32}`), HEX32],
   ['a long mixed string cut by two underscores inside an MCP name', named(join('mcp__server__Zq8Tr4Lm2XpB9KwD', '__7cVn3Hs5Jy6Gt1Rf0Pa')), join('7cVn3Hs5Jy6Gt1', 'Rf0Pa')],
 );
+
+// omc-lokalne: the same short gsk_ token as the name of an archive file: the series masks it, the shared mask does not (see NAMES).
+const SERIES_NAMES = [
+  ['a short gsk_ token as the name of an archive file', archived(join('gs', 'k_', BODY)), BODY],
+];
 
 // Paths of files the module writes. [name, the path in the trace, the files it names]
 const ARCHIVE = '/home/u/.omc/state/jev/compaction-archive/';
@@ -194,7 +205,7 @@ describe('the shared mask on a series of traces', () => {
     expect(maskSecrets(seriesOf(command))).not.toContain(secret);
   });
 
-  it.each(FORMS)('the file of a series holds no secret part and the series beside it merges: %s', async (_, command, secret) => {
+  it.each([...FORMS, ...SERIES_FORMS])('the file of a series holds no secret part and the series beside it merges: %s', async (_, command, secret) => {
     const held = seriesOf(command);
     const { edited, files, record } = await merge([held, CONTROL]);
     expect(files.join('')).not.toContain(secret);
@@ -204,7 +215,7 @@ describe('the shared mask on a series of traces', () => {
     expect(record.series.series + record.series.secret).toBe(2);
   });
 
-  it.each(FORMS)('the question to Jev holds no secret part and the series beside it is asked about and merged: %s', async (_, command, secret) => {
+  it.each([...FORMS, ...SERIES_FORMS])('the question to Jev holds no secret part and the series beside it is asked about and merged: %s', async (_, command, secret) => {
     const run = await compact({ 3: seriesOf(command), 5: CONTROL });
     expect(run.asked.some((text) => text.includes('file-11.txt'))).toBe(true);
     expect(run.bodies.join('\n')).not.toContain(secret);
@@ -218,7 +229,7 @@ describe('the shared mask on a series of traces', () => {
     expect(maskSecrets(seriesWith(line))).not.toContain(secret);
   });
 
-  it.each(NAMES)('no request and no file holds the secret part of a name or a path: %s', async (_, line, secret) => {
+  it.each([...NAMES, ...SERIES_NAMES])('no request and no file holds the secret part of a name or a path: %s', async (_, line, secret) => {
     const run = await compact({ 3: seriesWith(line), 5: CONTROL });
     expect(run.bodies.join('\n')).toContain('file-11.txt');
     expect(run.bodies.join('\n')).not.toContain(secret);
