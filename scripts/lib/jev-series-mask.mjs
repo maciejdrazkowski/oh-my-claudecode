@@ -230,15 +230,15 @@ const SECRET_LINE = '[line omitted: secret path]'
 // A value on the line after its name: a name line that holds a secret keyword and its separator, with no value after the separator on the
 // line (a closing quote alone is no value: `TOKEN:`, `X-Api-Key=`, `echo "API_TOKEN:"`), takes as its value the first run of the next line that holds a letter or a digit
 // (after blank lines), the last such run of that line (`echo <value>`), and any run of at least four characters with a letter and a digit.
-// A line that is no value is skipped: a markdown heading or a `---` delimiter (a PEM header). A `name: value` line is read as its value too
-// (omc-lokalne: a value cut by `: ` stays hidden, as in 5.8.9). A serialized line break (`\n` in a JSON text) is a line break too. Where a value starts on the name line, the KEY= and name:
+// A line that is no value is skipped: a markdown heading, a `---` delimiter (a PEM header), or a `Name: value` field of its own (a header
+// or a key). A serialized line break (`\n` in a JSON text) is a line break too. Where a value starts on the name line, the KEY= and name:
 // value rules read it (their whitespace crosses the line break), so this rule reads only the rest. Linear: every line is read once.
 const SPLIT_BREAK = /(\r\n?|[\n\u0085\u2028\u2029]|(?<!\\)\\+(?:(?:r\\+)?[nr]|u(?:00(?:0[a-dA-D]|85)|202[89])))/;
 // omc-lokalne: The keyword is read as the same-line rules read it: an English keyword may stand anywhere in the word (as in the `*KEY=` rule), and a
 // omc-lokalne: word that ends in a local name (hasło, klucz, sekret, passwort, kennwort, contraseña) is a name too, so `kluczowe:` is not one.
 const SPLIT_KEYWORD = String.raw`(?:(?=[A-Za-z0-9_]*(?:${ENGLISH_KEYWORDS}))[A-Za-z0-9_]+|[\p{L}\p{N}\p{M}_]*(?:${localNames(false)}))`; // omc-lokalne
 const SPLIT_NAME = new RegExp(String.raw`(?:^|[^\p{L}\p{N}\p{M}_])(?=${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=])${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=](?![^\S\n]*(?:[^\s"'&;|)]|\\*["'][^\S\n]*\S))`, 'iu');
-const SPLIT_NOT_VALUE = /^[^\S\n]*(?:#{1,6}(?:\s|$)|-{3,})/; // omc-lokalne: no `name: value` line (the shared copy keeps it, for its header test)
+const SPLIT_NOT_VALUE = /^[^\S\n]*(?:#{1,6}(?:\s|$)|-{3,}|[A-Za-z][A-Za-z0-9_.-]*:(?:\s|$))/;
 const SPLIT_VALUE_RUN = /[^\s"'&;|()]+/g;
 const SPLIT_VALUE_WORD = /[\p{L}\p{N}]/u;
 const SPLIT_VALUE_END = /[\s"'&;|()]/; // omc-lokalne
@@ -276,7 +276,8 @@ function splitValueLineMasked(line) { // omc-lokalne
   return at ? out + line.slice(at) : line; // omc-lokalne
 } // omc-lokalne
 // `name` is the test of a name line: SPLIT_NAME (any keyword) unless the caller passes its own (the task list passes a whole segment).
-function maskSplitValues(text, name = SPLIT_NAME) {
+// omc-lokalne: `notValue` is the test of a line that is no value; null reads every line after the name (the task list, as in 5.8.9).
+function maskSplitValues(text, name = SPLIT_NAME, notValue = SPLIT_NOT_VALUE) {
   if (!/[=:]/.test(String(text ?? ''))) return text;
   const lines = String(text).split(SPLIT_BREAK); // a line, its break, the next line, ...
   let changed = false;
@@ -284,7 +285,7 @@ function maskSplitValues(text, name = SPLIT_NAME) {
     if (!name.test(lines[i])) continue;
     let at = i + 2;
     while (at < lines.length && /^[ \t]*$/.test(lines[at])) at += 2; // blank lines between the name and the value
-    if (at >= lines.length || SPLIT_NOT_VALUE.test(lines[at])) continue;
+    if (at >= lines.length || (notValue && notValue.test(lines[at]))) continue;
     const masked = splitValueLineMasked(lines[at]);
     if (masked !== lines[at]) { lines[at] = masked; changed = true; }
   }
@@ -292,7 +293,7 @@ function maskSplitValues(text, name = SPLIT_NAME) {
 }
 
 function maskSecrets(text) {
-  return maskSplitValues(String(text ?? ''))
+  return maskSplitValues(String(text ?? ''), SPLIT_NAME, /^[^\S\n]*(?:#{1,6}(?:\s|$)|-{3,})/) // omc-lokalne: a `name: value` line is read too (a value cut by `: `, as in 5.8.9); headings and PEM delimiters are not
     .replace(/(-{4,5} ?BEGIN (?:[A-Z0-9]+[ -])*PRIVATE KEY(?: BLOCK)? ?-{4,5})[\s\S]*?(-{4,5} ?END (?:[A-Z0-9]+[ -])*PRIVATE KEY(?: BLOCK)? ?-{4,5}|$)/g, '$1***$2')
     .replace(/(\/\/[^/\s:@]+:)[^/\s@]+@/g, '$1***@')
     .replace(/((?:authorization|proxy-authorization)(?:["'][ \t]*:[ \t]*["']?|\s*:\s*)(?:(?:bearer|basic|token)\s*)?)[^\s"']+/gi, '$1***')

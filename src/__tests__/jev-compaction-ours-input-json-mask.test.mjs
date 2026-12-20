@@ -47,7 +47,11 @@ function fakeFs() {
   return { fs, files: () => [...store.values()] };
 }
 
-/** A whole compaction; step `n` of `special` is the call given there, every other step is a Bash call. The double of Jev keeps every request body. */
+/**
+ * A whole compaction; step `n` of `special` is the call given there, every other step is a Bash call. The double of Jev keeps every request body.
+ * Only the calls of the last traced steps (31 to 38 here) keep a trace line in the text; the results of the older steps go whole without one, so the
+ * special call sits at step 35, inside that range.
+ */
 async function compact(special) {
   const m = [user('Task: look at the notes and report.')];
   for (let i = 1; i <= 40; i++) {
@@ -96,20 +100,20 @@ const everything = (run) => [run.text, ...run.bodies, ...run.files].join('\n');
 
 describe('the input of a tool call without a named field is masked as a whole', () => {
   it('a password in the input of an MCP call stays out of the trace, the requests to Jev and the files', async () => {
-    const run = await compact({ 3: CALL('mcp__server__login', { password: 'hunter2' }) });
+    const run = await compact({ 35: CALL('mcp__server__login', { password: 'hunter2' }) });
     // The trace of the call is there, so the check below reads a real trace and not an empty output.
     expect(everything(run)).toContain('mcp__server__login(');
     expect(everything(run)).not.toContain('hunter2');
   });
 
   it('a key of a nested input stays out of the trace, the requests to Jev and the files', async () => {
-    const run = await compact({ 3: CALL('mcp__server__config', { config: { api_key: KEY } }) });
+    const run = await compact({ 35: CALL('mcp__server__config', { config: { api_key: KEY } }) });
     expect(everything(run)).toContain('mcp__server__config(');
     expect(everything(run)).not.toContain(KEY_BODY);
   });
 
   it('an input without a secret keeps its text visible in the trace', async () => {
-    const run = await compact({ 3: CALL('mcp__server__read', { path: 'src/a.ts' }) });
+    const run = await compact({ 35: CALL('mcp__server__read', { path: 'src/a.ts' }) });
     expect(everything(run)).toContain('mcp__server__read({"path":"src/a.ts"})');
   });
 });
