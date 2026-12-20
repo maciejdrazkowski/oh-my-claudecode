@@ -246,7 +246,7 @@ export function registerDenial({ stateDir, statePath, sessionId, agentId, guard,
   const k = denialK(env);
   const windowMs = denialWindowMs(env);
   const maxSession = denialSessionMax(env);
-  const providerProcess = Boolean(env?.OMC_PROVIDER); // the marker of a provider process (see docs/PROVIDER-WORKERS.md)
+  const providerProcess = Boolean(env?.OMC_PROVIDER) || String(env?.OMC_DOSTAWCA ?? '').trim() === 'zai'; // omc-lokalne: + OMC_DOSTAWCA=zai, the marker the GLM executor launchers set (docs/PROVIDER-WORKERS.md)
   const releasable = guard === RELEASABLE_GUARD && !agentId && !providerProcess && isDenialSwitchOn('OMC_JEV_DENIAL_RELEASE', env); // never a release in a provider process
   const packageKey = typeof call.packageKey === 'string' && call.packageKey.trim()
     ? call.packageKey.trim()

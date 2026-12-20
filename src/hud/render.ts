@@ -5,6 +5,14 @@
  */
 
 import type { HudRenderContext, HudConfig, LayoutConfig } from "./types.js";
+
+// omc-lokalne: advisor and consultant counters added to the render context without editing types.ts (module augmentation)
+declare module "./types.js" {
+  interface HudRenderContext {
+    advisorCallCount?: number;
+    consultantCallCount?: number;
+  }
+}
 import { DEFAULT_HUD_CONFIG, DEFAULT_ELEMENT_ORDER, DEFAULT_HUD_LABELS } from "./types.js";
 import { bold, dim } from "./colors.js";
 import { isRuntimePackageLocal } from "../lib/version.js";
@@ -531,6 +539,8 @@ export async function render(
       context.skillCallCount,
       enabledElements.callCountsFormat ?? 'auto',
       hudLabels,
+      context.advisorCallCount, // omc-lokalne: two new arguments at the end (advisor, consultant)
+      context.consultantCallCount, // omc-lokalne
     );
     if (counts) rendered.set("callCounts", counts);
   }

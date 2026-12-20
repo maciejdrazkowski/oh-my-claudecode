@@ -11,7 +11,7 @@
  * including embedded request fingerprints.
  */
 
-import { join } from "path";
+import { join, resolve } from "path"; // omc-lokalne: resolve builds the absolute run directory
 
 import {
   GraphDescriptorValidationError,
@@ -716,6 +716,8 @@ export async function runGraph(
   const runsRoot =
     options.runsRoot ?? join(process.cwd(), ...DEFAULT_RUNS_ROOT_SEGMENTS);
   const runId = sealed.run_id;
+  // omc-lokalne: run directory for the command steps (GRAPH_RUN_DIR), exported only at switch on; the glm steps read the run journal from it
+  if (outputRouteEnabled()) process.env.GRAPH_RUN_DIR = resolve(runsRoot, runId); // omc-lokalne: absolute run directory
   // Contained run dir (P1-3): validates run_id, rejects symlink escapes, and
   // creates the directory before any persistence component touches disk.
   const runDirHandle: RunDirHandle = resolveRunDirHandle(runsRoot, runId);

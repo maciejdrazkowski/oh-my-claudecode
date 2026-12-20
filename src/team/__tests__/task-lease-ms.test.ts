@@ -67,14 +67,18 @@ async function writeTeamConfig(cwd: string, teamName: string): Promise<void> {
 
 describe('taskLeaseMs', () => {
   let saved: string | undefined;
+  let savedQuotaWait: string | undefined; // omc-lokalne: panel quota wait switch
 
   beforeEach(() => {
     saved = process.env.OMC_TEAM_TASK_LEASE_MS;
+    savedQuotaWait = process.env.OMC_PANEL_QUOTA_WAIT; // omc-lokalne
     delete process.env.OMC_TEAM_TASK_LEASE_MS;
+    delete process.env.OMC_PANEL_QUOTA_WAIT; // omc-lokalne
   });
 
   afterEach(() => {
     restoreEnv('OMC_TEAM_TASK_LEASE_MS', saved);
+    restoreEnv('OMC_PANEL_QUOTA_WAIT', savedQuotaWait); // omc-lokalne
   });
 
   it('keeps the 15 minute default while the switch is unset', () => {
@@ -93,6 +97,15 @@ describe('taskLeaseMs', () => {
     expect(taskLeaseMs()).toBe(2 * HOUR_MS);
     process.env.OMC_TEAM_TASK_LEASE_MS = String(100 * HOUR_MS);
     expect(taskLeaseMs()).toBe(4 * HOUR_MS);
+  });
+
+  // omc-lokalne: the cap rises to 168 h while the panel quota wait is on
+  it('raises the cap to 168 h while the panel quota wait is on', () => {
+    process.env.OMC_PANEL_QUOTA_WAIT = '1';
+    process.env.OMC_TEAM_TASK_LEASE_MS = String(100 * HOUR_MS);
+    expect(taskLeaseMs()).toBe(100 * HOUR_MS);
+    process.env.OMC_TEAM_TASK_LEASE_MS = String(500 * HOUR_MS);
+    expect(taskLeaseMs()).toBe(168 * HOUR_MS);
   });
 });
 

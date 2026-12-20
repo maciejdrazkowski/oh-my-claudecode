@@ -10,6 +10,8 @@
 // --settings file (a regular start adds it next to the role variables; a resume writes a separate file with only this variable and adds --settings <file>
 // to the starter argv, before the prompt). Without the flag nothing changes. A row has `advisor: "disabled"` with the flag (`"settings-error"` when the
 // file could not be written). With OMC_JEV_SESSION_PROVIDER=1 every row also has `provider`: the profile name in OMC_PROVIDER, or `claude` without it.
+// omc-lokalne: every start, dry-run and resume row has `provider` also without OMC_JEV_SESSION_PROVIDER: claude, zai (starter claude-glm) or anthropic-api (starter claude-api);
+// omc-lokalne: with the switch and OMC_PROVIDER set the upstream value wins.
 // What it does: reads the brief, asks Jev the same model-routing questions the Agent hook asks (scripts/lib/jev-routing.mjs: the `use` marker of the
 // first brief line, the answers read by decideRoutingFromAnswers, the effort cap OMC_JEV_MAX_EFFORT; Jev never picks fable), and starts the session with
 // `<starter> --bg --name <name> [--model <m> --effort <e>] --settings <file> "<prompt>"` (starter: --starter, OMC_JEV_SESSION_STARTER, else `claude`).
@@ -42,7 +44,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path'; // omc-lokalne: + basename (the provider of the starter)
 import { maskSecrets } from './lib/jev-mask.mjs';
 import { PRIVATE_PATH_MARKER as SHARED_PATH_MARKER, privatePathMask as sharedPrivatePathMask } from './lib/jev-private-paths.mjs';
 import { capEffort, decideRoutingFromAnswers, getModelRoutingQuestions, parseUseMarker, resolveMaxEffort, ROUTING_TIERS } from './lib/jev-routing.mjs';
@@ -233,6 +235,8 @@ function writeSettings(path, { name, role, coordinator, noAdvisor }) { // a resu
   return path;
 }
 
+// omc-lokalne: the provider of the session models, told by the starter (claude-glm: Z.ai, claude-api: the Anthropic API key); the Jev logs are filtered by session_id, not by this field
+const providerOf = (starter) => new Map([['claude-glm', 'zai'], ['claude-api', 'anthropic-api']]).get(basename(starter)) ?? 'claude'; // omc-lokalne
 const quote = (a) => (/[\s"]/.test(a) ? JSON.stringify(a) : a);
 // OMC_JEV_SESSION_PROVIDER=1 adds the provider to every row: the profile name of the OMC_PROVIDER marker the launcher runs with (and passes to the
 // starter), `claude` without it. Without the switch the rows have no such field.
@@ -317,6 +321,7 @@ async function launch(argv, env, held) {
     }
 
     const starter = args.starter || env.OMC_JEV_SESSION_STARTER || 'claude';
+    const provider = providerOf(starter); // omc-lokalne
     const starterArgv = ['--bg', '--resume', String(args.resume), args.prompt]; // no --model/--effort; --settings only with --no-advisor
     if (args.noAdvisor) { // a resume with --no-advisor gets a settings file of its own (the env of the launching process does not reach a background session)
       let resumeSettings = settingsPathFor({ logDir, name }); // the same directory as the role file of a regular start
@@ -326,7 +331,7 @@ async function launch(argv, env, held) {
       if (resumeSettings) starterArgv.splice(3, 0, '--settings', resumeSettings); // the prompt stays last
     }
     if (args.dryRun) {
-      writeRow(logDir, { mode: 'resume', resume: maskedResume, name, ...advisorField, ...providerField(env), ...(maskedCwd ? { cwd: maskedCwd } : {}), cwd_source: cwdSource, result: 'dry-run', ...(gate.pool ? { pool: gate.pool } : {}) }, env);
+      writeRow(logDir, { mode: 'resume', resume: maskedResume, name, ...advisorField, provider, ...(env.OMC_PROVIDER ? providerField(env) : {}), ...(maskedCwd ? { cwd: maskedCwd } : {}), cwd_source: cwdSource, result: 'dry-run', ...(gate.pool ? { pool: gate.pool } : {}) }, env); // omc-lokalne: + provider of the starter
       console.log(`jev-session (dry run): resume ${args.resume}, directory ${cwd} (${cwdSource})\ncommand: ${starter} ${starterArgv.map(quote).join(' ')}`);
       return 0;
     }
@@ -334,7 +339,7 @@ async function launch(argv, env, held) {
     const started = spawnSync(starter, starterArgv, { cwd, encoding: 'utf8', timeout: 120_000, env });
     const output = `${started.stdout || ''}${started.stderr || ''}`;
     const id = /backgrounded\s*[·.]\s*([0-9a-f]{6,})\b/i.exec(output)?.[1] ?? null;
-    writeRow(logDir, { mode: 'resume', resume: maskedResume, name, ...advisorField, ...providerField(env), ...(maskedCwd ? { cwd: maskedCwd } : {}), cwd_source: cwdSource, result: 'resume', ...(gate.pool ? { pool: gate.pool } : {}), started_with: { model: null, effort: null }, queryMs: 0, session_id: id, starter_exit: started.status ?? (started.error ? `error:${started.error.code || started.error.message}` : null), totalMs: Date.now() - startedAt }, env);
+    writeRow(logDir, { mode: 'resume', resume: maskedResume, name, ...advisorField, provider, ...(env.OMC_PROVIDER ? providerField(env) : {}), ...(maskedCwd ? { cwd: maskedCwd } : {}), cwd_source: cwdSource, result: 'resume', ...(gate.pool ? { pool: gate.pool } : {}), started_with: { model: null, effort: null }, queryMs: 0, session_id: id, starter_exit: started.status ?? (started.error ? `error:${started.error.code || started.error.message}` : null), totalMs: Date.now() - startedAt }, env); // omc-lokalne: + provider of the starter
     if (started.error || started.status !== 0) {
       if (/not trusted/i.test(output)) console.error(`jev-session: directory ${cwd} (source: ${cwdSource}) is not trusted by Claude Code: run \`claude\` once in this directory, accept the trust and repeat.`);
       process.stderr.write(output);
@@ -380,6 +385,7 @@ async function launch(argv, env, held) {
   }
 
   const starter = args.starter || env.OMC_JEV_SESSION_STARTER || 'claude';
+  const provider = providerOf(starter); // omc-lokalne
   const mode = resolveLauncherMode(args, env);
   const startedAt = Date.now();
 
@@ -414,7 +420,7 @@ async function launch(argv, env, held) {
   };
 
   // The log row keeps paths only through the shared private path mask and the secret mask, never the text of the brief.
-  const row = { mode, ...advisorField, role: args.role, name: loggedName, ...providerField(env), ...(args.coordinator ? { coordinator: args.coordinator } : {}), brief: maskedBrief, ...briefDigest, cwd: maskedCwd, cwd_source: cwdSource, result: decision.degraded ? 'degraded' : mode === 'off' ? 'off' : 'decided', ...(decision.reason ? { reason: decision.reason } : {}), ...(decision.marker ? { marker: decision.marker } : {}), ...(decision.refused ? { refused: decision.refused } : {}), ...(decision.capped ? { capped: decision.capped } : {}), ...(decision.model ? { model: { to: decision.model, source: decision.source.model } } : {}), ...(decision.jevModel ? { jevModel: decision.jevModel } : {}), ...(decision.effort ? { effort: { to: decision.effort, source: decision.source.effort, ...(decision.score !== undefined ? { score: decision.score, confidence: decision.confidence } : {}) } } : {}), ...(gate.pool ? { pool: gate.pool } : {}), started_with: { model: passModel ?? null, effort: passEffort ?? null }, queryMs };
+  const row = { mode, ...advisorField, role: args.role, name: loggedName, provider, ...(env.OMC_PROVIDER ? providerField(env) : {}), ...(args.coordinator ? { coordinator: args.coordinator } : {}), brief: maskedBrief, ...briefDigest, cwd: maskedCwd, cwd_source: cwdSource, result: decision.degraded ? 'degraded' : mode === 'off' ? 'off' : 'decided', ...(decision.reason ? { reason: decision.reason } : {}), ...(decision.marker ? { marker: decision.marker } : {}), ...(decision.refused ? { refused: decision.refused } : {}), ...(decision.capped ? { capped: decision.capped } : {}), ...(decision.model ? { model: { to: decision.model, source: decision.source.model } } : {}), ...(decision.jevModel ? { jevModel: decision.jevModel } : {}), ...(decision.effort ? { effort: { to: decision.effort, source: decision.source.effort, ...(decision.score !== undefined ? { score: decision.score, confidence: decision.confidence } : {}) } } : {}), ...(gate.pool ? { pool: gate.pool } : {}), started_with: { model: passModel ?? null, effort: passEffort ?? null }, queryMs }; // omc-lokalne: + provider of the starter
 
   if (args.dryRun) { // a dry run writes no settings file; it prints the one it would write
     writeRow(logDir, { ...row, result: 'dry-run' }, env);

@@ -186,7 +186,23 @@ function cleanSecretText(text, mask, marker, maskWhole = mask) {
   const lines = s.split('\n').map((line) => (secretPathIn(line) ? marker : secretJsonText(line, mask, marker, maskWhole) ?? line))
   return mask(maskSecretText(lines.join('\n')))
 }
-const SECRET_PROSE_WORD = String.raw`password|passwd|passphrase|passcode|has[\u0142l]o|pin|token|secret|client[_ -]?secret|api[_ -]?key|klucz(?:[ \t]+api)?|sekret`
+// omc-lokalne: the field names of other languages (passwort, kennwort, contraseña) with the names of the shared mask (LOCAL_NAMES in
+// omc-lokalne: scripts/lib/jev-mask.mjs); a copy, as this module keeps no imports.
+const LOCAL_NAMES = ['hasło', 'klucz', 'sekret', 'passwort', 'kennwort', 'contraseña'];
+const BASE_LETTERS = { 'ł': 'l', 'ñ': 'n' };
+const ENGLISH_KEYWORDS = String.raw`KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?`;
+const localNames = (escapes) => {
+  const marks = escapes ? String.raw`(?:[\u0300-\u036f]|\\+u03[0-6][0-9a-fA-F])*` : String.raw`[\u0300-\u036f]*`;
+  const code = (letter) => letter.codePointAt(0).toString(16).padStart(4, '0');
+  const letter = (ch) => {
+    const base = BASE_LETTERS[ch];
+    if (!base) return ch;
+    const escaped = escapes ? String.raw`|\\+u(?:${code(ch)}|${code(ch.toUpperCase())})` : '';
+    return `(?:${ch}${escaped}|${base}${marks})`;
+  };
+  return LOCAL_NAMES.map((name) => [...name.normalize('NFC')].map(letter).join('')).join('|');
+};
+const SECRET_PROSE_WORD = String.raw`password|passwd|passphrase|passcode|has[\u0142l]o|pin|token|secret|client[_ -]?secret|api[_ -]?key|klucz(?:[ \t]+api)?|sekret|${localNames(false)}`; // omc-lokalne: the local names of LOCAL_NAMES
 const SECRET_PROSE_LINK = String.raw`[:=]|(?:to|jest|is|was|wynosi|brzmi)(?![\p{L}\p{N}_])`
 const SECRET_PROSE = new RegExp(String.raw`(^|[^\p{L}\p{N}_])(${SECRET_PROSE_WORD})(?![\p{L}\p{N}_])((?:[ \t\r\n]{1,20}\p{L}{1,15}){0,3}?[ \t\r\n]{0,20}(?:(?:${SECRET_PROSE_LINK})[ \t\r\n]{0,20})?["']?)(?=[^\s"'\x60,;()<>\[\]{}]{0,200}\d)([^\s"'\x60,;()<>\[\]{}]{4,200}[^\s"'\x60,;()<>\[\]{}]*)`, 'giu')
 const SECRET_PROSE_LINKED = new RegExp(String.raw`(?:^|[ \t\r\n])?(?:${SECRET_PROSE_LINK})[ \t\r\n]*["']?$`, 'iu')
@@ -209,7 +225,7 @@ function maskSecretProse(text) {
     return `${lead}${word}${mid}${head}***${tail}`
   })
 }
-const SECRET_WORD = /(?<![\p{L}\p{N}_])(?:has[\u0142l](?:o|a|em|u|ach|ami|om)?|has[e\u0119][\u0142l]|ha\u015ble|klucz(?:a|e|em|u|y|om|ami|ach)?|pin(?:u|em|y|\u00f3w)?|token(?:a|u|em|ie)?|sekret(?:u|em|y|\u00f3w|ami|ach)?|secrets?|passwords?|passwd|passphrase|passcode|api[ _-]?keys?|apikeys?|private[ _-]?keys?|credentials?)(?![\p{L}\p{N}_])/iu
+const SECRET_WORD = new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:has[\u0142l](?:o|a|em|u|ach|ami|om)?|has[e\u0119][\u0142l]|ha\u015ble|klucz(?:a|e|em|u|y|om|ami|ach)?|pin(?:u|em|y|\u00f3w)?|token(?:a|u|em|ie)?|sekret(?:u|em|y|\u00f3w|ami|ach)?|secrets?|passwords?|passwd|passphrase|passcode|api[ _-]?keys?|apikeys?|private[ _-]?keys?|credentials?|(?:${localNames(false)})(?:s|es)?)(?![\p{L}\p{N}_])`, 'iu') // omc-lokalne: the local names of LOCAL_NAMES
 const SECRET_LINE = '[line omitted: secret path]'
 // A value on the line after its name: a name line that holds a secret keyword and its separator, with no value after the separator on the
 // line (a closing quote alone is no value: `TOKEN:`, `X-Api-Key=`, `echo "API_TOKEN:"`), takes as its value the first run of the next line that holds a letter or a digit
@@ -218,25 +234,47 @@ const SECRET_LINE = '[line omitted: secret path]'
 // or a key). A serialized line break (`\n` in a JSON text) is a line break too. Where a value starts on the name line, the KEY= and name:
 // value rules read it (their whitespace crosses the line break), so this rule reads only the rest. Linear: every line is read once.
 const SPLIT_BREAK = /(\r\n?|[\n\u0085\u2028\u2029]|(?<!\\)\\+(?:(?:r\\+)?[nr]|u(?:00(?:0[a-dA-D]|85)|202[89])))/;
-const SPLIT_KEYWORD = String.raw`(?=[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?))[A-Za-z0-9_]+`;
+// omc-lokalne: The keyword is read as the same-line rules read it: an English keyword may stand anywhere in the word (as in the `*KEY=` rule), and a
+// omc-lokalne: word that ends in a local name (hasło, klucz, sekret, passwort, kennwort, contraseña) is a name too, so `kluczowe:` is not one.
+const SPLIT_KEYWORD = String.raw`(?:(?=[A-Za-z0-9_]*(?:${ENGLISH_KEYWORDS}))[A-Za-z0-9_]+|[\p{L}\p{N}\p{M}_]*(?:${localNames(false)}))`; // omc-lokalne
 const SPLIT_NAME = new RegExp(String.raw`(?:^|[^\p{L}\p{N}_])(?=${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=])${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=](?![^\S\n]*(?:[^\s"'&;|)]|\\*["'][^\S\n]*\S))`, 'iu');
 const SPLIT_NOT_VALUE = /^[^\S\n]*(?:#{1,6}(?:\s|$)|-{3,}|[A-Za-z][A-Za-z0-9_.-]*:(?:\s|$))/;
 const SPLIT_VALUE_RUN = /[^\s"'&;|()]+/g;
 const SPLIT_VALUE_WORD = /[\p{L}\p{N}]/u;
-function splitValueLineMasked(line) {
-  const runs = [...line.matchAll(SPLIT_VALUE_RUN)];
-  const words = runs.filter((run) => SPLIT_VALUE_WORD.test(run[0]));
-  if (!words.length) return line;
-  const kept = new Set([words[0], words[words.length - 1]]);
-  let out = '';
-  let at = 0;
-  for (const run of runs) {
-    if (!kept.has(run) && !(run[0].length >= 4 && /[0-9]/.test(run[0]) && /[A-Za-z]/.test(run[0]))) continue;
-    out += `${line.slice(at, run.index)}***`;
-    at = run.index + run[0].length;
-  }
-  return out + line.slice(at);
-}
+const SPLIT_VALUE_END = /[\s"'&;|()]/; // omc-lokalne
+// omc-lokalne: The end of the last run before `limit` that holds a letter or a digit (0: none); the line is read back from there, every character once.
+function splitValueLastEnd(line, limit) { // omc-lokalne
+  for (let end = limit, start = limit; end > 0; end = start) { // omc-lokalne
+    while (end > 0 && SPLIT_VALUE_END.test(line[end - 1])) end--; // omc-lokalne
+    start = end; // omc-lokalne
+    while (start > 0 && !SPLIT_VALUE_END.test(line[start - 1])) start--; // omc-lokalne
+    if (start < end && SPLIT_VALUE_WORD.test(line.slice(start, end))) return end; // omc-lokalne
+  } // omc-lokalne
+  return 0; // omc-lokalne
+} // omc-lokalne
+// omc-lokalne: The value itself, whatever characters it holds: the first run of the line with a letter or a digit and the last one of the line (`echo <value>`); in
+// omc-lokalne: a line that starts with a bracketed tag (a trace line) the whole command between its parentheses is the value, so a value cut by a parenthesis, a
+// omc-lokalne: comma, a colon or an ampersand goes whole. Any other run is masked when it has at least four characters, a letter and a digit. The first run
+// omc-lokalne: can be an ordinary word before the value (`cd dir2 && echo <value>`).
+function splitValueLineMasked(line) { // omc-lokalne
+  const tag = /^\[[^\]\n]*\]/.exec(line); // omc-lokalne
+  const open = tag ? line.indexOf('(', tag[0].length) : -1; // omc-lokalne
+  const close = open < 0 ? -1 : line.indexOf(')', open); // omc-lokalne
+  const lastEnd = open < 0 || close < 0 ? splitValueLastEnd(line, line.length) : 0; // omc-lokalne
+  SPLIT_VALUE_RUN.lastIndex = 0; // omc-lokalne
+  let out = ''; // omc-lokalne
+  let at = 0; // omc-lokalne
+  let first = true; // omc-lokalne
+  for (let run; (run = SPLIT_VALUE_RUN.exec(line));) { // omc-lokalne
+    const word = SPLIT_VALUE_WORD.test(run[0]); // omc-lokalne
+    const end = run.index + run[0].length; // omc-lokalne
+    if (!(word && (first || end === lastEnd || (open < end && end <= close && run.index > open))) && (run[0].length < 4 || !/[0-9]/.test(run[0]) || !/[A-Za-z]/.test(run[0]))) continue; // omc-lokalne
+    if (word) first = false; // omc-lokalne
+    out += `${line.slice(at, run.index)}***`; // omc-lokalne
+    at = end; // omc-lokalne
+  } // omc-lokalne
+  return at ? out + line.slice(at) : line; // omc-lokalne
+} // omc-lokalne
 // `name` is the test of a name line: SPLIT_NAME (any keyword) unless the caller passes its own (the task list passes a whole segment).
 function maskSplitValues(text, name = SPLIT_NAME) {
   if (!/[=:]/.test(String(text ?? ''))) return text;
@@ -273,7 +311,7 @@ function maskSecrets(text) {
     .replace(/\beyJ(?:[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]*)/g, (match) => (match.includes('.') ? 'eyJ***' : match))
     .replace(/(\b(?=[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?))[A-Za-z0-9_]+\b["'\]]*\s*[=:]\s*["']?)[^\s"'&;|)]+/gi, '$1***')
     .replace(/((?:api[_-]?key|access[_-]?key|client[_-]?secret|private[_-]?key|password|passwd|token|secret)["']?\s*[:=]\s*["']?)[^\s"'&;|,}]+/gi, '$1***')
-    .replace(/((?:^|[^\p{L}\p{N}_])(?:has[\u0142l]o|klucz(?:[ \t]+API)?|PIN|token|sekret)[ \t]*[:=][ \t]*["']?)[^\s"'&;|,}]+/giu, '$1***')
+    .replace(new RegExp(String.raw`((?:^|[^\p{L}\p{N}_])(?:has[\u0142l]o|klucz(?:[ \t]+API)?|PIN|token|sekret|${localNames(false)})[ \t]*[:=][ \t]*["']?)[^\s"'&;|,}]+`, 'giu'), '$1***') // omc-lokalne: the local names of LOCAL_NAMES
     .replace(/(^|[^A-Za-z0-9+_-])(?=[A-Za-z0-9+_-]*\d)(?=[A-Za-z0-9+_-]*[A-Za-z])[A-Za-z0-9+_-]{32,}={0,2}/g, '$1***')
 }
 const cleanForJev = (text) => cleanSecretText(text, (x) => maskSecretProse(maskSecrets(x)), SECRET_LINE, maskSecrets)
@@ -310,8 +348,15 @@ function maskByChunks(text, mask) {
 }
 const ARCHIVE_MASK_ROUNDS = 3
 const archiveMask = (s) => cleanForJev(s).replace(LINKED_PROSE, '$1***')
-function archiveMaskedLong(text) { return maskByChunks(text, archiveMasked) }
-const cleanForJevLong = (text) => maskByChunks(text, cleanForJev)
+// omc-lokalne: provider keys with no letter or digit before the prefix (`env_<key>`), where `\b` sees no start. They are read in the
+// omc-lokalne: finished text, so that what the rules above mask stays masked (those need the names a key shape may stand in); a key that
+// omc-lokalne: followed a line break or a tab of a JSON value stands there behind its escape.
+const maskSeriesKeys = (text) => text?.replace(/(?<=_)((?:sk|rk|pk)_(?:live|test)_|hf_|npm_)[A-Za-z0-9]{12}[A-Za-z0-9_-]*/g, '$1***') // omc-lokalne: the prefixes the rules above do not read behind `_` (a word boundary sees no start there)
+// omc-lokalne: in the text for the file of a series, a line that the residual net would replace is replaced here when it holds such a key:
+// omc-lokalne: behind a masked key the net no longer sees a value glued to it.
+const maskFileKeys = (text) => text?.split('\n').map((line) => { const keyed = maskSeriesKeys(line); return keyed !== line && RESIDUAL_SECRET.test(line) ? RESIDUAL_LINE : keyed }).join('\n') // omc-lokalne
+function archiveMaskedLong(text) { return maskFileKeys(maskByChunks(text, archiveMasked)) } // omc-lokalne
+const cleanForJevLong = (text) => maskSeriesKeys(maskByChunks(text, cleanForJev)) // omc-lokalne
 function archiveMasked(text) {
   if (text.length > 2 * SECRET_TEXT_HALF) return undefined
   let s = text

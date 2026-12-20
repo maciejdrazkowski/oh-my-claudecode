@@ -172,6 +172,9 @@ Plans are saved to `.omc/plans/`:
 - Consensus/ralplan mode: `.omc/plans/ralplan-{slug}.md` (where slug is a kebab-case identifier)
 
 Drafts go to `.omc/drafts/`.
+
+<!-- omc-lokalne: whole-path run before done -->
+When the goal concerns effectiveness or the behavior of the whole configuration, the plan's first story is a whole-path run on 1-3 real items in every promised configuration, with a numeric threshold written down before the run. Done is the result of that run against the threshold; merging and green lane tests are a precondition, not done. Paid measurement starts only after a probe that the studied variable works (at least one call of the studied tool per model call), and stops at the first evidence that it does not work. Without such a run, the state is described as unmeasured.
 </Steps>
 
 <Tool_Usage>

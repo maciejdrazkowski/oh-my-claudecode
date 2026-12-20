@@ -714,6 +714,21 @@ export function getStaleAgents(state: SubagentTrackingState): SubagentInfo[] {
 // Hook Processors
 // ============================================================================
 
+// omc-lokalne: append the advisor event list to the SubagentStart additionalContext: the content of the file named by
+// OMC_DORADCA_ZDARZENIA_PLIK, trimmed and cut to 4000 characters. No suffix when the variable is unset or empty (the default),
+// the file is missing, unreadable or empty after trimming, or CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1. A read error never breaks the hook.
+function advisorEventsSuffix(): string { // omc-lokalne
+  try { // omc-lokalne: a read error must not break the hook
+    if (process.env.CLAUDE_CODE_DISABLE_ADVISOR_TOOL === '1') return ''; // omc-lokalne: advisor disabled, no suffix
+    const eventsPath = process.env.OMC_DORADCA_ZDARZENIA_PLIK; // omc-lokalne: path of the advisor event list file
+    if (!eventsPath) return ''; // omc-lokalne: variable unset or empty, no suffix
+    const content = readFileSync(eventsPath, 'utf8').trim().slice(0, 4000); // omc-lokalne: trim, then cap at 4000 characters
+    return content ? `\n\n${content}` : ''; // omc-lokalne: empty after trimming, no suffix
+  } catch { // omc-lokalne
+    return ''; // omc-lokalne: read failed, no suffix
+  }
+}
+
 /**
  * Process SubagentStart event
  */
@@ -726,6 +741,7 @@ export function processSubagentStart(input: SubagentStartInput): HookOutput {
   const startBinding = verdictRoleOf(input.agent_type) !== undefined
     ? currentTreeBinding(input.cwd, TREE_BINDING_BUDGET_MS)
     : undefined;
+  const advisorSuffix = advisorEventsSuffix(); // omc-lokalne: read before the lock; '' when off
 
   try {
     return withFileLockSync(lockPath, () => {
@@ -826,7 +842,7 @@ export function processSubagentStart(input: SubagentStartInput): HookOutput {
         continue: true,
         hookSpecificOutput: {
           hookEventName: "SubagentStart",
-          additionalContext: `Agent ${input.agent_type} started (${input.agent_id})${overlayContext}`,
+          additionalContext: `Agent ${input.agent_type} started (${input.agent_id})${overlayContext}${advisorSuffix}`, // omc-lokalne: empty advisor suffix keeps the text byte-identical
           agent_count: state.agents.filter((a) => a.status === "running").length,
           stale_agents: staleAgents.map((a) => a.agent_id),
         },

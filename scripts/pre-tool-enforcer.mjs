@@ -3113,6 +3113,43 @@ async function declareAgentYield(data, omcRoot) {
   return { prompt: renderPrompt(parsed.prompt, parsed.declaration) };
 }
 
+// omc-lokalne: a guard that refuses a call asks the owner consent module first (lib/consent-bridge.mjs). A consent of the owner
+// passes exactly this call once; without it the text of the module, a request to ask the owner, ends the refusal. Any failure of the
+// bridge counts as no consent and no text, so the refusal stays as it was.
+const NO_OWNER_CONSENT = { allowed: false, text: '' };
+async function askOwnerConsent(request) {
+  try {
+    const { ownerConsentOrDeny } = await import('./lib/consent-bridge.mjs');
+    return ownerConsentOrDeny(request);
+  } catch {
+    return NO_OWNER_CONSENT;
+  }
+}
+function withConsentText(reason, text) {
+  return typeof reason === 'string' ? reason + text : reason;
+}
+// omc-lokalne: a call of an agent type that passed on the consent of the owner gets a row with decision `consent` in agent-type.jsonl
+// (the row of the judgment is written before the question and says `deny`). Best effort, like that row.
+function logAgentTypeConsent(toolName, data, stateDir, type) {
+  try {
+    const dir = process.env.OMC_JEV_LOG_DIR || join(stateDir, 'jev');
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, 'agent-type.jsonl');
+    rotateJevLog(path, resolveJevLogMaxBytes(process.env));
+    appendFileSync(path, JSON.stringify({
+      ts: new Date().toISOString(),
+      point: 'agent-type',
+      ...(isJevLogContextEnabled(process.env) ? jevLogContextOf(data && typeof data === 'object' ? data : {}) : {}),
+      tool_name: toolName,
+      subagent_type: type.slice(0, 200),
+      mode: 'deny',
+      decision: 'consent',
+    }) + '\n', 'utf8');
+  } catch {
+    // Best-effort logging: a logging failure never affects the call.
+  }
+}
+
 function emitPreToolUseOutput(output, input, space = 0) {
   output = settlePoolReservation(output, input);
   output = withHandoffContext(output);
@@ -3717,14 +3754,31 @@ async function main() {
     if (process.env.OMC_SHELL_CHECKS === '1' && (toolName === 'Bash' || toolName === 'PowerShell' || isDevFileCall(toolName))) {
       try {
         const { runShellChecks } = await import('./lib/shell-checks.mjs');
-        const verdict = runShellChecks(toolName, data, { logDir: join(stateDir, 'shell-checks') });
+        let verdict = runShellChecks(toolName, data, { logDir: join(stateDir, 'shell-checks') }); // omc-lokalne: let, see the second pass below
+        // omc-lokalne: the owner may consent to a /dev denial; the consent is bound to the whole tool input (the exact command) and to
+        // the working directory, which the verdict on a relative path rests on.
+        const devInput = data?.tool_input || data?.toolInput || {};
+        const devConsent = verdict?.decision === 'deny' && verdict.reason && verdict.checks?.includes('dev-path')
+          ? await askOwnerConsent({
+            hook: 'omc-shell-checks',
+            toolName,
+            toolInput: devInput,
+            summary: `${toolName}: ${devInput.command ?? devInput.file_path ?? devInput.notebook_path ?? ''}`,
+            data,
+            scope: { cwd: typeof data?.cwd === 'string' ? data.cwd : null },
+          })
+          : NO_OWNER_CONSENT;
+        // omc-lokalne: the consent covers the /dev denial only. That denial ended the checks of a Bash command before the syntax and
+        // here-document checks ran, so they run now without the /dev guard (one more row in checks.jsonl, decision `consent` when the
+        // command passes); a denial that remains is a refusal like any other.
+        if (devConsent.allowed) verdict = runShellChecks(toolName, data, { logDir: join(stateDir, 'shell-checks'), afterConsent: true });
         if (verdict?.decision === 'deny' && verdict.reason) {
           emitPreToolUseOutput({
             continue: true,
             hookSpecificOutput: {
               hookEventName: 'PreToolUse',
               permissionDecision: 'deny',
-              permissionDecisionReason: denialReasonWithCounter('shell-checks', verdict.reason, data, stateDir),
+              permissionDecisionReason: withConsentText(denialReasonWithCounter('shell-checks', verdict.reason, data, stateDir), devConsent.text), // omc-lokalne
             },
           }, data);
           return;
@@ -3850,8 +3904,23 @@ async function main() {
       const toolInput = data.toolInput || data.tool_input || {};
       // Agent-type deny list (OMC_AGENT_TYPE_DENY): before any Jev query and before model routing.
       const agentTypeDeny = evaluateForbiddenAgentType(toolName, data, stateDir);
-      if (agentTypeDeny) {
-        agentTypeDeny.hookSpecificOutput.permissionDecisionReason = denialReasonWithCounter('agent-type', agentTypeDeny.hookSpecificOutput.permissionDecisionReason, data, stateDir);
+      // omc-lokalne: the owner may consent to a denied agent type; the consent is bound to the type alone (the type judged, so a call
+      // without one counts as general-purpose), so the same type passes once with any prompt.
+      // The type is counted from the input that evaluateForbiddenAgentType judged (the same expression), so key and verdict agree.
+      const judgedInput = data && typeof data === 'object' ? (data.tool_input ?? data.toolInput) : undefined;
+      const deniedType = (typeof judgedInput?.subagent_type === 'string' ? judgedInput.subagent_type.trim() : '') || 'general-purpose';
+      const typeConsent = agentTypeDeny
+        ? await askOwnerConsent({
+          hook: 'omc-agent-type-deny',
+          toolName,
+          toolInput: { subagent_type: deniedType },
+          summary: `${toolName} with the agent type ${deniedType}`,
+          data,
+        })
+        : NO_OWNER_CONSENT;
+      if (agentTypeDeny && typeConsent.allowed) logAgentTypeConsent(toolName, data, stateDir, deniedType);
+      if (agentTypeDeny && !typeConsent.allowed) {
+        agentTypeDeny.hookSpecificOutput.permissionDecisionReason = withConsentText(denialReasonWithCounter('agent-type', agentTypeDeny.hookSpecificOutput.permissionDecisionReason, data, stateDir), typeConsent.text);
         emitPreToolUseOutput(agentTypeDeny, data);
         return;
       }
