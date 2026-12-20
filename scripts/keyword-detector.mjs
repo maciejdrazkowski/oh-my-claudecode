@@ -2356,7 +2356,7 @@ async function main() {
     // inside hasActionableKeyword also strips defensively, which stays as
     // belt-and-suspenders.
     const cleanPrompt = stripSystemEchoes(
-      sanitizeForKeywordDetection(prompt.replace(/[ \t]{50,}/g, ' ')).toLowerCase(), // omc-lokalne: long whitespace runs made the detector quadratic
+      sanitizeForKeywordDetection(prompt).toLowerCase(),
     );
 
     // Collect all matching keywords

@@ -410,3 +410,35 @@ state_write(mode="ralph", session_id="<current_session_id>", active=true, iterat
 10. **Broadcast is expensive** -- Each broadcast sends a separate message to every teammate. Use `message` (DM) by default. Only broadcast for truly team-wide critical alerts.
 
 11. **CLI worker lifetime follows the provider** -- See [reference.md](reference.md) (How CLI Workers Operate). Tmux CLI workers do not use Claude Code's native task-list or team messaging surfaces.
+
+## GLM executors (omc-team-glm)
+
+These rules apply when the team is started with `omc-team-glm` (executor workers on the GLM model). Leader, planner and reviewers stay Claude; GLM is used only when the owner asked for it.
+The tools named here (`omc-team-glm`, `glm-zadanie`, `glm-przyjmij`, the `zai-bramka` gate) live outside this plugin, so these rules hold only on machines that have them.
+
+**Delegation contract (team-plan).**
+1. Plan before the first edit. The leader (Claude) reads and plans without writing; the first edit is the hand-off to GLM, and the task description carries the plan with a checklist. Work where the hard thinking ends before the first edit goes to GLM. Work marked "primary" (races, invariants, cause still unclear after the first look) stays with Claude. Trivial edits are done directly.
+2. Do not delegate a task with a decision that evidence cannot settle (a trade-off, a contract between packages, a mechanism with no pattern in the repo). Settle that decision in the plan first, or keep the task with Claude. The executor applies the same rule when deciding whether to call its advisor.
+3. Parallel GLM tasks get disjoint sets of files to write. A worktree per task isolates writes but does not prevent conflicts at merge time; overlapping files mean sequential tasks.
+
+**Task template (every GLM task description).** Write these sections and fields, in this order:
+- `TASK:` one paragraph, what and why.
+- `EXPECTED OUTCOME:` what exists when the task is done.
+- `MUST DO:` numbered mandatory steps, plus the standing executor rules: a `wip:` working commit of in-scope files after every step, a final commit with the task's message at the end, and a tool limit of 400 from the first start.
+- `MUST NOT DO:` forbidden deviations.
+- `CONTEXT:` everything the executor needs (no line limit): decisions, code locations, conventions.
+- `Zakres plików:` the only files the executor may change (the OMC worker rule "do not edit files outside the paths listed in your task description" relies on this list).
+- `Istniejące ścieżki:` files to read.
+- `Nowe ścieżki:` files to create.
+- `Kryteria akceptacji:` checkable conditions, always including: tests do not depend on file order or on directories outside the executor's own temporary directory; the executor attempts at least 5 mutations (each must turn a test red) and reports the outcome in numbers; a control command longer than one short line goes as a single script.
+- `Polecenie kontrolne:` exactly one command, without pipes, `;`, `&&`, `||`. OMC runs it when the worker marks the task completed (gate `zai-bramka`); with `OMC_GLM_BRAMKA=active` `omc-team-glm` refuses to start a team whose task has no such line. Point it at the test files of the task's own scope (for example `node --test --test-concurrency=1 tests/feature.test.mjs`), not at the full suite: the gate's time budget is shorter than the hook timeout.
+
+**Acceptance.** The reviewer measures `git diff --name-only <base>..<head>` against `Zakres plików:`; every file outside the list needs a reason in the worker's `Summary:`. Run `glm-przyjmij <team> <worker> --polecenie "<the same command>"`, or `glm-przyjmij <team> <worker> --brief <task file>` to read `Zakres plików:` and `Polecenie kontrolne:` from the task file (the command after the colon or on the one line below the heading, written without backticks; a code block with more than one line is refused, and so is a second non-empty line directly under the command; when the executor gate is on, the command must stand after the colon on the heading line, because the gate reads only the text after the colon), and merge the printed reviewed SHA (`git merge <sha>`), never the branch name. `glm-przyjmij` is not on PATH: it sits next to the real `glm-zadanie` file (`dirname "$(readlink -f "$(command -v glm-zadanie)")"`). Clean up only with `glm-zadanie clean <id>` (dry run first, `--tak` to remove), never with `glm worktree-rm` or `git worktree remove --force`.
+
+**Completion signal.** The end of a task is signaled by the executor: it writes the result into the task record and ends its own process, which frees the slot. The leader runs no watcher, loop, or cleanup script; it reads the state with one `glm-zadanie status` call and the verdict with one `glm-zadanie result` call. A slot that does not free up is repaired on the executor side, not by adding more polling.
+
+**Evidence of work.** A `busy` status and process counts prove no work. A claim like "N of 16 are working" comes from the task records, with the timestamp from `date`. "Started" means the record shows `kod_startu` 0 after 90 seconds. An announcement or a command sent to a lane is not a state.
+
+**Liveness by writes.** An executor's liveness is established by the time of the last write in its worktree (the newest file outside `.git` and the OMC state directory, plus the last commit), not by the presence of a process, a tmux session, or a lease. More than 20 minutes without a write and without a new commit is a candidate for being stuck: if a final commit exists, the leader picks it up; if no final commit exists, the leader secures the state with a reference and starts a successor from it. `glm-zadanie list --pelny` prints this per task: the verdict WYNIK, ZABITE, NIE_RUSZYL, ODBIOR, PRACUJE or CISZA comes from writes and commits only (the process state and the lease are extra columns, never inputs), and the exit code is 3 on a CISZA or NIE_RUSZYL row of a running or fresh task (the team's tmux server recorded by OMC is alive and the team is active, however long the team has been silent, or the newest activity is younger than `--okno-min`, default 360 minutes; the ALARM column names the reason; an older record with no running team keeps its verdict and shows as `stale` but does not raise the code) or on an alarm line.
+
+**Standing task requirements.** Standing requirements of every task: after every step a working commit prefixed `wip:` of in-scope files, at the end a final commit with the message from the task; a tool limit of 400 from the first start; tests do not depend on file order or on directories outside the executor's own temporary directory; the executor attempts at least 5 mutations (each must turn a test red) and reports the outcome in numbers; a control command longer than one short line goes as a single script. Proof of acceptance is the leader's own run of the control command in a clean copy of the secured SHA; an acceptance-tool record counts only when the tool ran at least one command.

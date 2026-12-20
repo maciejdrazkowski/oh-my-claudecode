@@ -50,20 +50,21 @@ describe.each(WORD_MASKS)('maskSecrets of %s: a key behind an underscore', (_, m
     ]) expect({ text, out: mask(text) }).toEqual({ text, out: text });
   });
 
-  // omc-lokalne: behind `_` a gsk_ or xai- key of at least 12 letters and digits behind the prefix is hidden; the list
-  // omc-lokalne: above pinned the old threshold 20 (a 19-letter and a 12-letter key stayed), which the layer rule replaces.
+  // omc-lokalne: behind `_` an xai- key of at least 12 letters and digits behind the prefix is hidden. A gsk_ key behind `_` keeps the
+  // omc-lokalne: threshold 20 of the upstream rule: the upstream test jev-mask-split-values pins a gsk_ key of 19 characters behind `_` as kept.
   it.each([ // omc-lokalne
-    ['a gsk_ key of 16 letters behind MY_', `MY_${GSK}abcdefghijklmnop`, `MY_${GSK}***`], // omc-lokalne
-    ['a gsk_ key of 19 letters behind env_', `env_${GSK}${BODY20.slice(1)}`, `env_${GSK}***`], // omc-lokalne
+    ['an xai- key of 16 letters behind MY_', `MY_${XAI}abcdefghijklmnop`, `MY_${XAI}***`], // omc-lokalne
+    ['a gsk_ key of 19 letters behind env_ stays (upstream threshold 20)', `env_${GSK}${BODY20.slice(1)}`, `env_${GSK}${BODY20.slice(1)}`], // omc-lokalne
     ['an xai- key of exactly 12 letters behind env_', `env_${XAI}${BODY12}`, `env_${XAI}***`], // omc-lokalne
   ])('%s', (_name, text, masked) => { // omc-lokalne
     expect(mask(text)).toBe(masked); // omc-lokalne
   }); // omc-lokalne
 
-  it('keeps a long run with a key inside it masked whole', () => {
+  // omc-lokalne: the upstream rules read a key behind `_` before the long-run rule, so the run around the key is split and stays (not a key)
+  it('masks the key inside a long run of letters and digits', () => {
     const run = join(BODY20, `_${AKIA}`, BODY16, '_', BODY12);
-    expect(mask(`id ${run}`)).toBe('id ***');
-    expect(mask(`id ${BODY20}_${GSK}${BODY20}`)).toBe('id ***');
+    expect(mask(`id ${run}`)).toBe(`id ${BODY20}_${AKIA}***_${BODY12}`);
+    expect(mask(`id ${BODY20}_${GSK}${BODY20}`)).toBe(`id ${BODY20}_${GSK}***`);
   });
 });
 
@@ -116,7 +117,8 @@ describe.each(SERIES_MASKS)('series mask %s: a key behind an underscore', (_, ma
     expect(header).not.toContain('plainwordvalue');
     // a value after a secret word, whose only digit stands in the key shape
     expect(mask(`password env_${GSK}1abcdefg.tailword`)).not.toContain('tailword');
-    expect(mask(`id ${BODY20}_${AKIA}${BODY16}_${BODY12}`)).toBe('id ***');
+    // omc-lokalne: the key of the AWS shape is read first, as in the word masks (see the long run above)
+    expect(mask(`id ${BODY20}_${AKIA}${BODY16}_${BODY12}`)).toBe(`id ${BODY20}_${AKIA}***_${BODY12}`);
   });
 });
 

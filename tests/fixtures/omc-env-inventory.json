@@ -182,6 +182,10 @@
       "class": "internal"
     },
     {
+      "name": "OMC_DORADCA_ZDARZENIA_PLIK",
+      "class": "internal"
+    },
+    {
       "name": "OMC_ENABLE_TOOLS",
       "class": "public"
     },
@@ -328,6 +332,14 @@
     {
       "name": "OMC_HOST_LOAD_THRESHOLD",
       "class": "public"
+    },
+    {
+      "name": "OMC_HUD_DORADCA",
+      "class": "internal"
+    },
+    {
+      "name": "OMC_HUD_KONSULTANT",
+      "class": "internal"
     },
     {
       "name": "OMC_HUD_UNBUILT_VERSION",

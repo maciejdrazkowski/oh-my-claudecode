@@ -78,6 +78,14 @@
    "non_text": 0,
    "asked": 28,
    "requests": 1,
+   "jev_usage": [
+    {
+     "model": null,
+     "input_tokens": null,
+     "output_tokens": null,
+     "cost_usd": null
+    }
+   ],
    "requests_ok": 1,
    "answered": 28,
    "mentioned": 0,
@@ -179,6 +187,14 @@
    "non_text": 0,
    "asked": 28,
    "requests": 1,
+   "jev_usage": [
+    {
+     "model": null,
+     "input_tokens": null,
+     "output_tokens": null,
+     "cost_usd": null
+    }
+   ],
    "requests_ok": 1,
    "answered": 28,
    "mentioned": 0,
@@ -353,6 +369,21 @@
     ],
     "installed": true
    },
+   "jev_usage": [
+    {
+     "model": null,
+     "input_tokens": null,
+     "output_tokens": null,
+     "cost_usd": null
+    },
+    {
+     "model": null,
+     "input_tokens": null,
+     "output_tokens": null,
+     "cost_usd": null,
+     "purpose": "pastes"
+    }
+   ],
    "requests_ok": 1,
    "answered": 28,
    "agent_messages": {
@@ -565,6 +596,21 @@
     ],
     "installed": true
    },
+   "jev_usage": [
+    {
+     "model": null,
+     "input_tokens": null,
+     "output_tokens": null,
+     "cost_usd": null
+    },
+    {
+     "model": null,
+     "input_tokens": null,
+     "output_tokens": null,
+     "cost_usd": null,
+     "purpose": "pastes"
+    }
+   ],
    "requests_ok": 1,
    "answered": 28,
    "agent_messages": {
@@ -740,6 +786,21 @@
      }
     ]
    },
+   "jev_usage": [
+    {
+     "model": null,
+     "input_tokens": null,
+     "output_tokens": null,
+     "cost_usd": null
+    },
+    {
+     "model": null,
+     "input_tokens": null,
+     "output_tokens": null,
+     "cost_usd": null,
+     "purpose": "pastes"
+    }
+   ],
    "requests_ok": 1,
    "answered": 28,
    "agent_messages": {

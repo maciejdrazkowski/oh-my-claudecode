@@ -846,9 +846,9 @@ const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 function inputJson(input) {
   try { return JSON.stringify(input ?? {}); } catch { return ''; }
 }
-// omc-lokalne: The same with every string through the module's secret mask before it is serialized.
+// omc-lokalne: The same with every string through the module's secret mask before it is serialized; a string is masked up to MASK_SLACK_CHARS characters (a bounded scan).
 function maskedInputJson(input) { // omc-lokalne
-  try { return JSON.stringify(input ?? {}, (_k, v) => (typeof v === 'string' ? maskSecrets(v) : v)) ?? ''; } catch { return ''; } // omc-lokalne
+  try { return JSON.stringify(input ?? {}, (_k, v) => (typeof v === 'string' ? maskSecrets(v.slice(0, MASK_SLACK_CHARS)) : v)) ?? ''; } catch { return ''; } // omc-lokalne
 } // omc-lokalne
 
 const fraction = (raw, fallback, min, max) => {
@@ -1669,8 +1669,8 @@ function inputSummary(tool, input) {
   else if (tool === 'WebFetch') text = pick('url');
   else if (tool === 'WebSearch') text = pick('query');
   else if (tool === 'Agent' || tool === 'Task') text = pick('subagent_type', 'description');
-  if (!text) text = maskedInputJson(i); // omc-lokalne
-  return oneLine(maskSecrets(text)); // omc-lokalne: masked before the line break of a two-line command is lost
+  if (!text) return oneLine(maskedInputJson(i)); // omc-lokalne
+  return oneLine(maskSecrets(text.slice(0, MASK_SLACK_CHARS))); // omc-lokalne: bounded like the other masks of an input
 }
 
 const namesSecretPath = (value, privatePaths) => SECRET_PATH.test(value) || namesPrivatePath(value, privatePaths);
@@ -1705,14 +1705,14 @@ export function omitSecretLines(text, privatePaths) {
   return s.split('\n').map((line) => (namesSecretPath(line, privatePaths) ? SECRET_LINE : line)).join('\n');
 }
 
-// The input of a call as sent: every string through maskSecrets first, cut to `keep` plus MASK_SLACK_CHARS characters before it (`keep` being the most of
-// the serialised input the caller keeps; a serialised string is never shorter than its text, so a long input costs bounded time; without `keep` nothing is cut),
-// then through omitSecretLines; every key through omitSecretLines. Exported for the tests of the sent input.
-// omc-lokalne: the mask runs before the omit, so a value on the line after its name is read while the line of its name is still there, and a quoted value
-// (`curl -u "alice:x"`) is read as written and not in its escaped form.
+// The input of a call as sent: every string through maskSecrets, then omitSecretLines, after a cut at `keep` plus MASK_SLACK_CHARS characters (`keep` being the most of
+// the serialised input the caller keeps; a serialised string is never shorter than its text, so a long input costs bounded time; without `keep` nothing is cut); every key
+// through omitSecretLines. Exported for the tests of the sent input.
+// omc-lokalne: the cut is made by headPart, so the line at the edge is whole for omitSecretLines (a line too long for that is LONG_LINE, never a cut piece of a line that
+// names a secret path), and the mask runs before the omit, so a value on the line after its name is read while the line of its name is still there.
 export function sentInputJson(input, privatePaths, keep = Infinity) {
   const clean = (v) => {
-    if (typeof v === 'string') return omitSecretLines(maskSecrets(v.slice(0, keep + MASK_SLACK_CHARS)), privatePaths); // omc-lokalne: masked while the line of its name is still there
+    if (typeof v === 'string') return omitSecretLines(maskSecrets(headPart(v, keep + MASK_SLACK_CHARS)), privatePaths); // omc-lokalne: see above
     if (v && typeof v === 'object' && !Array.isArray(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [omitSecretLines(k, privatePaths), x]));
     return v;
   };
@@ -4360,9 +4360,11 @@ const jevMetaOf = (answers) => answers?.[JEV_META_KEY];
 const JEV_MODEL_MAX_CHARS = 100;
 const JEV_MODEL_SCAN_CHARS = 600;
 // omc-lokalne: the masks read a start that ends before a word the end of the read would cut (what is left of a secret may be too short for the masks to know it).
+// A single word longer than `chars` has no such end: it is read up to `chars`, as before (an empty start would drop the name).
 function modelStart(model, chars = JEV_MODEL_SCAN_CHARS) {
   const start = model.slice(0, chars);
-  return /\S/.test(model.charAt(chars)) ? start.replace(/(?<!\S)\S+$/, '') : start;
+  if (!/\S/.test(model.charAt(chars))) return start;
+  return start.replace(/(?<!\S)\S+$/, '') || start; // omc-lokalne: a single long word keeps its start
 }
 const usageModel = (model, privatePaths, key) => {
   if (typeof model !== 'string') return null;
@@ -6340,6 +6342,7 @@ async function fillBlockVerdicts($, cfg, messages, ctx) {
     // With the owner tail the reads of the host come first, as in decide, so that Jev is not asked about the blocks of a protected row.
     const early = cfg.ownerTail && cfg.targetPercent !== undefined ? await ownerTailReads($, cfg, ctx.deadline) : undefined;
     cfg = ownerProtectedCfg(cfg, messages, early);
+    if (cfg.hostAttachments && api) { const held = carrierRows(messages, api, keepFrom, newestOwnerRow(messages, cfg))?.held; if (held?.size) cfg = { ...cfg, hostHeld: held }; } // omc-lokalne: as decide holds them
     const stage = agentStageOf($, cfg, undefined, messages, api, queued, keepFrom, sessionId, ctx.deadline);
     const plan = planBlocks(cfg, messages, stage.trimmed, api, queued, keepFrom, sessionId);
     if (!plan.items.length) return { items: 0 };
@@ -6873,9 +6876,9 @@ export async function mergeSeries($, cfg, record, messages, ctx, keys, sessionId
         let r = done.get(run.text);
         if (!r) {
           const { held, masked, kept } = check(run.text);
-          const body = held ? undefined : mode === 'active' ? await seriesFileBody($, gate, cfg, sessionId, run.text, there) : withOwnPaths(masked, kept);
           r = {};
           // A shadow merge writes no file and reads none.
+          const body = held ? undefined : mode === 'active' ? await seriesFileBody($, gate, cfg, sessionId, run.text, there) : withOwnPaths(masked, kept);
           if (body === undefined) stats[held || 'secret']++;
           else {
             // The block traces in it name their files by letter: the file carries the header that says which directory the letter stands for.
@@ -7825,20 +7828,11 @@ async function ownerTailReads($, cfg, deadline) {
   const usage = await hostValue($, () => $.session.usage(), deadline);
   return { detail, usage, win: await resolveWindow($, cfg, detail, usage, deadline) };
 }
-// omc-lokalne: the protected rows of the main loop for a plan made outside decide (the pass that fills the verdicts, the estimate of the own threshold), taken as decide takes them: no question about
-// the blocks of a protected row, and the blocks and series of those rows give nothing back. `early` is what ownerTailReads returned (none without the token cascade).
-function ownerProtectedCfg(cfg, messages, early) {
-  if (!cfg.ownerTail || !Array.isArray(messages)) return cfg;
-  try {
-    const plan = ownerTailPlan(cfg, messages, true, early?.win, early ? prefixTokens(early.detail) : 0);
-    return plan.rows ? { ...cfg, ownerProtected: plan.rows } : cfg;
-  } catch { return cfg; }
-}
-// The boundary of one compaction: the first of the tiers (from `cfg.ownerTailDemote`) whose protected text with the prefix is under `bound` (the host's threshold less FLOOR_MARGIN of
-// the window; none when there is no window: the first tier is taken); none fits is an overflow: no protection, or with `keep` the last tier while it stays under the host's threshold
-// (`kept`: the gates that hand a floor over the bound to the host's summary are off then, the summary would take the text too). A conversation whose only owner row is the first
-// one gets no protection in the main loop (the whole conversation would be protected: nothing to compact); in a subagent, with the parameter, the prompt of its parent is the owner's message.
-// Returns {tail (the record), prot, kept, rows (the protected row set), fixed (the prefix with the protected text), tier} (prot undefined without protection).
+// The boundary of one compaction: the first of the tiers (from cfg.ownerTailDemote on) whose protected text with the fixed prefix stays under `bound`, the threshold of
+// the host less FLOOR_MARGIN of the window (without a window the first tier is taken). None fitting is an overflow: no protection, or with `keep` the last tier while it
+// stays under the threshold (`kept`: the gates that hand a floor over the bound to the host's summary are then off, as the summary would take the text too). In the main
+// loop a boundary at the first row protects nothing (the whole conversation would be protected); in a subagent, with the option, the prompt of its parent counts.
+// Returns {tail (for the record), kept} and, with protection, {prot, rows (the protected rows), fixed (the prefix with the protected text), tier}.
 function ownerTailPlan(cfg, messages, main, win, prefix) {
   const tiers = main || cfg.ownerTailAgents ? ownerTailTiers(messages, cfg) : [];
   const usable = tiers.filter((from) => from > 0 || !main);
@@ -7862,6 +7856,13 @@ function ownerTailPlan(cfg, messages, main, win, prefix) {
   return { tail, kept, prot: prots[pick], rows: new Set(prots[pick].rows), fixed: prefix + sizes[pick], tier: pick };
 }
 
+// The protected rows of the main loop for a plan made outside decide (the pass that fills the verdicts, the estimate of the own threshold), taken as decide takes
+// them, so that no block of a protected row is asked about and no stage counts one. `early` is what ownerTailReads returned (none without the token cascade).
+function ownerProtectedCfg(cfg, messages, early) {
+  if (!cfg.ownerTail || !Array.isArray(messages)) return cfg;
+  const plan = ownerTailPlan(cfg, messages, true, early?.win, early ? prefixTokens(early.detail) : 0);
+  return plan.rows ? { ...cfg, ownerProtected: plan.rows } : cfg;
+}
 // --- end of the owner tail ----------------------------------------------------------------------------------------------------------------------
 
 async function decide($, e, cfg, record, started, pending, regretPins = []) {
@@ -8453,8 +8454,8 @@ const pathOfInput = (input) => {
 async function writeJevCheckpoint($, cfg, sessionId, rows) {
   if (!cfg.jevCheckpoint || !cfg.stateDir || !sessionId) return;
   try {
-    // The mask of the request text (userTask): a line that names a secret or private path is omitted, then the secrets are masked.
-    const clean = (text) => maskSecrets(omitSecretLines(text, cfg.privatePaths));
+    // The mask of the request text (userTask): the secrets are masked while the line that names them is still there, then a line that names a secret or private path is omitted.
+    const clean = (text) => omitSecretLines(maskSecrets(text), cfg.privatePaths); // omc-lokalne: as userTask, so a value on the line after its name is masked
     const list = Array.isArray(rows) ? rows : [];
     let intent;
     let action;
@@ -8960,7 +8961,8 @@ async function ownThreshold($, e, next) {
           let sessionId;
           try { sessionId = await $.session.id(); } catch { sessionId = undefined; }
           // Owner tail: the protected rows give nothing back.
-          const planCfg = ownerProtectedCfg(cfg, messages, cfg.ownerTail && cfg.targetPercent !== undefined ? await ownerTailReads($, cfg, Date.now() + TOTAL_MS) : undefined);
+          let planCfg = ownerProtectedCfg(cfg, messages, cfg.ownerTail && cfg.targetPercent !== undefined ? await ownerTailReads($, cfg, Date.now() + TOTAL_MS) : undefined);
+          if (hostAtt?.held.size) planCfg = { ...planCfg, hostHeld: hostAtt.held }; // omc-lokalne: the rows the host holds, as decide holds them
           const stage = agentStageOf($, planCfg, undefined, messages, api, delivered ? delivered.rows : new Map(), keepFrom, sessionId, Date.now() + TOTAL_MS);
           // The checks go to the compaction that follows (takeAgentChecks); one that does not follow leaves them to the next preflight, which replaces them.
           if (stage.opts && sessionId) session.agentChecked = { id: sessionId, paths: JSON.stringify(cfg.privatePaths), checked: stage.opts.checked };

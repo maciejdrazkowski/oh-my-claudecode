@@ -12,10 +12,10 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterAll, describe, expect, it } from 'vitest';
 
 import * as mod from '../../hooks/jev-compaction.mjs';
-import { ACTIVE_ENV, DIR, HEAD, OFF_VALUES, TAIL, agentRow, apiOf, compactOnce, conversation, fakeDollar, filler, goldenInputs, goldenRun, jev, load, okResponse, ownerRow, assistantRow, para, sha, tag, withRows } from './jev-compaction-ours-d3b-harness.mjs';
+import { ACTIVE_ENV, DIR, HEAD, OFF_VALUES, agentRow, apiOf, compactOnce, conversation, fakeDollar, filler, goldenInputs, goldenRun, jev, load, okResponse, ownerRow, assistantRow, para, sha, tag, withRows } from './jev-compaction-ours-d3b-harness.mjs';
 
 const RATE_SIG_OF_TEST = 0.2575; // RATE_SIG of the module: the rate of one character of thinking, a signature or redacted data
-const { OWNER_TAIL_SKIP, blockTrace, isOwnerTailRow, listTokens, ownerTailProtected, ownerTailTiers, ownerTailViolations, readConfig } = mod;
+const { OWNER_TAIL_SKIP, isOwnerTailRow, listTokens, ownerTailProtected, ownerTailTiers, ownerTailViolations, readConfig } = mod;
 const GOLDEN = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'jev-compaction-ours-d3b.golden.json'), 'utf8'));
 const STAGES = { ...ACTIVE_ENV, OMC_JEV_COMPACT_JEV_STAGES: 'active', OMC_JEV_COMPACT_TAIL_BY_LOOP: 'active' };
 const ON = { ...STAGES, OMC_JEV_COMPACT_OWNER_TAIL: 'active' };
@@ -32,7 +32,6 @@ function ending(rows, n = 30, options) {
   const base = conversation(n, options).slice(0, -2);
   return frozen([...base, ...rows]);
 }
-const BLOCKS = (...words) => words.map((w) => para(w, 700)).join('\n\n');
 const cfgOf = (env) => readConfig(fakeDollar({ env }).$);
 
 describe('OWNER_TAIL off: the module does what it did before the change', () => {
@@ -505,14 +504,15 @@ describe('OWNER_TAIL: the usage of every request, also of the decisions that wer
     }
   });
 
-  // With the full input on, the field of the instructions is read again between the scoring requests and the wait for their answers (for the questions about blocks).
-  const FULL = { OMC_JEV_COMPACT_FULL_INPUT: 'active' };
+  // With the pastes stage on (and the stages switch off: with it on the pastes stage does not run), decide reads the agent id after the scoring requests went out and before it
+  // waits for them (to start the question about pasted text): the throw comes with those requests in flight.
+  const FULL = { OMC_JEV_COMPACT_FULL_INPUT: 'active', OMC_JEV_COMPACT_PASTES: 'active', OMC_JEV_COMPACT_JEV_STAGES: undefined };
 
   it('a decision that throws after its scoring requests went out keeps their entries, first and parallel to jev_ms, the first decision and a repeated one', async () => {
     const sentBy = [];
     for (const decision of [1, 2]) {
       const throwAt = ({ decisions, sent }) => decisions === decision && sent > 0;
-      const plain = await runThrowing(scenario(FULL, () => false), 'instructions', throwAt);
+      const plain = await runThrowing(scenario(FULL, () => false), 'agentId', throwAt);
       const sent = plain.calls.fetch.length;
       sentBy.push(sent);
       expect(tokensOf(plain.record.jev_usage).sort((a, b) => a - b)).toEqual(from101(sent));
@@ -522,7 +522,7 @@ describe('OWNER_TAIL: the usage of every request, also of the decisions that wer
       expect(plain.record.jev_ms).toHaveLength(scoring.length);
       expect(plain.record.jev_usage.slice(0, scoring.length)).toEqual(scoring);
       // The only cost is that of the last request, a scoring request of the decision that throws.
-      const paid = await runThrowing(scenario(FULL, (n) => n === sent), 'instructions', throwAt);
+      const paid = await runThrowing(scenario(FULL, (n) => n === sent), 'agentId', throwAt);
       expect(paid.record.jev_usage.filter((entry) => !entry.abandoned && !entry.purpose).map((entry) => entry.input_tokens)).toContain(100 + sent);
       expect(paid.record.cost_basis).toBe('reported');
     }
@@ -561,16 +561,20 @@ describe('OWNER_TAIL: the usage of every request, also of the decisions that wer
     expect(record.cost_basis).toBe('reported');
   });
 
-  it('without the usage switch a throw adds no field and does not wait for the requests already sent', async () => {
+  // Upstream: the entries, the model and the wait do not depend on the usage switch; only the tokens and the cost basis do.
+  it('without the usage switch a throw keeps the entries with the model and no tokens, waits for the requests already sent, and adds no cost basis', async () => {
     const { record, answered } = await betweenBatches({});
-    expect(answered).toEqual([]);
-    for (const field of ['jev_usage', 'jev_ms', 'cost_basis']) expect(record).not.toHaveProperty(field);
+    expect(answered).toEqual([2, 1]);
+    expect(record.jev_usage).toEqual([101, 102].map(() => ({ model: 'jev-x', input_tokens: null, output_tokens: null, cost_usd: null })));
+    expect(record.jev_ms).toHaveLength(2);
+    expect(record).not.toHaveProperty('cost_basis');
   });
 
-  it('without the usage switch the record gains no field when the compaction is decided again', async () => {
+  it('without the usage switch the record keeps the entries with the model and no tokens when the compaction is decided again, and no cost basis', async () => {
     const record = compactRecord(await run({ OMC_JEV_COMPACT_JEV_USAGE: undefined }));
     expect(record).toHaveProperty('owner_tail');
-    expect(record).not.toHaveProperty('jev_usage');
+    expect(record.jev_usage.length).toBeGreaterThan(0);
+    for (const entry of record.jev_usage) expect(entry).toMatchObject({ model: 'jev-x', input_tokens: null, output_tokens: null, cost_usd: null });
     expect(record).not.toHaveProperty('cost_basis');
   });
 });
@@ -608,12 +612,18 @@ describe('OWNER_TAIL: the invariant after the build', () => {
     expect(ownerTailViolations([{ role: 'user', text: 'Owner words', toolResults: [{ tool_use_id: 't', text: 'r' }] }, asst('first answer'), asst('second answer')], prot)).toEqual(['owner_text']);
   });
 
-  it('a protected text that came out changed leaves the conversation as it was: a skip with the text of the owner tail, the summary of the host does not run, the record says which element', async () => {
+  it('a protected text that came out changed leaves the conversation as it was: a skip with the text of the owner tail for the manual and plugin triggers, the summary of the host for an automatic one; the record says which element', async () => {
     const m = await patched(change);
     for (const trigger of ['manual', 'auto', 'plugin']) {
       const r = await compactOnce(m, rows(), { env: ON }, { trigger });
-      expect(r.out, trigger).toEqual({ skip: expect.stringContaining(OWNER_TAIL_SKIP) });
-      expect(r.seen, trigger).toHaveLength(0);
+      // Upstream (`skip: e.trigger !== 'auto'`): an automatic compaction is not skipped, so the host's summary runs.
+      if (trigger === 'auto') {
+        expect(r.out, trigger).toEqual({ messages: [expect.objectContaining({ text: 'SUMMARY' })] });
+        expect(r.seen, trigger).toHaveLength(1);
+      } else {
+        expect(r.out, trigger).toEqual({ skip: expect.stringContaining(OWNER_TAIL_SKIP) });
+        expect(r.seen, trigger).toHaveLength(0);
+      }
       expect(compactRecord(r), trigger).toMatchObject({ result: 'fallback', reason: 'owner_tail_changed', owner_tail_violations: ['assistant_text'], owner_tail: { violations: 1 } });
       expect(JSON.stringify(compactRecord(r))).not.toContain('FINAL ANSWER');
     }

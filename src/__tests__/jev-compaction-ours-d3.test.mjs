@@ -1,4 +1,4 @@
-/* global setTimeout, clearTimeout, performance */
+/* global setTimeout, clearTimeout */
 /**
  * Tests for hooks/jev-compaction.mjs, the Claude Code hooks module of the named-only Jev point
  * `compaction`.
@@ -8,22 +8,13 @@
  * `next` that stands for the built-in summary. The transport stub is the only fake of the Jev side.
  */
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { afterAll, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { TextEncoder } from 'node:util';
+import { describe, expect, it } from 'vitest';
 
-import { boundExcerpts, classifyFailure, readConfig, wellFormedBody, DEFAULT_EXCERPT_CHARS, mediumThreshold, omitSecretLines, pairingOk, parseMaxRpm, pointMode, QUESTION_CRITERIA, QUESTION_INSTRUCTIONS, register, retryAfterFromBody, retryAfterMs, sharedFailureClass, tailRedacted, pasteMode, pasteTags, ownerMarkerPatterns, ownerMarked, replyRuns, replyTrace, directReplyRows } from '../../hooks/jev-compaction.mjs';
-import { breakerSettings, classifyFailure as sharedClassifyFailure, parseMaxRpm as sharedParseMaxRpm, readBreaker, recordFailure, reserveRequest, retryAfterFromBody as sharedRetryAfterFromBody, thresholdFor } from '../../scripts/lib/jev-breaker.mjs';
-import { maskSecrets } from '../../scripts/lib/jev-mask.mjs';
-import { admitRequest } from '../../scripts/lib/jev-breaker.mjs';
-import { parseJevEnv, resolveExcerptChars, serializeQuestions } from '../../scripts/jev-resolve.mjs';
-import { boundExcerpts as tsBoundExcerpts, excerptCharsFor, parseJevConfig } from '../hooks/jev/config.ts';
-import { JUDGMENT_POINTS } from '../hooks/jev/points.ts';
+import { register } from '../../hooks/jev-compaction.mjs';
 
-const root = join(fileURLToPath(import.meta.url), '..', '..', '..');
 const STATE = '/home/u/.omc/state/jev';
 const SPOOL = `${STATE}/compaction-spool`;
 
@@ -130,11 +121,6 @@ function conversation(n, { chars = 2000, needed = [], maybe = [], tool = () => '
   return m.map((x, k) => Object.freeze({ ...x, handle: `h${k}` }));
 }
 
-const chars = (messages) => messages.reduce((s, m) => s + (m.text || '').length
-  + (m.toolUses || []).reduce((a, u) => a + u.tool.length + JSON.stringify(u.input ?? {}).length, 0)
-  + (m.toolResults || []).reduce((a, r) => a + (r.text || '').length, 0), 0);
-const resultOf = (messages, id) => messages.flatMap((m) => m.toolResults || []).find((r) => r.tool_use_id === id);
-const sentResults = (calls) => calls.fetch.flatMap((c) => Object.values(c.body.state.results));
 
 async function compactOnce(messages, options = {}, event = {}) {
   const handlers = options.handlers ?? load();
@@ -220,7 +206,8 @@ describe('omc-lokalne D3: JEV_USAGE', () => {
     const respond = (body) => okResponse({ ...scoreByMarker(body), usage: { input_tokens: 11, output_tokens: 3 }, model: 'jev-x' });
     const messages = conversation(30);
     const off = await compactOnce(messages, { env: ENV({}), respond });
-    expect(off.records()[0].jev_usage).toBeUndefined();
+    // Upstream: every entry names the model of its answer; the tokens are read only behind the switch.
+    expect(off.records()[0].jev_usage[0]).toEqual({ model: 'jev-x', input_tokens: null, output_tokens: null, cost_usd: null });
     const on = await compactOnce(messages, { env: ENV({ OMC_JEV_COMPACT_JEV_USAGE: '1' }), respond });
     const rec = on.records().find((r) => r.event === 'compact');
     expect(rec.jev_usage[0]).toEqual({ model: 'jev-x', input_tokens: 11, output_tokens: 3, cost_usd: null });

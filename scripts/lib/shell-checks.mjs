@@ -519,7 +519,7 @@ const SPLIT_BREAK = /(\r\n?|[\n\u0085\u2028\u2029]|(?<!\\)\\+(?:(?:r\\+)?[nr]|u(
 // omc-lokalne: The keyword is read as the same-line rules read it: an English keyword may stand anywhere in the word (as in the `*KEY=` rule), and a
 // omc-lokalne: word that ends in a local name (hasło, klucz, sekret, passwort, kennwort, contraseña) is a name too, so `kluczowe:` is not one.
 const SPLIT_KEYWORD = String.raw`(?:(?=[A-Za-z0-9_]*(?:${ENGLISH_KEYWORDS}))[A-Za-z0-9_]+|[\p{L}\p{N}\p{M}_]*(?:${localNames(false)}))`; // omc-lokalne
-const SPLIT_NAME = new RegExp(String.raw`(?:^|[^\p{L}\p{N}_])(?=${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=])${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=](?![^\S\n]*(?:[^\s"'&;|)]|\\*["'][^\S\n]*\S))`, 'iu');
+const SPLIT_NAME = new RegExp(String.raw`(?:^|[^\p{L}\p{N}\p{M}_])(?=${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=])${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=](?![^\S\n]*(?:[^\s"'&;|)]|\\*["'][^\S\n]*\S))`, 'iu');
 const SPLIT_NOT_VALUE = /^[^\S\n]*(?:#{1,6}(?:\s|$)|-{3,}|[A-Za-z][A-Za-z0-9_.-]*:(?:\s|$))/;
 const SPLIT_VALUE_RUN = /[^\s"'&;|()]+/g;
 const SPLIT_VALUE_WORD = /[\p{L}\p{N}]/u;
@@ -708,9 +708,10 @@ function maskRules(source, rules, lastRules) {
   const pass = (text) => maskParts(maskParts(text, rules, (t) => pairParts(t).concat(keyParts(t))), lastRules, () => []);
   const once = pass(source);
   // omc-lokalne: the prefixes that the rules above do not read behind `_` (`env_<key>`), where `\b` sees no start, are read in the finished
-  // omc-lokalne: text, so that what the rules above mask stays masked; the key shapes of the providers take 12 letters and digits there.
+  // omc-lokalne: text, so that what the rules above mask stays masked. Behind `_` the provider keys of these prefixes need 12 letters and digits
+  // omc-lokalne: (`xai-` as ours; `gsk_` takes the 20 of the rule above, as the upstream test split-values pins), the others 12 as well.
   return (once === source ? once : pass(once)) // omc-lokalne
-    .replace(/(?<=_)((?:sk|rk|pk)_(?:live|test)_|hf_|npm_)[A-Za-z0-9]{12}[A-Za-z0-9_-]*/g, '$1***'); // omc-lokalne
+    .replace(/(?<=_)((?:sk|rk|pk)_(?:live|test)_|hf_|npm_|xai-)[A-Za-z0-9]{12}[A-Za-z0-9_-]*/g, '$1***'); // omc-lokalne
 }
 function maskParts(source, rules, scan) {
   const parts = [];

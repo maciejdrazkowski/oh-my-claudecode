@@ -10,8 +10,9 @@
 // --settings file (a regular start adds it next to the role variables; a resume writes a separate file with only this variable and adds --settings <file>
 // to the starter argv, before the prompt). Without the flag nothing changes. A row has `advisor: "disabled"` with the flag (`"settings-error"` when the
 // file could not be written). With OMC_JEV_SESSION_PROVIDER=1 every row also has `provider`: the profile name in OMC_PROVIDER, or `claude` without it.
-// omc-lokalne: every start, dry-run and resume row has `provider` also without OMC_JEV_SESSION_PROVIDER: claude, zai (starter claude-glm) or anthropic-api (starter claude-api);
-// omc-lokalne: with the switch and OMC_PROVIDER set the upstream value wins.
+// omc-lokalne: the start, dry-run and resume rows have `provider` also without OMC_JEV_SESSION_PROVIDER: claude, zai (starter claude-glm) or anthropic-api (starter claude-api);
+// omc-lokalne: the pool-refused rows keep the switch rule (no `provider` without the switch);
+// omc-lokalne: with the switch and OMC_PROVIDER set the upstream value wins; with the switch and no OMC_PROVIDER the starter value stays.
 // What it does: reads the brief, asks Jev the same model-routing questions the Agent hook asks (scripts/lib/jev-routing.mjs: the `use` marker of the
 // first brief line, the answers read by decideRoutingFromAnswers, the effort cap OMC_JEV_MAX_EFFORT; Jev never picks fable), and starts the session with
 // `<starter> --bg --name <name> [--model <m> --effort <e>] --settings <file> "<prompt>"` (starter: --starter, OMC_JEV_SESSION_STARTER, else `claude`).
@@ -239,7 +240,7 @@ function writeSettings(path, { name, role, coordinator, noAdvisor }) { // a resu
 const providerOf = (starter) => new Map([['claude-glm', 'zai'], ['claude-api', 'anthropic-api']]).get(basename(starter)) ?? 'claude'; // omc-lokalne
 const quote = (a) => (/[\s"]/.test(a) ? JSON.stringify(a) : a);
 // OMC_JEV_SESSION_PROVIDER=1 adds the provider to every row: the profile name of the OMC_PROVIDER marker the launcher runs with (and passes to the
-// starter), `claude` without it. Without the switch the rows have no such field.
+// starter), `claude` without it. Without the switch the pool-refused rows have no such field (see the omc-lokalne note in the header for the other rows).
 const providerField = (env) => (String(env?.OMC_JEV_SESSION_PROVIDER ?? '').trim() === '1' ? { provider: String(env.OMC_PROVIDER ?? '').trim() || 'claude' } : {});
 const describe = (decision) => (decision.degraded ? `degraded (${decision.reason})` : `model ${decision.model ?? '-'}, effort ${decision.effort ?? '-'}`);
 // The name of the rows of a resume without --name: the first eight characters of the argument of --resume, as the shared mask shows it (a marker

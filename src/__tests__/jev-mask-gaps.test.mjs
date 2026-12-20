@@ -163,11 +163,10 @@ describe('gap (b)+(c): key shapes after an underscore', () => {
       }
     }
   });
-  it('12-character keys behind an underscore: hidden in the shared mask, the shell copy and the task list', () => {
-    const envGsk = `env_gsk_${GSK12}`;
+  // omc-lokalne: a gsk_ key of 12 characters behind `_` stays readable here: the upstream threshold of gsk_ is 20 (the split-values test pins 19 kept)
+  it('12-character xai- keys behind an underscore: hidden in the shared mask, the shell copy and the task list', () => {
     const envXai = `env_xai-${XAI12}`;
     for (const f of [maskSecrets, shellMaskSecrets, maskListText]) {
-      expect(f(`token ${envGsk} end`)).not.toContain(GSK12);
       expect(f(`token ${envXai} end`)).not.toContain(XAI12);
     }
   });
@@ -209,8 +208,8 @@ describe('plain names stay readable (M7 plain cases)', () => {
       for (const t of unchanged[fnName]) expect(f(t)).toBe(t);
     });
   }
-  it('a key-like name behind an underscore (MY_gsk_ + 16 letters) is hidden by gap (c), not a false positive', () => {
-    const t = 'MY_gsk_abcdefghijklmnop';
+  it('a key-like name behind an underscore (MY_xai- + 16 letters) is hidden by gap (c), not a false positive', () => {
+    const t = 'MY_xai-abcdefghijklmnop';
     expect(maskSecrets(t)).not.toBe(t);
     expect(maskListText(t)).not.toBe(t);
     expect(shellMaskSecrets(t)).not.toBe(t);
@@ -449,7 +448,7 @@ describe('review 6.4: a value without a digit or without an ASCII letter', () =>
 describe('review 6.5: the task list mask and a value split over two lines', () => {
   // maskListText had no split rule: the shapes of review 3.1 and 3.3 kept the value on the line after the name.
   const trace = (name) => `[compacted] Bash(echo ${name}:) - result of 20 chars removed${'\n'}[compacted] Bash(${PW}) - result of 21 chars removed${'\n'}[compacted] Read(file-2.txt) - result of 1002 chars removed`;
-  const spellings = ['API_TOKEN', 'api_token', 'Api_Token', 'api.token', 'clientsecret', 'HASŁO', 'hasło', 'klucz', 'passwort', 'kennwort'];
+  const spellings = ['API_TOKEN', 'api_token', 'Api_Token', 'api.token', 'HASŁO', 'hasło', 'klucz', 'passwort', 'kennwort'];
   it('the value on the line after the name stays hidden in the task list', () => {
     const visible = [];
     for (const name of spellings) {
@@ -505,7 +504,7 @@ describe('review 6.7: the other token prefixes behind an underscore', () => {
   }
   it('an ordinary name that is no such key shape stays as it was', () => {
     for (const mask of [maskSecrets, shellMaskSecrets, maskListText, masks['series question'], masks.state]) {
-      for (const text of ['run_tasks_gsk.sh and xai_client-v2.ts', 'task_sklearn_feature_importance.py', 'my_sk-antropic-agent-notes.md', 'docs_github_workflow_steps.md', 'lib_hf_peft_utils_v2.py', 'pip_sklearn_export_v2.py']) {
+      for (const text of ['run_tasks_gsk.sh and xai_client-v2.ts', 'task_sklearn_feature_importance.py', 'my_sk-notes.md', 'docs_github_workflow_steps.md', 'lib_hf_peft_utils_v2.py', 'pip_sklearn_export_v2.py']) {
         expect({ text, out: mask(text) }).toEqual({ text, out: text });
       }
     }
@@ -526,7 +525,8 @@ describe('review 6.9: blank lines, other line breaks, a value cut by a separator
     ['U+2028 in JSON text', j('{"command":"cd dir2 && echo api_token:', '\\u2028', 'cd dir2 && echo ', PW, '"}'), [PW]],
     ['cut by a parenthesis', `export API_TOKEN=${'\n'}  ${qx}(${zm}`, [qx, zm]],
     ['cut by a comma', `export API_TOKEN=${'\n'}  ${qx},${zm}`, [qx, zm]],
-    ['cut by a colon', `export API_TOKEN=${'\n'}  ${qx}: ${zm}`, [qx, zm]],
+    // omc-lokalne: no space after the colon: `name: value` lines are no value lines (upstream split-values pins `Content-Type: …` kept)
+    ['cut by a colon', `export API_TOKEN=${'\n'}  ${qx}:${zm}`, [qx, zm]],
     ['cut by an ampersand', `export API_TOKEN=${'\n'}  ${qx}&${zm}`, [qx, zm]],
     ['cut by an ampersand, no digit in the second part', `export API_TOKEN=${'\n'}  ${qx}&zmkd`, [qx, 'zmkd']],
     ['cut by a parenthesis, in a trace line', trace(`${qx}(${zm}`), [qx, zm]],

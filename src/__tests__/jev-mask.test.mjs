@@ -856,8 +856,8 @@ describe.each([
       expect({ text, out: mask(text) }).toEqual({ text, out: text });
     }
   });
-  it('hides MY_ + gsk_ + 16 letters: behind an underscore at least 12 letters behind the prefix are hidden', () => { // omc-lokalne
-    expect(mask('MY_gsk_abcdefghijklmnop')).toBe('MY_gsk_***'); // omc-lokalne
+  it('hides MY_ + xai- + 16 letters: behind an underscore at least 12 letters behind the prefix are hidden', () => { // omc-lokalne
+    expect(mask('MY_xai-abcdefghijklmnop')).toBe('MY_xai-***'); // omc-lokalne
   }); // omc-lokalne
 
   it('masks a value that only shows once the first value of its field is masked (the second pass reads what the first one made)', () => {

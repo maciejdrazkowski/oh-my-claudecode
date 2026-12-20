@@ -838,6 +838,29 @@ console.log(JSON.stringify(Array.from({ length: n }, () => ({ pid: null }))));
     }
   }, SLOW);
 
+  // omc-lokalne: a starter named claude-glm or claude-api gives zai or anthropic-api in every row, without the switch; the switch with no OMC_PROVIDER keeps that value
+  it('a starter named claude-glm or claude-api gives zai or anthropic-api in the start, dry-run and resume rows; the switch with no OMC_PROVIDER keeps it', async () => {
+    const starters = join(tmp, 'provider-starters');
+    mkdirSync(starters, { recursive: true });
+    const glm = join(starters, 'claude-glm');
+    const api = join(starters, 'claude-api');
+    symlinkSync(starter, glm);
+    symlinkSync(starter, api);
+    const started = await start({ env: { OMC_JEV_SESSION_STARTER: glm } });
+    assert.ok(started.result.code === 0 && started.row.provider === 'zai', js(started.row));
+    const dry = await start({ env: { OMC_JEV_SESSION_STARTER: glm }, args: ['--dry-run'] });
+    assert.ok(dry.row.result === 'dry-run' && dry.row.provider === 'zai', js(dry.row));
+    const apiStart = await start({ env: { OMC_JEV_SESSION_STARTER: api } });
+    assert.ok(apiStart.result.code === 0 && apiStart.row.provider === 'anthropic-api', js(apiStart.row));
+    const logs = join(logsRoot, `s${++counter}`);
+    mkdirSync(logs, { recursive: true });
+    const resumed = await run(['--resume', 'prv000006', '--prompt', 'p', '--cwd', project], launcherEnv({ logs, extra: { OMC_JEV_SESSION_STARTER: glm } }));
+    assert.equal(resumed.code, 0, resumed.stderr.slice(0, 200));
+    assert.ok(rowsOf(logs, 'sessions.jsonl').at(-1).provider === 'zai', js(rowsOf(logs, 'sessions.jsonl').at(-1)));
+    const switched = await start({ env: { OMC_JEV_SESSION_PROVIDER: '1', OMC_JEV_SESSION_STARTER: glm } });
+    assert.ok(switched.result.code === 0 && switched.row.provider === 'zai', js(switched.row));
+  }, SLOW);
+
   // OMC_JEV_COMPACT_PRIVATE_PATHS: invented paths only. The brief names listed paths in several spellings and two things that are not listed.
   const privateList = () => ['~/vault-notes', '/vol/Acme-Ledger/', ' x:\\Acme\\Plans ', '/depot/zeta.books', 'kappa-box', 'ab', '/', project, briefFile].join(',');
   const privateBrief = () => [
