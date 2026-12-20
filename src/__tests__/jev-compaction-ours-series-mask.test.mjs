@@ -17,6 +17,7 @@ const SESSION = 'sess-series-mask';
 
 const join = (...parts) => parts.join('');
 const BODY = join('Zq8Tr', '4Lm2Xp');
+const BODY20_TAIL = join('Kd7cVn', '3Hs');
 const trace = (command) => `[compacted] Bash(${command}) - result of 20 chars removed`;
 const call = (n) => `[compacted] Read(file-${n}.txt) - result of ${1000 + n} chars removed`;
 const inJson = (command) => `{"cmd":${JSON.stringify(command)}}`;
@@ -29,8 +30,9 @@ const FORMS = [
   ['a quoted value with a parenthesis inside a JSON string', inJson(`API_KEY="ab(cd)${BODY}"`), BODY],
   // Here the file replaces the whole line, so the question is where the value could show.
   ['a field name as the value of another field, in a line the file replaces whole', `echo secret key value ${join('Qw7e8', 'R9t0y')} && curl -H secret: x-api-key: ${BODY}`, BODY],
-  ['a gsk_ token', `curl ${join('gs', 'k_', BODY)}`, BODY],
-  ['an xai- token', `curl ${join('xa', 'i-', BODY)}`, BODY],
+  // omc-lokalne: 20 characters behind the prefix: the shared mask (upstream threshold of gsk_ and xai- is 20 outside a series) hides them
+  ['a gsk_ token', `curl ${join('gs', 'k_', BODY, BODY20_TAIL)}`, BODY],
+  ['an xai- token', `curl ${join('xa', 'i-', BODY, BODY20_TAIL)}`, BODY],
   ['a temporary AWS key id', `aws configure set id ${join('AS', 'IA', 'QZ7RT4LM2XPB9KWD')}`, 'QZ7RT4LM2XPB9KWD'],
 ];
 const seriesOf = (command) => `${trace(command)}\n${call(1)}\n${call(2)}`;
@@ -53,7 +55,7 @@ const NAMES = [
   ['a token as the session directory of a paste path', pasted(join('gh', 'p_', BODY)), BODY],
   ['a prefixed token around 32 hex digits as the session directory of a paste path', pasted(join('s', 'k-', HEX32)), HEX32],
   ['40 hex digits as the session directory of a paste path', pasted(`${HEX32}a91f04bd`), HEX32],
-  ['a short prefixed token as the name of an archive file', archived(join('gs', 'k_', BODY)), BODY],
+  ['a gsk_ token of 20 characters as the name of an archive file', archived(join('gs', 'k_', BODY, BODY20_TAIL)), BODY], // omc-lokalne: 20 characters, as the shared mask takes them
   ['a prefixed token around 32 hex digits as the name of an archive file', archived(join('s', 'k-', HEX32)), HEX32],
 ];
 

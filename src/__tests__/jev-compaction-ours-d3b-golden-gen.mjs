@@ -4,6 +4,7 @@
  * The module is loaded the way the harness loads it (load, goldenInputs, goldenRun from jev-compaction-ours-d3b-harness.mjs); every input of goldenInputs()
  * is run with the switches unset (goldenRun with no extra environment) and the result is stored under the input's name.
  */
+import process from 'node:process';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';

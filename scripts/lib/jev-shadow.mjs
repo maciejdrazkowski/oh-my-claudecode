@@ -35,7 +35,7 @@ import {
   resolveJevTimeoutMs,
   rotateJevLog,
 } from "../jev-resolve.mjs";
-import { PRIVATE_PATH_MARKER, privatePathMask } from "./jev-private-paths.mjs";
+import { PRIVATE_PATH_MARKER, privatePathMask } from "./jev-private-paths.mjs"; // omc-lokalne: PRIVATE_PATH_MARKER
 import { noulProbability } from "./jev-answers.mjs";
 import { SECRET_PATH } from "./jev-state-mask.mjs"; // omc-lokalne: secret path test for the cwd of the log context
 
@@ -737,7 +737,7 @@ export async function setJevHookContext(data) {
     }
     // Store context for applied logging and log context (OMC_JEV_LOG_CONTEXT=1)
     if (logContext) {
-      hookLogContext = context;
+      hookLogContext = maskJevContext(context); // omc-lokalne: the cwd of every row of the log, not only of the request
     }
   }
   // Resolve log directory only when Jev can be requested or when OMC_JEV_LOG_DIR is explicitly set.

@@ -7,11 +7,12 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TextEncoder } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
 import * as mod from '../../hooks/jev-compaction.mjs';
 import { maskSecrets } from '../../scripts/lib/jev-mask.mjs';
-import { ACTIVE_ENV, DIR, HEAD, OFF_VALUES, TAIL, STATE, agentRow, apiOf, assistantRow, compactOnce, conversation, fakeDollar, goldenInputs, goldenRun, jev, load, okResponse, ownerRow, para, sha, tag, until, withRows, filler } from './jev-compaction-ours-d3b-harness.mjs';
+import { ACTIVE_ENV, DIR, HEAD, OFF_VALUES, TAIL, agentRow, apiOf, assistantRow, compactOnce, conversation, fakeDollar, goldenInputs, goldenRun, jev, load, okResponse, ownerRow, para, sha, tag, until, withRows, filler } from './jev-compaction-ours-d3b-harness.mjs';
 
 const { blockTrace, listTokens, ratesFrom, readConfig, splitBlocks } = mod;
 const GOLDEN = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'jev-compaction-ours-d3b.golden.json'), 'utf8'));
@@ -552,7 +553,9 @@ describe('omc-lokalne: JEV_USAGE counts every request to Jev, not the scoring of
     expect(new Set(record.jev_usage.map((entry) => entry.input_tokens)).size).toBe(record.jev_usage.length);
     expect(record.cost_basis).toBe('unknown');
     const off = compactRecord(await compactOnce(mod, session(), { env: SECOND_ROUND, respond: metered(), usage: high }));
-    expect(off).not.toHaveProperty('jev_usage');
+    // Upstream: the entries stay with the switch off (the model and the purposes); the tokens and the cost basis are read only behind it.
+    expect(off.jev_usage.map((entry) => entry.purpose)).toEqual(record.jev_usage.map((entry) => entry.purpose));
+    expect(off.jev_usage.every((entry) => entry.input_tokens === null && entry.output_tokens === null && entry.cost_usd === null)).toBe(true);
     expect(off).not.toHaveProperty('cost_basis');
   });
 
@@ -645,7 +648,7 @@ describe('omc-lokalne: JEV_USAGE counts every request to Jev, not the scoring of
       expect(fill.cost_basis).toBe('unknown');
     });
 
-    it('the pass in the background writes a record of its own for them; with the switch off it writes none, as before', async () => {
+    it('the pass in the background writes a record of its own for them; with the switch off the record keeps the entries without the tokens, as upstream', async () => {
       const on = fakeDollar({ env: { ...ON, ...USAGE }, messages: messages(), respond: metered() });
       const handlers = load(mod);
       await handlers['turn.complete'](on.$, Object.freeze({}), async () => ({}));
@@ -661,7 +664,9 @@ describe('omc-lokalne: JEV_USAGE counts every request to Jev, not the scoring of
       await handlersOff['turn.complete'](off.$, Object.freeze({}), async () => ({}));
       expect(await until(() => off.verdictFiles().length === 3)).toBe(true);
       await new Promise((resolve) => setTimeout(resolve, 100));
-      expect(off.records()).toEqual([]);
+      // Upstream: the record of the pass is written with the switch off too; only the tokens wait for the switch.
+      expect(off.records().map((x) => x.event)).toEqual(['verdicts_fill']);
+      expect(off.records()[0].jev_usage).toEqual([expect.objectContaining({ model: 'jev-x', purpose: 'blocks', input_tokens: null, output_tokens: null, cost_usd: null })]);
     });
   });
 });

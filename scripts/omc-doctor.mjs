@@ -1476,14 +1476,14 @@ const REPAIR_MESSAGES = {
   outdated: {
     movedEnd: '.',
     allProtected: 'Nothing to move: every cached version is patched via .omc-lokalne, pinned in installed_plugins.json or in use by a running session', // omc-lokalne
-    noPin: 'Nothing moved: no patched (.omc-lokalne) or pinned cache version found, so nothing is moved', // omc-lokalne
+    noPin: 'Nothing moved: no pinned cache version found, so nothing is moved',
     noCache: 'No plugin cache found',
-    footer: 'This command only cleans up cached versions and does not update the plugin. This installation is patched locally: do not run the Updater line; the owner updates it by deploying the patches.', // omc-lokalne
+    footer: 'This command only cleans up cached versions and does not update the plugin. To update, run the Updater line that Step 1 printed, then restart Claude Code; on this patched install that line is not run: the owner deploys the patches.', // omc-lokalne
   },
   stale: {
     movedEnd: '',
     allProtected: 'Nothing to move: keep every patched (.omc-lokalne) or pinned version; do not prune cache versions by age, lexical/version order, or presence of a newer version', // omc-lokalne
-    noPin: 'Nothing moved: no patched (.omc-lokalne) or pinned version found; manual review instead of pruning', // omc-lokalne
+    noPin: 'Nothing moved: no pinned version found; manual review instead of pruning',
     noCache: 'No cache to clean',
     footer: '',
   },

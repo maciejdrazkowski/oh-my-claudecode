@@ -3135,7 +3135,7 @@ function logAgentTypeConsent(toolName, data, stateDir, type) {
     mkdirSync(dir, { recursive: true });
     const path = join(dir, 'agent-type.jsonl');
     rotateJevLog(path, resolveJevLogMaxBytes(process.env));
-    appendFileSync(path, JSON.stringify({
+    appendRegularFile(path, JSON.stringify({
       ts: new Date().toISOString(),
       point: 'agent-type',
       ...(isJevLogContextEnabled(process.env) ? jevLogContextOf(data && typeof data === 'object' ? data : {}) : {}),
@@ -3143,7 +3143,7 @@ function logAgentTypeConsent(toolName, data, stateDir, type) {
       subagent_type: type.slice(0, 200),
       mode: 'deny',
       decision: 'consent',
-    }) + '\n', 'utf8');
+    }) + '\n');
   } catch {
     // Best-effort logging: a logging failure never affects the call.
   }

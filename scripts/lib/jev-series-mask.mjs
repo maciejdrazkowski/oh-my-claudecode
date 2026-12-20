@@ -237,7 +237,7 @@ const SPLIT_BREAK = /(\r\n?|[\n\u0085\u2028\u2029]|(?<!\\)\\+(?:(?:r\\+)?[nr]|u(
 // omc-lokalne: The keyword is read as the same-line rules read it: an English keyword may stand anywhere in the word (as in the `*KEY=` rule), and a
 // omc-lokalne: word that ends in a local name (hasło, klucz, sekret, passwort, kennwort, contraseña) is a name too, so `kluczowe:` is not one.
 const SPLIT_KEYWORD = String.raw`(?:(?=[A-Za-z0-9_]*(?:${ENGLISH_KEYWORDS}))[A-Za-z0-9_]+|[\p{L}\p{N}\p{M}_]*(?:${localNames(false)}))`; // omc-lokalne
-const SPLIT_NAME = new RegExp(String.raw`(?:^|[^\p{L}\p{N}_])(?=${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=])${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=](?![^\S\n]*(?:[^\s"'&;|)]|\\*["'][^\S\n]*\S))`, 'iu');
+const SPLIT_NAME = new RegExp(String.raw`(?:^|[^\p{L}\p{N}\p{M}_])(?=${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=])${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=](?![^\S\n]*(?:[^\s"'&;|)]|\\*["'][^\S\n]*\S))`, 'iu');
 const SPLIT_NOT_VALUE = /^[^\S\n]*(?:#{1,6}(?:\s|$)|-{3,}|[A-Za-z][A-Za-z0-9_.-]*:(?:\s|$))/;
 const SPLIT_VALUE_RUN = /[^\s"'&;|()]+/g;
 const SPLIT_VALUE_WORD = /[\p{L}\p{N}]/u;
@@ -306,7 +306,7 @@ function maskSecrets(text) {
     .replace(/(?<![A-Za-z0-9])(gh[pousr]_|github_pat_|glpat-|xox[abprs]-)[A-Za-z0-9_-]{10,}/g, '$1***')
     .replace(/(?<![A-Za-z0-9])((?:sk|rk|pk)_(?:live|test)_|hf_|npm_)[A-Za-z0-9]{16,}/g, '$1***')
     // These keys are also found behind `_` and behind an escape that ends in a letter or a digit (`\t`, `\u0009`, `%20`), where `\b` sees no start.
-    .replace(/(?:(?<![A-Za-z0-9])|(?<=\\(?:[bfnrtv]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%[0-9A-Fa-f]{2}))(gsk_|xai-)[A-Za-z0-9_-]{8,}/g, '$1***')
+    .replace(/(?:(?<![A-Za-z0-9_])|(?<=\\(?:[bfnrtv]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%[0-9A-Fa-f]{2}))(gsk_|xai-)[A-Za-z0-9_-]{8,}/g, '$1***') // omc-lokalne: behind `_` the key is read in the finished text (maskSeriesKeys), after the name rules
     .replace(/(?:(?<![A-Za-z0-9])|(?<=\\(?:[bfnrtv]|x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4})|%[0-9A-Fa-f]{2}))(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/g, '$1***')
     .replace(/\beyJ(?:[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]*)/g, (match) => (match.includes('.') ? 'eyJ***' : match))
     .replace(/(\b(?=[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?))[A-Za-z0-9_]+\b["'\]]*\s*[=:]\s*["']?)[^\s"'&;|)]+/gi, '$1***')
@@ -352,10 +352,12 @@ const archiveMask = (s) => cleanForJev(s).replace(LINKED_PROSE, '$1***')
 // omc-lokalne: finished text, so that what the rules above mask stays masked (those need the names a key shape may stand in); a key that
 // omc-lokalne: followed a line break or a tab of a JSON value stands there behind its escape.
 const maskSeriesKeys = (text) => text?.replace(/(?<=_)((?:sk|rk|pk)_(?:live|test)_|hf_|npm_)[A-Za-z0-9]{12}[A-Za-z0-9_-]*/g, '$1***') // omc-lokalne: the prefixes the rules above do not read behind `_` (a word boundary sees no start there)
-// omc-lokalne: in the text for the file of a series, a line that the residual net would replace is replaced here when it holds such a key:
-// omc-lokalne: behind a masked key the net no longer sees a value glued to it.
-const maskFileKeys = (text) => text?.split('\n').map((line) => { const keyed = maskSeriesKeys(line); return keyed !== line && RESIDUAL_SECRET.test(line) ? RESIDUAL_LINE : keyed }).join('\n') // omc-lokalne
-function archiveMaskedLong(text) { return maskFileKeys(maskByChunks(text, archiveMasked)) } // omc-lokalne
+  ?.replace(/(?<=_)(gsk_|xai-)[A-Za-z0-9_-]{8,}/g, '$1***') // omc-lokalne: after the name rules, as the name of an assignment may follow the key (`env_gsk_<8>_TOKEN=<value>`)
+// omc-lokalne: a line of the file of a series that holds a key shape behind `_` and that the residual net would replace is replaced before
+// omc-lokalne: the rules mask the key: read on the raw line, the net sees the value glued to the key (once the key is masked, `***` hides it).
+const RESIDUAL_KEY_SHAPE = /(?<=_)(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])|(?<=_)(?:gsk_|xai-)[A-Za-z0-9]{8}/ // omc-lokalne
+const replaceResidualKeyLines = (text) => text?.split('\n').map((line) => RESIDUAL_KEY_SHAPE.test(line) && RESIDUAL_SECRET.test(line) ? RESIDUAL_LINE : line).join('\n') // omc-lokalne
+function archiveMaskedLong(text) { return maskSeriesKeys(maskByChunks(replaceResidualKeyLines(text), archiveMasked)) } // omc-lokalne
 const cleanForJevLong = (text) => maskSeriesKeys(maskByChunks(text, cleanForJev)) // omc-lokalne
 function archiveMasked(text) {
   if (text.length > 2 * SECRET_TEXT_HALF) return undefined
