@@ -542,7 +542,7 @@ function splitValueLineMasked(line) { // omc-lokalne
   const tag = /^\[[^\]\n]*\]/.exec(line); // omc-lokalne
   const open = tag ? line.indexOf('(', tag[0].length) : -1; // omc-lokalne
   const close = open < 0 ? -1 : line.indexOf(')', open); // omc-lokalne
-  const lastEnd = open < 0 || close < 0 ? splitValueLastEnd(line, line.length) : 0; // omc-lokalne
+  const lastEnd = splitValueLastEnd(line, line.length); // omc-lokalne: also in a trace line, where the last run goes as upstream's splitValueLineMasked masks it
   SPLIT_VALUE_RUN.lastIndex = 0; // omc-lokalne
   let out = ''; // omc-lokalne
   let at = 0; // omc-lokalne

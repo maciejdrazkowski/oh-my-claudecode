@@ -436,7 +436,9 @@ describe('review 6.4: a value without a digit or without an ASCII letter', () =>
     // (The copies are compared with the shared mask elsewhere; this pins the shared mask itself, so that the same change in every copy turns a test red.)
     expect(maskSecrets('export API_TOKEN=\n  hunter')).toBe('export API_TOKEN=\n  ***');
     expect(maskSecrets('cd dir2 && echo api_token:\ncd dir2 && echo hunter')).toBe('cd dir2 && echo api_token:\n*** *** && echo ***');
-    expect(maskSecrets('[compacted] Bash(echo api_token:) - result of 20 chars removed\n[compacted] Bash(hunter) - result of 21 chars removed')).toBe('[compacted] Bash(echo api_token:*** - result of 20 chars removed\n*** Bash(***) - result of 21 chars removed');
+    // A trace line: the last run (`removed`) goes too, as splitValueLineMasked of scripts/lib/jev-mask.mjs (v5.25.0) masks the first and the last run of the line.
+    // The port also masks the command in the parentheses (`hunter`), which upstream leaves visible.
+    expect(maskSecrets('[compacted] Bash(echo api_token:) - result of 20 chars removed\n[compacted] Bash(hunter) - result of 21 chars removed')).toBe('[compacted] Bash(echo api_token:*** - result of 20 chars removed\n*** Bash(***) - result of 21 chars ***');
     // A closing bracket or a comma behind a quote is no run of the value.
     expect(maskSecrets('{"hasło":\\n"hunter"}')).toBe('{"hasło":\\n"***"}');
     expect(maskSecrets('tokenizer: |\nprint(logging.INFO2, msg)')).toBe('tokenizer: |\n***(*** ***)');
@@ -459,7 +461,8 @@ describe('review 6.5: the task list mask and a value split over two lines', () =
     expect(visible).toEqual([]);
   });
   it('the rule of the task list mask on its own result: the line after the name loses its first and last run and the runs with a letter and a digit', () => {
-    expect(maskListText(trace('api_token')).split('\n')[1]).toBe('*** Bash(***) - result of 21 chars removed');
+    // The first and the last run of a trace line go, as splitValueLineMasked of scripts/lib/jev-mask.mjs (v5.25.0) masks them.
+    expect(maskListText(trace('api_token')).split('\n')[1]).toBe('*** Bash(***) - result of 21 chars ***');
     expect(maskListText(`cd dir2 && echo api_token:${'\n'}cd dir2 && echo ${PW}`)).toBe(`cd dir2 && echo api_token:${'\n'}*** *** && echo ***`);
     expect(maskListText(`export api_token=${'\n'}  ${PW}`)).toBe(`export api_token=${'\n'}  ***`);
     for (const text of ['build_gsk_config_compatible.py', 'add the login2 step', 'read notes-3.md and report2']) expect(maskListText(text)).toBe(text);
