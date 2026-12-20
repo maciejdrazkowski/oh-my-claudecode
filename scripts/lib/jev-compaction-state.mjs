@@ -129,9 +129,17 @@ export function registryBudgets(window) {
 // How many entries of a task list are written per event.
 const taskRecordCap = (env) => (registryByWindowOn(env) ? TASKS_RECORD_CAP : MAX_TASKS);
 
+// omc-lokalne: the bounded start of a task text that the masks read, without a word that its end cuts (what is left of a secret may be too short for a mask to
+// know it). A word that starts inside the written length stays: it is longer than the rest of the bound, and a text of one long word is not written empty.
+function taskStart(text) {
+  const start = text.slice(0, TASK_SCAN_CHARS);
+  const cut = /\S/.test(text.charAt(TASK_SCAN_CHARS)) ? start.search(/(?<!\S)\S+$/) : -1;
+  return cut >= TASK_TEXT_CHARS ? start.slice(0, cut) : start;
+}
+
 // The text of a task as it is written. With the switch on more tasks are written and shown, so each goes through both masks first, the shared one under the mask of a
 // series (they read a bounded start of it).
-const taskText = (text, env) => oneLine(registryByWindowOn(env) ? cleanForJevLong(maskSecrets(String(text ?? '').slice(0, TASK_SCAN_CHARS))) : text, TASK_TEXT_CHARS);
+const taskText = (text, env) => oneLine(registryByWindowOn(env) ? cleanForJevLong(maskSecrets(taskStart(String(text ?? '')))) : text, TASK_TEXT_CHARS);
 
 /** Directory of the registry and the module's spool. */
 export function stateDirOf(env = process.env) {
@@ -285,6 +293,7 @@ export function openTasksLine(tasks) {
  * `options.afterJev`: the text follows a Jev compaction that removed something, so the open tasks are left out (see afterSessionStart).
  */
 export function renderRegistry(sessionId, agentId, env = process.env, writers, budgets = REFERENCE_BUDGETS, options = {}) {
+  if (budgets.chars < 1) return ''; // omc-lokalne: a budget below one character leaves no room for the text
   const reg = foldRegistry(sessionId, agentId, env, budgets);
   if (!reg) return '';
   const lines = [];

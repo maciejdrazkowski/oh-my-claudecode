@@ -13,7 +13,7 @@
  * expressions agree, both ways, on a corpus and on random strings, and checks the timing on long digit and dash runs.
  */
 
-import { maskPrivateKeys, maskSecrets } from './jev-mask.mjs';
+import { maskPrivateKeys, maskSecrets, maskSplitValues } from './jev-mask.mjs'; // omc-lokalne: maskSplitValues (a value split over two lines)
 
 // Secret paths: SSH keys (every file in a .ssh directory but known_hosts*, authorized_keys*, config, config.d/,
 // environment, rc and *.pub, and an id_rsa, id_dsa, id_ecdsa or id_ed25519 key anywhere), git and gh credentials,
@@ -848,7 +848,9 @@ function maskString(text, maxChars, { hidePaths, prose }) {
   const cutText = maxChars !== undefined && source.length > maxChars + WINDOW_MARGIN;
   const cut = cutText ? cutAndCloseTail(source, maxChars + WINDOW_MARGIN, prose ? PROSE_RUN_CHAR : TOKEN_CHAR) : source;
   const omitted = omitSecretLines(maskPrivateKeys(cut));
-  const masked = maskSecrets(maskUserinfo(maskHeaders(maskOptions(omitted)), cutText), { keepGitHashes: true });
+  // omc-lokalne: The split rule reads the text before the rule of the headers does: that rule masks the rest of the line after `x-api-key:`, so a trace line
+  // omc-lokalne: that ends in a header name looked like a field with a value, and the value on the next line stayed.
+  const masked = maskSecrets(maskUserinfo(maskHeaders(maskOptions(maskSplitValues(omitted))), cutText), { keepGitHashes: true }); // omc-lokalne: the split rule first
   return prose ? prose(masked) : masked;
 }
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+// omc-lokalne: the lines marked omc-lokalne below keep a version directory that carries the .omc-lokalne/ copy (patched in place) out of every cache move.
 // The commands behind the checks of the omc-doctor skill (skills/omc-doctor/SKILL.md). The skill runs one command per
 // Bash call: node omc-doctor.mjs <command>. Every command prints the lines the skill's diagnosis reads and ends with
 // exit code 0, except the two cache commands, which end with 1 when they refuse to move anything or a move fails,
@@ -1353,7 +1354,10 @@ const protectionOf = (dir, versions, foldCase = false) => {
         isHeld = false;
       }
     });
-  return { unreadable, reason: registry.unreadable ? registry.reason : unmapped, noIdentity, pinned, kept };
+  // omc-lokalne: a version directory with the .omc-lokalne/ copy is patched in place: it is protected and counts as pinned, so no command moves it aside.
+  const patched = versions.filter((name) => { try { return !!fs.lstatSync(path.join(dir, name, '.omc-lokalne')); } catch { return false; } }); // omc-lokalne
+  const withPatched = (list) => versions.filter((name) => patched.includes(name) || list.includes(name)); // omc-lokalne
+  return { unreadable, reason: registry.unreadable ? registry.reason : unmapped, noIdentity, pinned: withPatched(pinned), kept: withPatched(kept) }; // omc-lokalne
 };
 
 // == backup destination ==
@@ -1471,15 +1475,15 @@ const backupPlace = (registry) => {
 const REPAIR_MESSAGES = {
   outdated: {
     movedEnd: '.',
-    allProtected: 'Nothing to move: every cached version is pinned in installed_plugins.json or in use by a running session',
-    noPin: 'Nothing moved: no pinned cache version found, so nothing is moved',
+    allProtected: 'Nothing to move: every cached version is patched via .omc-lokalne, pinned in installed_plugins.json or in use by a running session', // omc-lokalne
+    noPin: 'Nothing moved: no patched (.omc-lokalne) or pinned cache version found, so nothing is moved', // omc-lokalne
     noCache: 'No plugin cache found',
-    footer: 'This command only cleans up cached versions and does not update the plugin. To update, run the Updater line that Step 1 printed, then restart Claude Code.',
+    footer: 'This command only cleans up cached versions and does not update the plugin. This installation is patched locally: do not run the Updater line; the owner updates it by deploying the patches.', // omc-lokalne
   },
   stale: {
     movedEnd: '',
-    allProtected: 'Nothing to move: keep every pinned version; do not prune cache versions by age, lexical/version order, or presence of a newer version',
-    noPin: 'Nothing moved: no pinned version found; manual review instead of pruning',
+    allProtected: 'Nothing to move: keep every patched (.omc-lokalne) or pinned version; do not prune cache versions by age, lexical/version order, or presence of a newer version', // omc-lokalne
+    noPin: 'Nothing moved: no patched (.omc-lokalne) or pinned version found; manual review instead of pruning', // omc-lokalne
     noCache: 'No cache to clean',
     footer: '',
   },
@@ -1542,7 +1546,7 @@ const cacheRepair = (kind) => {
       }
       const free = versions.filter((name) => !state.kept.includes(name));
       if (state.kept.length && !check) {
-        console.log(lead + 'Kept protected cache versions (pinned in installed_plugins.json or in use by a running session):', state.kept.join(', '));
+        console.log(lead + 'Kept protected cache versions (patched via .omc-lokalne, pinned in installed_plugins.json or in use by a running session):', state.kept.join(', ')); // omc-lokalne
       }
       if (state.pinned.length && free.length) {
         // Where the moves go is settled before the first one: a link in the way of the backup directory may lead into a

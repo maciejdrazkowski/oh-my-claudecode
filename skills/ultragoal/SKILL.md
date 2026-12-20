@@ -77,6 +77,7 @@ the commands below and in generated handoffs with `oh-my-claudecode.js`, or use
    the code-reviewer agent (`recommendation`) and the architect agent
    (`architectStatus`), and pass `--quality-gate-json` containing
    `aiSlopCleaner`, `verification`, and `codeReview` evidence (all clean).
+   When finishing the last story, also follow the closing rule in the Whole-path run before done section below.
 
 4. If the final review is not clean, do NOT mark complete. Record blockers:
    ```
@@ -103,6 +104,11 @@ the commands below and in generated handoffs with `oh-my-claudecode.js`, or use
 - Snapshots passed via `--claude-goal-json` are model-supplied proof of the active `/goal` state; OMC validates them for textual consistency with the plan's expected objective and ledger event, but it cannot independently observe Claude `/goal` state. They do not satisfy the PreToolUse `/goal` guard, which requires an actual active `/goal` — a host-injected snapshot or the native `/goal` the user set in-session.
 - If the Claude `/goal` slash command is renamed or restructured, only the handoff wording needs to change; the reconciliation logic is name-agnostic.
 </Important_Limitations>
+
+## Whole-path run before done
+
+<!-- omc-lokalne: whole-path run before done -->
+When the goal concerns effectiveness or the behavior of the whole configuration, the goal's first story is a whole-path run on 1-3 real items in every promised configuration, with a numeric threshold written down before the run. Done is the result of that run against the threshold; merging and green lane tests are a precondition, not done. Paid measurement starts only after a probe that the studied variable works (at least one call of the studied tool per model call), and stops at the first evidence that it does not work. Without such a run, the state is described as unmeasured. The last story of an effectiveness goal is not closed without the recorded result of that run against the threshold.
 
 ## Parallel session caveats
 

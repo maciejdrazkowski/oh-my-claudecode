@@ -20,6 +20,7 @@ import {
 } from "./stdin.js";
 import { parseTranscript } from "./transcript.js";
 import { hudTodos } from "../lib/task-list-read.js";
+import { readSessionCounts } from "./session-counts.js"; // omc-lokalne
 import {
   readHudState,
   readHudConfig,
@@ -59,7 +60,7 @@ import {
   resolveTranscriptPath,
   withWorktreePathRenderScope,
 } from "../lib/worktree-paths.js";
-import { writeFileSync, mkdirSync, existsSync, readFileSync } from "fs";
+import { writeFileSync, mkdirSync, existsSync, readFileSync, statSync, openSync, readSync, closeSync } from "fs"; // omc-lokalne: tail read of the consultation journal (2 MB)
 import { access, readFile } from "fs/promises";
 import { join, basename, dirname } from "path";
 import { spawn } from "child_process";
@@ -554,6 +555,69 @@ async function mainImpl(watchMode = false, skipInit = false): Promise<void> {
           }
         })();
 
+    // omc-lokalne: segments "doradca N" (advisor, from the transcript) and "konsultant N" (consultant, from the GLM consultation journals).
+    // Switches (off by default): with the switch off the context values are 0, so renderCallCounts output is byte-identical to upstream.
+    // Counted are only the end rows of the journal for model calls (ok, stale, niewazne-cytaty; closed list hard-coded because the
+    // plugin does not read the repo; cache and stop rows are not model calls) with ts not earlier than the first timestamp of the current
+    // transcript file; journal files over 2 MB: only the last 2 MB; a read error gives 0, never an exception.
+    // Both values from the transcript come from session-counts.ts, which covers the whole file, not the tail window of parseTranscript.
+    const CALL_STATUSES = new Set(["ok", "stale", "niewazne-cytaty"]); // omc-lokalne: model calls only
+    const countConsultations = (sessionStartValue: unknown): number => { // omc-lokalne
+      try { // omc-lokalne
+        const startMs = sessionStartValue instanceof Date ? sessionStartValue.getTime() : Date.parse(String(sessionStartValue ?? "")); // omc-lokalne
+        if (!Number.isFinite(startMs) || !process.env.HOME) { // omc-lokalne
+          return 0; // omc-lokalne
+        } // omc-lokalne
+        let total = 0; // omc-lokalne
+        for (const stateDirName of ["golem", "jev"]) { // omc-lokalne
+          const journalPath = join(process.env.HOME, ".omc", "state", stateDirName, "konsultacje.jsonl"); // omc-lokalne
+          let buf: Buffer; // omc-lokalne
+          try { // omc-lokalne
+            const size = statSync(journalPath).size; // omc-lokalne
+            const tailBytes = 2 * 1024 * 1024; // omc-lokalne
+            if (size > tailBytes) { // omc-lokalne
+              const fd = openSync(journalPath, "r"); // omc-lokalne
+              try { // omc-lokalne
+                const tmp = Buffer.alloc(tailBytes); // omc-lokalne
+                const bytesRead = readSync(fd, tmp, 0, tailBytes, size - tailBytes); // omc-lokalne
+                buf = tmp.subarray(0, bytesRead); // omc-lokalne
+              } finally { // omc-lokalne
+                closeSync(fd); // omc-lokalne
+              } // omc-lokalne
+            } else { // omc-lokalne
+              buf = readFileSync(journalPath); // omc-lokalne
+            } // omc-lokalne
+          } catch { // omc-lokalne
+            continue; // omc-lokalne: missing file or read error counts 0 for this journal
+          } // omc-lokalne
+          for (const line of buf.toString("utf8").split("\n")) { // omc-lokalne
+            if (!line.trim()) { // omc-lokalne
+              continue; // omc-lokalne
+            } // omc-lokalne
+            let row: { ts?: unknown; typ?: unknown; status?: unknown } | null = null; // omc-lokalne
+            try { // omc-lokalne
+              row = JSON.parse(line); // omc-lokalne
+            } catch { // omc-lokalne
+              continue; // omc-lokalne
+            } // omc-lokalne
+            const tsMs = Date.parse(String(row?.ts)); // omc-lokalne
+            if (row?.typ !== "start" && row?.typ !== "cache" && typeof row?.status === "string" && CALL_STATUSES.has(row.status) && Number.isFinite(tsMs) && tsMs >= startMs) { // omc-lokalne
+              total++; // omc-lokalne
+            } // omc-lokalne
+          } // omc-lokalne
+        } // omc-lokalne
+        return total; // omc-lokalne
+      } catch { // omc-lokalne
+        return 0; // omc-lokalne
+      } // omc-lokalne
+    }; // omc-lokalne
+    const advisorEnabled = process.env.OMC_HUD_DORADCA === "on"; // omc-lokalne
+    const consultantEnabled = process.env.OMC_HUD_KONSULTANT === "on"; // omc-lokalne
+    // omc-lokalne: with both switches off the transcript is not scanned, so nothing extra is read or written
+    const sessionCounts = advisorEnabled || consultantEnabled // omc-lokalne
+      ? readSessionCounts(resolvedTranscriptPath, cwd, currentSessionId ?? undefined) // omc-lokalne
+      : null; // omc-lokalne
+
     // Build render context
     const context: HudRenderContext = {
       contextPercent,
@@ -586,6 +650,8 @@ async function mainImpl(watchMode = false, skipInit = false): Promise<void> {
       toolCallCount: transcriptData.toolCallCount,
       agentCallCount: transcriptData.agentCallCount,
       skillCallCount: transcriptData.skillCallCount,
+      advisorCallCount: advisorEnabled ? (sessionCounts?.advisorCalls ?? 0) : 0, // omc-lokalne: 0 with the switch off, HUD line as upstream
+      consultantCallCount: consultantEnabled ? countConsultations(sessionCounts?.firstTimestamp) : 0, // omc-lokalne: golem and jev journals, end rows delivered since the session start
       promptTime: hudState?.lastPromptTimestamp
         ? new Date(hudState.lastPromptTimestamp)
         : null,

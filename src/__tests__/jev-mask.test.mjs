@@ -841,12 +841,24 @@ describe.each([
       ['sk-ant-' + 'a1'.repeat(20), 'sk-ant-***'],
       ['xoxb-' + 'a1'.repeat(20), 'xoxb-***'],
       ['AKIAIOSFODNN7EXAMPLE', 'AKIA***'],
+      ['ASIAIOSFODNN7EXAMPLE', 'ASIA***'], // omc-lokalne
+      ['xai-' + 'a1'.repeat(10), 'xai-***'], // omc-lokalne
+      ['gsk_' + 'a1'.repeat(10), 'gsk_***'], // omc-lokalne
       ['eyJabcdefgh.abcdefgh.abcdefgh', 'eyJ***'],
       // A long string that no rule knows is still masked whole.
       ['id ' + 'a1'.repeat(20), 'id ***'],
     ];
     for (const [text, masked] of cases) expect({ text, out: mask(text) }).toEqual({ text, out: masked });
   });
+
+  it('leaves what only looks like a key as it is: a short token after xai- or gsk_, lower-case or short asia', () => { // omc-lokalne
+    for (const text of ['gsk_abc', 'xai-abc', 'use xai-1234567 here', 'asia-pacific region', 'ASIA', 'ASIAPACIFIC', 'ASIA1234567890123456789']) {
+      expect({ text, out: mask(text) }).toEqual({ text, out: text });
+    }
+  });
+  it('hides MY_ + gsk_ + 16 letters: behind an underscore at least 12 letters behind the prefix are hidden', () => { // omc-lokalne
+    expect(mask('MY_gsk_abcdefghijklmnop')).toBe('MY_gsk_***'); // omc-lokalne
+  }); // omc-lokalne
 
   it('masks a value that only shows once the first value of its field is masked (the second pass reads what the first one made)', () => {
     const cases = [

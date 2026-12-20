@@ -1283,8 +1283,9 @@ function writeStopEndRow(endType, totalBlocks, sessionId, stateDir) {
 // the threshold of blocks without progress gets the blocked text instead of a release, and the series ends at the
 // reinforcement ceiling at the latest. Only inside the OMC_JEV_STOP_PROGRESS=1 branch.
 function isProviderProcess() {
-  return Boolean(process.env.OMC_PROVIDER);
+  return Boolean(process.env.OMC_PROVIDER) || String(process.env.OMC_DOSTAWCA ?? "").trim() === "zai"; // omc-lokalne: + OMC_DOSTAWCA=zai, the marker the GLM executor launchers set
 }
+
 
 // The progress state of the current block series, kept in the ultragoal state
 // (tolerant read: a broken state restarts the counter, a dependency failure

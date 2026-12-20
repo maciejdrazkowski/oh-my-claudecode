@@ -132,25 +132,47 @@ const NAMED_VALUE = new RegExp(String.raw`((?:api[_-]?key|access[_-]?key|client[
 // or a key). A serialized line break (`\n` in a JSON text) is a line break too. Where a value starts on the name line, the KEY= and name:
 // value rules read it (their whitespace crosses the line break), so this rule reads only the rest. Linear: every line is read once.
 const SPLIT_BREAK = /(\r\n?|[\n\u0085\u2028\u2029]|(?<!\\)\\+(?:(?:r\\+)?[nr]|u(?:00(?:0[a-dA-D]|85)|202[89])))/;
-const SPLIT_KEYWORD = String.raw`(?=[A-Za-z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|PASS|PWD|CREDENTIALS?))[A-Za-z0-9_]+`;
+// omc-lokalne: The keyword is read as the same-line rules read it: an English keyword may stand anywhere in the word (as in the `*KEY=` rule), and a
+// omc-lokalne: word that ends in a local name (hasło, klucz, sekret, passwort, kennwort, contraseña) is a name too, so `kluczowe:` is not one.
+const SPLIT_KEYWORD = String.raw`(?:(?=[A-Za-z0-9_]*(?:${ENGLISH_KEYWORDS}))[A-Za-z0-9_]+|[\p{L}\p{N}\p{M}_]*(?:${localNames(false)}))`; // omc-lokalne
 const SPLIT_NAME = new RegExp(String.raw`(?:^|[^\p{L}\p{N}_])(?=${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=])${SPLIT_KEYWORD}\b["'\]]*[^\S\n]*[:=](?![^\S\n]*(?:[^\s"'&;|)]|\\*["'][^\S\n]*\S))`, 'iu');
 const SPLIT_NOT_VALUE = /^[^\S\n]*(?:#{1,6}(?:\s|$)|-{3,}|[A-Za-z][A-Za-z0-9_.-]*:(?:\s|$))/;
 const SPLIT_VALUE_RUN = /[^\s"'&;|()]+/g;
 const SPLIT_VALUE_WORD = /[\p{L}\p{N}]/u;
-function splitValueLineMasked(line) {
-  const runs = [...line.matchAll(SPLIT_VALUE_RUN)];
-  const words = runs.filter((run) => SPLIT_VALUE_WORD.test(run[0]));
-  if (!words.length) return line;
-  const kept = new Set([words[0], words[words.length - 1]]);
-  let out = '';
-  let at = 0;
-  for (const run of runs) {
-    if (!kept.has(run) && !(run[0].length >= 4 && /[0-9]/.test(run[0]) && /[A-Za-z]/.test(run[0]))) continue;
-    out += `${line.slice(at, run.index)}***`;
-    at = run.index + run[0].length;
-  }
-  return out + line.slice(at);
-}
+const SPLIT_VALUE_END = /[\s"'&;|()]/; // omc-lokalne
+// omc-lokalne: The end of the last run before `limit` that holds a letter or a digit (0: none); the line is read back from there, every character once.
+function splitValueLastEnd(line, limit) { // omc-lokalne
+  for (let end = limit, start = limit; end > 0; end = start) { // omc-lokalne
+    while (end > 0 && SPLIT_VALUE_END.test(line[end - 1])) end--; // omc-lokalne
+    start = end; // omc-lokalne
+    while (start > 0 && !SPLIT_VALUE_END.test(line[start - 1])) start--; // omc-lokalne
+    if (start < end && SPLIT_VALUE_WORD.test(line.slice(start, end))) return end; // omc-lokalne
+  } // omc-lokalne
+  return 0; // omc-lokalne
+} // omc-lokalne
+// omc-lokalne: The value itself, whatever characters it holds: the first run of the line with a letter or a digit and the last one of the line (`echo <value>`); in
+// omc-lokalne: a line that starts with a bracketed tag (a trace line) the whole command between its parentheses is the value, so a value cut by a parenthesis, a
+// omc-lokalne: comma, a colon or an ampersand goes whole. Any other run is masked when it has at least four characters, a letter and a digit. The first run
+// omc-lokalne: can be an ordinary word before the value (`cd dir2 && echo <value>`).
+function splitValueLineMasked(line) { // omc-lokalne
+  const tag = /^\[[^\]\n]*\]/.exec(line); // omc-lokalne
+  const open = tag ? line.indexOf('(', tag[0].length) : -1; // omc-lokalne
+  const close = open < 0 ? -1 : line.indexOf(')', open); // omc-lokalne
+  const lastEnd = open < 0 || close < 0 ? splitValueLastEnd(line, line.length) : 0; // omc-lokalne
+  SPLIT_VALUE_RUN.lastIndex = 0; // omc-lokalne
+  let out = ''; // omc-lokalne
+  let at = 0; // omc-lokalne
+  let first = true; // omc-lokalne
+  for (let run; (run = SPLIT_VALUE_RUN.exec(line));) { // omc-lokalne
+    const word = SPLIT_VALUE_WORD.test(run[0]); // omc-lokalne
+    const end = run.index + run[0].length; // omc-lokalne
+    if (!(word && (first || end === lastEnd || (open < end && end <= close && run.index > open))) && (run[0].length < 4 || !/[0-9]/.test(run[0]) || !/[A-Za-z]/.test(run[0]))) continue; // omc-lokalne
+    if (word) first = false; // omc-lokalne
+    out += `${line.slice(at, run.index)}***`; // omc-lokalne
+    at = end; // omc-lokalne
+  } // omc-lokalne
+  return at ? out + line.slice(at) : line; // omc-lokalne
+} // omc-lokalne
 // `name` is the test of a name line: SPLIT_NAME (any keyword) unless the caller passes its own (the task list passes a whole segment).
 function maskSplitValues(text, name = SPLIT_NAME) {
   if (!/[=:]/.test(String(text ?? ''))) return text;
@@ -301,7 +323,12 @@ function unquoted(value, quote) {
 function maskRules(source, rules, lastRules) {
   const pass = (text) => maskParts(maskParts(text, rules, (t) => pairParts(t).concat(keyParts(t))), lastRules, () => []);
   const once = pass(source);
-  return once === source ? once : pass(once);
+  // omc-lokalne: keys behind `_` (`env_<key>`), where `\b` sees no start. They are read in the finished text, so that what the rules
+  // omc-lokalne: above mask stays masked. Nothing but a letter or a digit may precede such a prefix; behind `_` a key of any of the prefixes
+  // omc-lokalne: above needs 12 letters and digits, the length the keys of the providers take behind `env_`.
+  return (once === source ? once : pass(once)) // omc-lokalne
+    .replace(/(?<=_)(gsk_|xai-|sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|(?:sk|rk|pk)_(?:live|test)_|hf_|npm_)[A-Za-z0-9]{12}[A-Za-z0-9_-]*/g, '$1***') // omc-lokalne
+    .replace(/(?<![A-Za-z0-9])(AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])/g, '$1***'); // omc-lokalne
 }
 function maskParts(source, rules, scan) {
   const parts = [];

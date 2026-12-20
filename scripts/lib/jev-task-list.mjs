@@ -314,7 +314,12 @@ export function maskListText(text) {
   // A value on the line after a whole secret name is read before the other rules (the split rule of scripts/lib/jev-mask.mjs).
   let s = maskSplitValues(String(text ?? ''), SEGMENT_NAME);
   for (const [re, to] of LIST_SECRET_RULES) s = s.replace(re, to);
-  return maskAssignments(s);
+  // omc-lokalne: key shapes behind `_`, `-`, a dot or any character that is no letter or digit (`env_<key>`), where `\b` sees no start;
+  // omc-lokalne: after the assignments, which need the names around it. Nothing but a letter or a digit may precede such a prefix; a
+  // omc-lokalne: gsk_ or xai- key needs 12 letters and digits, the length the keys of the providers take behind `env_`.
+  return maskAssignments(s) // omc-lokalne
+    .replace(/(?<![A-Za-z0-9])((?:gsk_|xai-))[A-Za-z0-9]{12}[A-Za-z0-9_-]*/g, '$1***') // omc-lokalne
+    .replace(/(?<=_)(sk-(?:ant-|proj-)?|gh[pousr]_|github_pat_|glpat-|xox[abprs]-|(?:sk|rk|pk)_(?:live|test)_|hf_|npm_)[A-Za-z0-9]{12}[A-Za-z0-9_-]*/g, '$1***'); // omc-lokalne: the other prefixes of the rules above, behind `_` (a word boundary sees no start there)
 }
 
 const cut = (text, max) => {

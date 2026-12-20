@@ -776,17 +776,18 @@ console.log(JSON.stringify(Array.from({ length: n }, () => ({ pid: null }))));
   }, SLOW);
 
   // --- the provider field of the rows: OMC_JEV_SESSION_PROVIDER=1 ---
-  it('without OMC_JEV_SESSION_PROVIDER no row has a provider field, also when OMC_PROVIDER is set (a start, a dry run, a resume)', async () => {
+  // omc-lokalne: the local layer writes `provider` (taken from the starter) without the switch
+  it('without OMC_JEV_SESSION_PROVIDER the row names the provider of the starter, not OMC_PROVIDER (a start, a dry run, a resume)', async () => {
     const env = { OMC_PROVIDER: 'acme' };
     const regular = await start({ env });
-    assert.ok(regular.result.code === 0 && !('provider' in regular.row), js(regular.row));
+    assert.ok(regular.result.code === 0 && regular.row.provider === 'claude', js(regular.row));
     const dry = await start({ env, args: ['--dry-run'] });
-    assert.ok(dry.row.result === 'dry-run' && !('provider' in dry.row), js(dry.row));
+    assert.ok(dry.row.result === 'dry-run' && dry.row.provider === 'claude', js(dry.row));
     const logs = join(logsRoot, `s${++counter}`);
     mkdirSync(logs, { recursive: true });
     const resumed = await run(['--resume', 'prv000001', '--prompt', 'p', '--cwd', project], launcherEnv({ logs, extra: env }));
     assert.equal(resumed.code, 0, resumed.stderr.slice(0, 200));
-    assert.ok(!('provider' in rowsOf(logs, 'sessions.jsonl').at(-1)), js(rowsOf(logs, 'sessions.jsonl').at(-1)));
+    assert.ok(rowsOf(logs, 'sessions.jsonl').at(-1).provider === 'claude', js(rowsOf(logs, 'sessions.jsonl').at(-1)));
   }, SLOW);
   it('with OMC_JEV_SESSION_PROVIDER=1 the row names the profile of OMC_PROVIDER, `claude` without it or when it is blank; a start, a dry run and a resume', async () => {
     const on = { OMC_JEV_SESSION_PROVIDER: '1' };
@@ -829,10 +830,11 @@ console.log(JSON.stringify(Array.from({ length: n }, () => ({ pid: null }))));
     assert.ok(plainResume.result === 'pool-refused' && !('advisor' in plainResume) && !('provider' in plainResume), js(plainResume));
   }, SLOW);
 
-  it('only the exact value 1 switches the provider field on', async () => {
+  // omc-lokalne: any other value keeps the provider of the starter, which the local layer always writes
+  it('only the exact value 1 takes the provider name from OMC_PROVIDER', async () => {
     for (const value of ['true', '0', '']) {
       const r = await start({ env: { OMC_JEV_SESSION_PROVIDER: value, OMC_PROVIDER: 'acme' } });
-      assert.ok(r.result.code === 0 && !('provider' in r.row), `${value}: ${js(r.row)}`);
+      assert.ok(r.result.code === 0 && r.row.provider === 'claude', `${value}: ${js(r.row)}`);
     }
   }, SLOW);
 

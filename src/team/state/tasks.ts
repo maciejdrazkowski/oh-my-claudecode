@@ -41,14 +41,19 @@ export const TASK_CLAIM_LEASE_MS = 15 * 60 * 1000;
 /** Upper bound for OMC_TEAM_TASK_LEASE_MS. */
 const TASK_LEASE_CAP_MS = 4 * 60 * 60 * 1000;
 
+// omc-lokalne: upper bound while OMC_PANEL_QUOTA_WAIT=1, because omc-team-glm already adds the longest quota wait to the lease.
+const TASK_LEASE_QUOTA_WAIT_CAP_MS = 168 * 60 * 60 * 1000;
+
 /**
  * Lease window for claim, renewal, and recovery adoption. OMC_TEAM_TASK_LEASE_MS
  * overrides the default; values that are not a positive number fall back to
- * TASK_CLAIM_LEASE_MS, and larger values are capped at 4 h.
+ * TASK_CLAIM_LEASE_MS, and larger values are capped at 4 h (168 h while
+ * OMC_PANEL_QUOTA_WAIT=1).
  */
 export function taskLeaseMs(): number {
   const ms = Number(String(process.env.OMC_TEAM_TASK_LEASE_MS ?? '').trim());
-  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, TASK_LEASE_CAP_MS) : TASK_CLAIM_LEASE_MS;
+  const cap = process.env.OMC_PANEL_QUOTA_WAIT === '1' ? TASK_LEASE_QUOTA_WAIT_CAP_MS : TASK_LEASE_CAP_MS; // omc-lokalne
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, cap) : TASK_CLAIM_LEASE_MS;
 }
 
 export interface TaskDependencyFields {
