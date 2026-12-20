@@ -36,6 +36,10 @@ The modification dates of a version are judged again after the read of the prote
 
 On this locally patched installation a version directory that holds a `.omc-lokalne/` copy (patched in place by `omc-lokalne`) is protected like a pinned version and is never moved aside, whatever else this section says; such a version is reported as kept, and the command never updates the plugin: the owner updates it by deploying the patches. <!-- omc-lokalne -->
 
+Why the rules of the skill say "on this patched install no update" (the rules themselves are the skill's; this is the reason and what to say):
+
+A patched install is a plugin version whose directory holds a `.omc-lokalne/` copy: the owner's patch layer, deployed into that version by the owner. The updater (the `Updater:` line of Step 1, and `omc update` for `Channel: npm`) installs the released version over that directory, which would replace the patches. So no step runs an updater line and none recommends it. Report the outdated version or the missing file as the rule says, and say that the owner deploys the patches. The cache commands never move aside a version that holds a `.omc-lokalne/` copy, and the footer of `cache-outdated` says the same. <!-- omc-lokalne -->
+
 ## paths-and-locator
 
 How a `..` in `CLAUDE_CONFIG_DIR` is folded, and how the locator line of each shell block finds the script (the note at the top of SKILL.md):
@@ -163,9 +167,3 @@ K() { D="$C/$1.bak-$(date -u +%Y%m%d%H%M%S)-$$"; [ ! -e "$D" ] && [ ! -L "$D" ] 
 ```
 
 **Note**: Only move (never delete) if these contain oh-my-claudecode-related files. If user has custom agents/commands/skills, warn them and ask before moving.
-
-## patched-install
-
-Why the rules of the skill say "on this patched install no update" (the rules themselves are the skill's; this is the reason and what to say):
-
-A patched install is a plugin version whose directory holds a `.omc-lokalne/` copy: the owner's patch layer, deployed into that version by the owner. The updater (the `Updater:` line of Step 1, and `omc update` for `Channel: npm`) installs the released version over that directory, which would replace the patches. So no step runs an updater line and none recommends it. Report the outdated version or the missing file as the rule says, and say that the owner deploys the patches. The cache commands never move aside a version that holds a `.omc-lokalne/` copy (section `cache-guard`), and the footer of `cache-outdated` says the same. <!-- omc-lokalne -->
