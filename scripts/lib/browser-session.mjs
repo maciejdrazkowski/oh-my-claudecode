@@ -160,9 +160,12 @@ function lockIsStale(lockPath) {
 
 /**
  * Move a stale lock aside under a unique name and delete it there. If the moved lock turns out to belong to a
- * live launcher (another one took over first), it is put back.
+ * live launcher (another one took over first), it is put back when the name is still free. Node has no atomic
+ * compare-and-move: between the staleness check and the rename another launcher can take the name, and then the
+ * lock of that launcher can be lost. The check below narrows that window; it does not close it.
  */
 function takeOverStale(lockPath) {
+  if (!lockIsStale(lockPath)) return;
   const grave = `${lockPath}.stale.${process.pid}.${Date.now()}`;
   try {
     renameSync(lockPath, grave);
@@ -197,7 +200,10 @@ async function withLock(lockPath, fn) {
       break;
     } catch (error) {
       rmSync(staging, { recursive: true, force: true });
-      if (error.code !== 'EEXIST' && error.code !== 'ENOTEMPTY') throw error;
+      // Windows reports a rename onto a held directory as EPERM or EACCES, so an existing lock counts as held there too.
+      const held = error.code === 'EEXIST' || error.code === 'ENOTEMPTY'
+        || ((error.code === 'EPERM' || error.code === 'EACCES') && existsSync(lockPath));
+      if (!held) throw error;
     }
     if (lockIsStale(lockPath)) {
       takeOverStale(lockPath);
@@ -322,8 +328,9 @@ export async function acquireBrowser({ profile, omcRoot, ownerPid, env }) {
     let state = readState(stateRoot, profile.name);
     let wsEndpoint = await managedReusable(state);
     if (!wsEndpoint) {
-      // Chrome starts under one shared lock, so two profiles cannot both pick the same free port.
-      state = await withLock(join(stateRoot, 'ports.lock'), () => startChrome(profile, env));
+      // Chrome starts under one shared lock, so two profiles cannot both pick the same free port. The name starts
+      // with a dot, which no profile name can (PROFILE_NAME), so it never equals a profile's own <name>.lock.
+      state = await withLock(join(stateRoot, '.ports.lock'), () => startChrome(profile, env));
       writeState(stateRoot, profile.name, state);
       wsEndpoint = state.webSocketDebuggerUrl;
     }

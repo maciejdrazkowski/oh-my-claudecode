@@ -16,14 +16,14 @@ const FRAGMENT_LIMIT_BYTES = 1800;
 const FRAGMENTS = ['linux.md', 'macos.md', 'windows.md', 'hardening.md'];
 const SYSTEM_FRAGMENTS = ['linux.md', 'macos.md', 'windows.md'];
 // Check commands are read-only. Each pattern tolerates extra whitespace and the common ways to change state.
+// Matching ignores case: PowerShell verbs and flags are case-insensitive.
 const CHANGING_COMMAND = new RegExp([
   String.raw`\bufw\s+(?:--force\s+)?(?:enable|allow|deny|reload|delete|disable|reset|limit)\b`,
   String.raw`\bsystemctl\s+(?:restart|stop|disable|enable|mask|unmask|start|kill|reload|daemon-reload)\b`,
   String.raw`\bsed\s+-i`,
-  String.raw`\bpfctl\s+-e`,
+  String.raw`\bpfctl\s+-[edf]\b`,
   String.raw`\bfdesetup\s+enable`,
-  String.raw`\bSet-NetFirewallProfile`,
-  String.raw`\bEnable-\w+`,
+  String.raw`\b(?:New|Set|Remove|Disable|Enable)-\w+`,
   String.raw`\bsudo\b`,
   String.raw`\biptables\b`,
   String.raw`\bnft\s+(?:add|delete|flush|insert|replace)\b`,
@@ -32,7 +32,11 @@ const CHANGING_COMMAND = new RegExp([
   String.raw`\b(?:apt|apt-get|dnf|yum|brew)\s+(?:install|upgrade|remove|purge|update)\b`,
   String.raw`\bsoftwareupdate\s+(?:-i|--install)\b`,
   String.raw`\btmutil\s+(?:enable|disable)\b`,
-].join('|'));
+  String.raw`\bsocketfilterfw\s+--(?!get)`,
+  String.raw`\blaunchctl\s+(?:load|unload|enable|disable|bootstrap|bootout|kickstart|kill|remove|start|stop)\b`,
+  String.raw`\bsystemsetup\s+-set`,
+  String.raw`\bfirewall-cmd\b[^\n]*--(?:add|remove|permanent|reload|set)`,
+].join('|'), 'i');
 const POINTER = /`([\w-]+\.md)`, section `([^`]+)`/g;
 
 const bytes = (text: string): number => Buffer.byteLength(text, 'utf8');

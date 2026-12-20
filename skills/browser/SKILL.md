@@ -26,13 +26,7 @@ Select a profile with `OMC_BROWSER_PROFILE=<name>` or `--profile <name>`.
 
 ## Your own Chrome
 
-To attach to a browser you started yourself, start it with its own data directory, not your everyday profile:
-
-```
-chrome --remote-debugging-port=9222 --user-data-dir=/path/to/separate/dir
-```
-
-An attach profile (`{"mode": "attach", "cdpUrl": "http://127.0.0.1:9222"}`) is refused in `.claude/omc.jsonc`, because that file is part of the project and an endpoint receives your credentials. Chrome refuses remote debugging on its default data directory in recent versions, so a separate directory is required.
+Attaching to a browser you started yourself is not supported in this version. An attach profile is refused in `.claude/omc.jsonc`, because that file is part of the project and an endpoint receives your credentials, and no user-level place for endpoints exists yet. Use a managed profile: the launcher starts Chrome with its own data directory.
 
 ## Dialogs
 

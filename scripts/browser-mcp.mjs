@@ -85,7 +85,12 @@ async function runSession({ profile, cwd, env }) {
 
   let guard = null;
   let child = null;
-  const forward = (signal) => () => child?.kill(signal);
+  // A signal that arrives before npx exists (the guard is still attaching) must not be lost.
+  let terminating = false;
+  const forward = (signal) => () => {
+    terminating = true;
+    child?.kill(signal);
+  };
   const onInterrupt = forward('SIGINT');
   const onTerminate = forward('SIGTERM');
   process.on('SIGINT', onInterrupt);
@@ -102,6 +107,7 @@ async function runSession({ profile, cwd, env }) {
     }).catch((error) => {
       throw new Error(`dialog guard unavailable: ${redactUrl(error.message)}`);
     });
+    if (terminating) throw new Error('stopped by a signal before npx started');
 
     const invocation = npxCommand({ env });
     child = spawn(invocation.command, [...invocation.prefix, ...buildPlaywrightArgs({ profile, wsEndpoint })], { stdio: 'inherit', env });

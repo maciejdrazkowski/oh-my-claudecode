@@ -4,6 +4,9 @@
  *
  * Profiles come from `browser.profiles` in `.claude/omc.jsonc`. This module starts no
  * process; findFreePort only probes a listening socket and resolveExecutable only checks files.
+ *
+ * Attach profiles have no trusted source yet: the project file may not declare one (it would receive
+ * credentials), and no user-level file is read. The attach code stays as a follow-up for the maintainer.
  */
 import { readFileSync, existsSync, realpathSync } from 'node:fs';
 import { createServer } from 'node:net';

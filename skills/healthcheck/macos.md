@@ -12,6 +12,6 @@ pfctl -s info
 tmutil status
 fdesetup status
 softwareupdate --schedule
-pgrep -l sshd
+lsof -nP -iTCP:22 -sTCP:LISTEN
 tmutil latestbackup
 ```
