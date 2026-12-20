@@ -260,7 +260,7 @@ function splitValueLineMasked(line) { // omc-lokalne
   const tag = /^\[[^\]\n]*\]/.exec(line); // omc-lokalne
   const open = tag ? line.indexOf('(', tag[0].length) : -1; // omc-lokalne
   const close = open < 0 ? -1 : line.indexOf(')', open); // omc-lokalne
-  const lastEnd = open < 0 || close < 0 ? splitValueLastEnd(line, line.length) : 0; // omc-lokalne
+  const lastEnd = splitValueLastEnd(line, line.length); // omc-lokalne: also in a trace line, where the last run goes as upstream's splitValueLineMasked masks it
   SPLIT_VALUE_RUN.lastIndex = 0; // omc-lokalne
   let out = ''; // omc-lokalne
   let at = 0; // omc-lokalne
@@ -357,7 +357,10 @@ const maskSeriesKeys = (text) => text?.replace(/(?<=_)((?:sk|rk|pk)_(?:live|test
 // omc-lokalne: the rules mask the key: read on the raw line, the net sees the value glued to the key (once the key is masked, `***` hides it).
 const RESIDUAL_KEY_SHAPE = /(?<=_)(?:AKIA|ASIA)[0-9A-Z]{16}(?![A-Za-z0-9])|(?<=_)(?:gsk_|xai-)[A-Za-z0-9]{8}/ // omc-lokalne
 const replaceResidualKeyLines = (text) => text?.split('\n').map((line) => RESIDUAL_KEY_SHAPE.test(line) && RESIDUAL_SECRET.test(line) ? RESIDUAL_LINE : line).join('\n') // omc-lokalne
-function archiveMaskedLong(text) { return maskSeriesKeys(maskByChunks(replaceResidualKeyLines(text), archiveMasked)) } // omc-lokalne
+// omc-lokalne: a file that keeps a value under passwort, kennwort or contraseña is held (undefined), as the check of the other stages holds it: upstream's
+// omc-lokalne: series mask does not read these names, so its file keeps the value and the shared check (LOCAL_NAMES) holds the series. hasło, klucz and sekret keep their masks.
+const HELD_OTHER_NAME = new RegExp(String.raw`(?<![\p{L}\p{N}_])(?:passwort|kennwort|contrase(?:\u00f1|n[\u0300-\u036f]*)a)[ \t]*[:=][\\"'\x60 \t]*[\p{L}\p{N}]`, 'iu') // omc-lokalne
+function archiveMaskedLong(text) { return HELD_OTHER_NAME.test(text) ? undefined : maskSeriesKeys(maskByChunks(replaceResidualKeyLines(text), archiveMasked)) } // omc-lokalne
 const cleanForJevLong = (text) => maskSeriesKeys(maskByChunks(text, cleanForJev)) // omc-lokalne
 function archiveMasked(text) {
   if (text.length > 2 * SECRET_TEXT_HALF) return undefined

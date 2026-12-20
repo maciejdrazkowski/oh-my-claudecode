@@ -1128,11 +1128,13 @@ describe('HOST_ATTACHMENTS: the names of used skills in the record, and linear t
     for (const text of [used(`${long} ${key}`), loaded(`/x/skills/${long} ${key}`)]) expect(await namesOf([text])).toEqual(['***']);
   });
 
-  it('keeps a word that ends where the bounded read ends, and leaves out a name that is one longer word', async () => {
+  it('keeps a word that ends where the bounded read ends, and reads one longer word up to the bound', async () => {
     const long = 'Q7w'.repeat(200).slice(0, 595);
     expect(await namesOf([used(`${long} tail more`)])).toEqual(['*** tail']); // 595 characters, a space and 'tail' make 600
     expect(await namesOf([used(`${long} tail`)])).toEqual(['*** tail']);
-    expect(await namesOf([used('n'.repeat(601), 'demo')])).toEqual(['demo']);
+    // omc-lokalne: a single word longer than the read keeps its start, as upstream (jev-compaction-host-attachments.test.mjs, 'masks a key in a name
+    // and cuts a long name': upstream reads the first 600 characters of a name, so its 5000-character name is recorded as 'n' x 80)
+    expect(await namesOf([used('n'.repeat(601), 'demo')])).toEqual(['n'.repeat(80), 'demo']);
     expect(await namesOf([used('n'.repeat(600))])).toEqual(['n'.repeat(80)]);
   });
 
