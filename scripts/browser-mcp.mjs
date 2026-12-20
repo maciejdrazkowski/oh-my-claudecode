@@ -11,20 +11,21 @@
  * browser.profiles in .claude/omc.jsonc (see scripts/lib/browser-profiles.mjs).
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveOmcStateRoot } from './lib/state-root.mjs';
 import { detectBrowser, findOnPath } from './lib/browser-detect.mjs';
 import {
   buildPlaywrightArgs,
+  dataDirFor,
   DEFAULT_PROFILE_NAME,
+  npxCommand,
   profileWarnings,
   readBrowserProfiles,
   redactUrl,
   refusePersonalProfile,
   selectProfile,
-  browserDataDir,
 } from './lib/browser-profiles.mjs';
 import { startDialogGuard } from './lib/browser-dialog-guard.mjs';
 import {
@@ -39,6 +40,21 @@ hardenWindowsExeSearch();
 
 const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const SERVER_NAME = 'omc-browser';
+const DEEP_TIMEOUT_MS = 60_000;
+
+// OMC_BROWSER_DEEP_TIMEOUT_MS shortens the deep check's limit; the tests use it to keep a stalled npx short.
+function deepTimeoutMs(env) {
+  const value = Number(env.OMC_BROWSER_DEEP_TIMEOUT_MS);
+  return value > 0 ? value : DEEP_TIMEOUT_MS;
+}
+
+function withDeadline(promise, ms, message) {
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${message} within ${ms / 1000} s`)), ms);
+  });
+  return Promise.race([promise, deadline]).finally(() => clearTimeout(timer));
+}
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -67,30 +83,41 @@ async function runSession({ profile, cwd, env }) {
   const ownerPid = process.ppid;
   const { wsEndpoint } = await acquireBrowser({ profile, omcRoot, ownerPid, env });
 
-  const guard = await startDialogGuard({
-    wsUrl: wsEndpoint,
-    policy: profile.dialogPolicy,
-    onFailure: (error) => console.error(`omc-browser: dialog guard stopped: ${redactUrl(error.message)}`),
-  }).catch((error) => {
-    console.error(`omc-browser: dialog guard unavailable: ${redactUrl(error.message)}`);
-    return null;
-  });
-
-  const child = spawn('npx', buildPlaywrightArgs({ profile, wsEndpoint }), { stdio: 'inherit', env });
-  const forward = (signal) => () => child.kill(signal);
-  process.on('SIGINT', forward('SIGINT'));
-  process.on('SIGTERM', forward('SIGTERM'));
-  const code = await new Promise((resolveExit) => {
-    child.on('error', (error) => {
-      console.error(`omc-browser: cannot start npx: ${error.message}`);
-      resolveExit(1);
+  let guard = null;
+  let child = null;
+  const forward = (signal) => () => child?.kill(signal);
+  const onInterrupt = forward('SIGINT');
+  const onTerminate = forward('SIGTERM');
+  process.on('SIGINT', onInterrupt);
+  process.on('SIGTERM', onTerminate);
+  try {
+    // The dialog guard is mandatory: without it a page can block the browser, so a guard that cannot attach ends the session.
+    guard = await startDialogGuard({
+      wsUrl: wsEndpoint,
+      policy: profile.dialogPolicy,
+      onFailure: (error) => {
+        console.error(`omc-browser: dialog guard stopped: ${redactUrl(error.message)}`);
+        child?.kill('SIGTERM');
+      },
+    }).catch((error) => {
+      throw new Error(`dialog guard unavailable: ${redactUrl(error.message)}`);
     });
-    child.on('exit', (exitCode, signal) => resolveExit(exitCode ?? (signal ? 1 : 0)));
-  });
 
-  if (guard) await guard.close();
-  await releaseBrowser({ profile, omcRoot, ownerPid });
-  return code;
+    const invocation = npxCommand({ env });
+    child = spawn(invocation.command, [...invocation.prefix, ...buildPlaywrightArgs({ profile, wsEndpoint })], { stdio: 'inherit', env });
+    return await new Promise((resolveExit) => {
+      child.on('error', (error) => {
+        console.error(`omc-browser: cannot start npx: ${error.message}`);
+        resolveExit(1);
+      });
+      child.on('exit', (exitCode, signal) => resolveExit(exitCode ?? (signal ? 1 : 0)));
+    });
+  } finally {
+    process.off('SIGINT', onInterrupt);
+    process.off('SIGTERM', onTerminate);
+    if (guard) await guard.close().catch(() => {});
+    await releaseBrowser({ profile, omcRoot, ownerPid });
+  }
 }
 
 function registerServer(env) {
@@ -111,14 +138,17 @@ async function deepCheck({ profile, cwd, env, out }) {
   const ownerPid = process.pid;
   const { wsEndpoint } = await acquireBrowser({ profile, omcRoot, ownerPid, env });
   const client = new Client({ name: 'omc-browser-doctor', version: '1' });
+  const limit = deepTimeoutMs(env);
   try {
-    await client.connect(new StdioClientTransport({
-      command: 'npx',
-      args: buildPlaywrightArgs({ profile, wsEndpoint }),
+    const invocation = npxCommand({ env });
+    out(`starting npx, which may download @playwright/mcp (limit ${limit / 1000} s)`);
+    await withDeadline(client.connect(new StdioClientTransport({
+      command: invocation.command,
+      args: [...invocation.prefix, ...buildPlaywrightArgs({ profile, wsEndpoint })],
       env,
       stderr: 'ignore',
-    }));
-    const { tools } = await client.listTools();
+    })), limit, 'the MCP server did not start');
+    const { tools } = await withDeadline(client.listTools(), limit, 'tools/list did not answer');
     let total = 0;
     for (const tool of tools) {
       const bytes = Buffer.byteLength(JSON.stringify(tool.inputSchema ?? {}));
@@ -150,9 +180,15 @@ async function doctor({ profile, deep, cwd, env, out }) {
     report('ok', 'chrome', 'not needed: profile attaches to a running browser');
   }
 
-  const npx = findOnPath('npx', env);
-  if (npx) report('ok', 'npx', npx);
-  else report('fail', 'npx', 'not found on PATH');
+  try {
+    const invocation = npxCommand({ env });
+    report('ok', 'npx', invocation.prefix[0] ?? findOnPath('npx', env));
+  } catch (error) {
+    report('fail', 'npx', error.message);
+  }
+  if (SCRIPT_PATH.includes(`${sep}plugins${sep}cache${sep}`)) {
+    report('warn', 'registration', 'this copy is in the plugin cache: if enable ran from here, the registered command is replaced by a plugin update, so run enable again after one');
+  }
 
   if (profile.mode === 'attach') {
     try {
@@ -166,7 +202,7 @@ async function doctor({ profile, deep, cwd, env, out }) {
     const state = managedState(omcRoot, profile.name);
     if (state?.running) report('ok', 'cdp', `running on port ${state.port}`);
     else report('ok', 'cdp', 'started on demand in ports 18800-18899');
-    const dataDir = browserDataDir(profile.name);
+    const dataDir = dataDirFor(profile);
     let refusal = null;
     try {
       refusePersonalProfile(profile, { env });
@@ -178,7 +214,7 @@ async function doctor({ profile, deep, cwd, env, out }) {
     else report('ok', 'profile', dataDir);
   }
 
-  for (const warning of profileWarnings({ env, profile })) report('warn', 'display', warning);
+  for (const warning of profileWarnings({ env, profile })) report('warn', 'launch', warning);
 
   if (deep && !failed) {
     try {
@@ -192,6 +228,9 @@ async function doctor({ profile, deep, cwd, env, out }) {
 
 export async function main(argv, { env = process.env, cwd = process.cwd(), out = (line) => console.log(line) } = {}) {
   const options = parseArgs(argv);
+  if ((options.command === 'enable' || options.command === 'disable') && (options.profile !== undefined || options.deep)) {
+    throw new Error(`${options.command} takes no --profile or --deep`);
+  }
   if (options.command === 'enable') {
     const result = registerServer(env);
     if (result.error) throw new Error(`cannot run claude: ${result.error.message}`);
@@ -211,7 +250,16 @@ export async function main(argv, { env = process.env, cwd = process.cwd(), out =
   throw new Error('usage: browser-mcp.mjs <run|enable|disable|doctor> [--profile <name>] [--deep]');
 }
 
-const invokedDirectly = process.argv[1] && resolve(process.argv[1]) === SCRIPT_PATH;
+// Compare real paths: Node reports import.meta.url with symlinks resolved, argv[1] as typed.
+function isScriptPath(path) {
+  try {
+    return realpathSync(path) === realpathSync(SCRIPT_PATH);
+  } catch {
+    return false;
+  }
+}
+
+const invokedDirectly = process.argv[1] !== undefined && isScriptPath(process.argv[1]);
 if (invokedDirectly) {
   main(process.argv.slice(2)).then(
     (code) => {

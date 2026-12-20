@@ -12,4 +12,6 @@ pfctl -s info
 tmutil status
 fdesetup status
 softwareupdate --schedule
+pgrep -l sshd
+tmutil latestbackup
 ```

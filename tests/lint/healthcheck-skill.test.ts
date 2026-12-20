@@ -15,8 +15,24 @@ const SKILL_LIMIT_BYTES = 3600;
 const FRAGMENT_LIMIT_BYTES = 1800;
 const FRAGMENTS = ['linux.md', 'macos.md', 'windows.md', 'hardening.md'];
 const SYSTEM_FRAGMENTS = ['linux.md', 'macos.md', 'windows.md'];
-const CHANGING_COMMAND =
-  /ufw (enable|allow|deny|reload)|systemctl (restart|stop|disable|enable)|sed -i|pfctl -e|fdesetup enable|Set-NetFirewallProfile/;
+// Check commands are read-only. Each pattern tolerates extra whitespace and the common ways to change state.
+const CHANGING_COMMAND = new RegExp([
+  String.raw`\bufw\s+(?:--force\s+)?(?:enable|allow|deny|reload|delete|disable|reset|limit)\b`,
+  String.raw`\bsystemctl\s+(?:restart|stop|disable|enable|mask|unmask|start|kill|reload|daemon-reload)\b`,
+  String.raw`\bsed\s+-i`,
+  String.raw`\bpfctl\s+-e`,
+  String.raw`\bfdesetup\s+enable`,
+  String.raw`\bSet-NetFirewallProfile`,
+  String.raw`\bEnable-\w+`,
+  String.raw`\bsudo\b`,
+  String.raw`\biptables\b`,
+  String.raw`\bnft\s+(?:add|delete|flush|insert|replace)\b`,
+  String.raw`\bnetsh\b`,
+  String.raw`\bdefaults\s+write\b`,
+  String.raw`\b(?:apt|apt-get|dnf|yum|brew)\s+(?:install|upgrade|remove|purge|update)\b`,
+  String.raw`\bsoftwareupdate\s+(?:-i|--install)\b`,
+  String.raw`\btmutil\s+(?:enable|disable)\b`,
+].join('|'));
 const POINTER = /`([\w-]+\.md)`, section `([^`]+)`/g;
 
 const bytes = (text: string): number => Buffer.byteLength(text, 'utf8');

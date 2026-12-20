@@ -2364,11 +2364,15 @@ function replaceUserFileSync(filePath: string, text: string, base: UserFileRead 
   }
 }
 
-/** Write settings.json, keeping the bytes it had before in settings.json.bak when they change. */
+/**
+ * Write settings.json. When its content changes, the bytes it had before go to settings.json.bak, but only once:
+ * a later install keeps the first backup, which holds the user's own settings.
+ */
 function writeSettingsFileSync(settings: Record<string, unknown>, base: UserFileRead | null): void {
   const text = JSON.stringify(settings, null, 2);
-  if (base !== null && base.text !== text) {
-    atomicWriteFileSync(`${SETTINGS_FILE}.bak`, base.text);
+  const backup = `${SETTINGS_FILE}.bak`;
+  if (base !== null && JSON.stringify(JSON.parse(base.text)) !== JSON.stringify(settings) && !existsSync(backup)) {
+    atomicWriteFileSync(backup, base.text);
   }
   replaceUserFileSync(SETTINGS_FILE, text, base);
 }

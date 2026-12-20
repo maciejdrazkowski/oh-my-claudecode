@@ -10,4 +10,6 @@ ss -ltnup || ss -ltnp
 ufw status || firewall-cmd --state || nft list ruleset
 systemctl status ssh sshd
 lsblk -f
+sshd -T | grep -Ei '^(permitrootlogin|passwordauthentication) '
+apt-config dump APT::Periodic
 ```

@@ -7,9 +7,8 @@
  * browser_handle_dialog) is rejected after DIALOG_TIMEOUT_MS, so a page cannot block the browser forever.
  * `auto_dismiss` and `auto_accept` answer at once.
  */
-import WebSocket from 'ws';
-
 export const DIALOG_TIMEOUT_MS = 300_000;
+export const CONNECT_TIMEOUT_MS = 10_000;
 
 function defaultSchedule(fn, ms) {
   const timer = setTimeout(fn, ms);
@@ -20,21 +19,33 @@ function defaultSchedule(fn, ms) {
  * Connect to the browser WebSocket and attach to its pages. Resolves with `{ close }` once attached.
  * `schedule(fn, ms)` returns a cancel function; tests inject a fake clock through it.
  */
-export function startDialogGuard({
+export async function startDialogGuard({
   wsUrl,
   policy = 'must_respond',
   timeoutMs = DIALOG_TIMEOUT_MS,
   schedule = defaultSchedule,
-  WebSocketImpl = WebSocket,
+  WebSocketImpl,
   onFailure = () => {},
+  connectTimeoutMs = CONNECT_TIMEOUT_MS,
 }) {
+  // ws loads here, not at import: enable, disable and doctor never start a guard and do not need the package.
+  const Impl = WebSocketImpl ?? (await import('ws')).default;
   return new Promise((resolveStart, rejectStart) => {
-    const socket = new WebSocketImpl(wsUrl);
+    const socket = new Impl(wsUrl);
     const timers = new Map();
     let nextId = 1;
     let attachId = null;
     let attached = false;
     let closing = false;
+    const connectTimer = setTimeout(() => {
+      if (attached) return;
+      reject(new Error(`dialog guard did not attach within ${connectTimeoutMs} ms`));
+      socket.terminate();
+    }, connectTimeoutMs);
+    const reject = (error) => {
+      clearTimeout(connectTimer);
+      rejectStart(error);
+    };
 
     const send = (method, params, sessionId) => {
       const message = { id: nextId++, method, params };
@@ -47,7 +58,7 @@ export function startDialogGuard({
       closing = true;
       for (const cancel of timers.values()) cancel();
       timers.clear();
-      if (socket.readyState === WebSocketImpl.CLOSED) {
+      if (socket.readyState === Impl.CLOSED) {
         resolveClose();
         return;
       }
@@ -61,14 +72,14 @@ export function startDialogGuard({
     });
 
     socket.on('error', (error) => {
-      if (!attached) rejectStart(error);
+      if (!attached) reject(error);
       else if (!closing) onFailure(error);
     });
 
     socket.on('close', () => {
       for (const cancel of timers.values()) cancel();
       timers.clear();
-      if (!attached) rejectStart(new Error('dialog guard connection closed before attaching'));
+      if (!attached) reject(new Error('dialog guard connection closed before attaching'));
       else if (!closing) onFailure(new Error('dialog guard connection closed'));
     });
 
@@ -82,11 +93,12 @@ export function startDialogGuard({
       if (message.id !== undefined) {
         if (message.id === attachId) {
           if (message.error) {
-            rejectStart(new Error(`Target.setAutoAttach failed: ${message.error.message}`));
+            reject(new Error(`Target.setAutoAttach failed: ${message.error.message}`));
             socket.close();
             return;
           }
           attached = true;
+          clearTimeout(connectTimer);
           resolveStart({ close });
         }
         return;

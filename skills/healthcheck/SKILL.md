@@ -1,7 +1,7 @@
 ---
 name: healthcheck
-description: Read-only host risk audit (SSH, firewall, updates, exposure, backups, disk encryption) with staged hardening that needs approval.
-argument-hint: "[audit | harden | status]"
+description: Read-only host risk audit (SSH, firewall, updates, exposure, disk encryption; backups are reported as a gap) with staged hardening that needs approval.
+argument-hint: "[audit | harden]"
 disable-model-invocation: true
 ---
 
@@ -12,6 +12,11 @@ disable-model-invocation: true
 Goal: assess host risk with read-only checks, then propose staged hardening that cannot break access.
 
 OMC does not manage your firewall, SSH or OS updates. This skill reports on them and proposes changes; you approve each change before it runs.
+
+## Modes
+
+- `audit`: run the read-only checks for the host OS and report. This is the mode when none is given.
+- `harden`: propose the hardening items that fit the posture, then apply each one only after its approval.
 
 ## Rules
 
@@ -40,6 +45,8 @@ Run the checks for the host OS only when requested or approved; otherwise ask on
 - Linux: the commands are in `linux.md`, section `Check commands`.
 - macOS: the commands are in `macos.md`, section `Check commands`.
 - Windows: the commands are in `windows.md`, section `Check commands`.
+
+Backups have no check command here: name your backup tool and its status command, or report backups as a gap. SSH values come from `sshd -T`, which may need root; without it, report SSH as a gap.
 
 Read-only checks exclude configuration, service and firewall changes. Run `/oh-my-claudecode:omc-doctor` for the OMC installation; it does not check the host.
 
