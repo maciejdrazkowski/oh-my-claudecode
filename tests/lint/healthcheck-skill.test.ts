@@ -89,11 +89,26 @@ describe('healthcheck skill', () => {
       'defaults write com.example.app key 1',
       'netsh advfirewall set allprofiles state on',
       'Enable-BitLocker -MountPoint C:',
+      'Disable-NetFirewallRule -DisplayName ssh',
+      'set-netfirewallprofile -Profile Domain -Enabled False',
+      'New-NetFirewallRule -DisplayName ssh -Direction Inbound',
+      'Remove-NetFirewallRule -Name ssh',
+      '/usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off',
+      'pfctl -d',
+      'launchctl load -w /Library/LaunchDaemons/ssh.plist',
+      'systemsetup -setremotelogin on',
+      'firewall-cmd --permanent --add-service=ssh',
     ];
     for (const line of samples) {
       const mutated = linux.replace('## Check commands\n', `## Check commands\n\n${line}\n`);
       expect(checkSection(mutated)?.match(CHANGING_COMMAND), line).toBeTruthy();
     }
+  });
+
+  it('checks the macOS SSH listener by its port, not by process name', () => {
+    const section = checkSection(readText(join(SKILL_DIR, 'macos.md')));
+    expect(section).toContain('lsof -nP -iTCP:22 -sTCP:LISTEN');
+    expect(section).not.toMatch(/pgrep[^\n]*sshd/);
   });
 
   it('defines every mode named in the argument hint', () => {

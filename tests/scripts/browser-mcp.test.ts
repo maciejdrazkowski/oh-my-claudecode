@@ -94,6 +94,24 @@ const server = http.createServer((req, res) => {
     res.end();
   }
 });
+// The browser WebSocket, which the dialog guard attaches to. FAKE_CHROME_NO_WS leaves it out (HTTP only);
+// FAKE_CHROME_GUARD_DELAY_MS holds the Target.setAutoAttach reply and writes guard-pending before it.
+const { WebSocketServer } = require(${JSON.stringify(join(REPO, 'node_modules', 'ws'))});
+if (!process.env.FAKE_CHROME_NO_WS) {
+  new WebSocketServer({ server, path: '/devtools/browser/fake' }).on('connection', (socket) => {
+    socket.on('message', (raw) => {
+      const message = JSON.parse(raw.toString());
+      if (message.method === 'Target.setAutoAttach') {
+        fs.writeFileSync(path.join(root, 'guard-pending'), '');
+        setTimeout(() => {
+          if (socket.readyState === 1) socket.send(JSON.stringify({ id: message.id, result: {} }));
+        }, Number(process.env.FAKE_CHROME_GUARD_DELAY_MS || 0));
+      } else if (message.id !== undefined) {
+        socket.send(JSON.stringify({ id: message.id, result: {} }));
+      }
+    });
+  });
+}
 setTimeout(() => server.listen(port, '127.0.0.1'), Number(process.env.FAKE_CHROME_DELAY_MS || 0));
 process.on('SIGTERM', () => process.exit(0));
 `);
@@ -167,14 +185,19 @@ afterEach(() => {
     }
   }
   for (const sb of sandboxes.splice(0)) {
-    for (const pid of chromePidsOf(sb)) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {
-        // Already gone.
+    try {
+      for (const pid of chromePidsOf(sb)) {
+        // A pid in a state file may have been reused by another process: signal only a process of this sandbox.
+        if (!isSandboxProcess(pid, sb)) continue;
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
       }
+    } finally {
+      rmSync(sb.root, { recursive: true, force: true });
     }
-    rmSync(sb.root, { recursive: true, force: true });
   }
 });
 
@@ -220,8 +243,34 @@ function chromePidsOf(sb: Sandbox): number[] {
   if (!existsSync(dir)) return [];
   return readdirSync(dir)
     .filter((name) => name.endsWith('.json'))
-    .map((name) => JSON.parse(readFileSync(join(dir, name), 'utf8')).chromePid)
-    .filter((pid): pid is number => Number.isInteger(pid) && pid > 0);
+    .flatMap((name) => {
+      // A state file cut off mid-write must not stop the cleanup of the other sandboxes.
+      try {
+        const pid = JSON.parse(readFileSync(join(dir, name), 'utf8')).chromePid;
+        return Number.isInteger(pid) && pid > 0 ? [pid] : [];
+      } catch {
+        return [];
+      }
+    });
+}
+
+// Linux: the command line names the sandbox. Elsewhere there is no /proc, so the pid is trusted.
+function isSandboxProcess(pid: number, sb: Sandbox): boolean {
+  try {
+    return readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(sb.root);
+  } catch {
+    return true;
+  }
+}
+
+function recordState(sb: Sandbox, chromePid: number, port: number): void {
+  mkdirSync(stateDirOf(sb), { recursive: true });
+  writeFileSync(join(stateDirOf(sb), 'omc.json'), JSON.stringify({
+    chromePid,
+    port,
+    webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/fake`,
+    startedAt: new Date().toISOString(),
+  }));
 }
 
 function stateFile(sb: Sandbox, profile = 'omc'): { chromePid: number; port: number; webSocketDebuggerUrl: string } {
@@ -429,16 +478,21 @@ describe.skipIf(!POSIX)('launcher run, enable, disable, doctor', () => {
     mkdirSync(join(sb.home, '.omc', 'browser'), { recursive: true });
     symlinkSync(join(sb.home, '.config', 'google-chrome'), join(sb.home, '.omc', 'browser', 'omc'));
     const result = launcher(sb, ['run'], { FAKE_NPX_ID: 'p' });
-    expect(result.status).not.toBe(0);
+    expect(typeof result.status).toBe('number');
+    expect(result.signal).toBeNull();
+    expect(result.stderr).toMatch(/refusing personal browser profile/);
     expect(existsSync(join(sb.root, 'chrome-starts.log'))).toBe(false);
     expect(existsSync(join(sb.root, 'npx-p.json'))).toBe(false);
   });
 
   it('run stops a dialog guard it cannot attach and starts no npx', () => {
-    // The fake Chrome serves HTTP only, so the guard's WebSocket cannot attach.
+    // FAKE_CHROME_NO_WS: the fake Chrome serves HTTP only, so the guard's WebSocket cannot attach.
     const sb = makeSandbox({ chrome: true });
-    const result = launcher(sb, ['run'], { FAKE_NPX_ID: 'g' });
+    const result = launcher(sb, ['run'], { FAKE_NPX_ID: 'g', FAKE_CHROME_NO_WS: '1' });
+    expect(typeof result.status).toBe('number');
     expect(result.status).not.toBe(0);
+    expect(result.signal).toBeNull();
+    expect(result.stderr).toMatch(/dialog guard unavailable/);
     expect(existsSync(join(sb.root, 'npx-g.json'))).toBe(false);
   }, 60_000);
 
@@ -451,28 +505,70 @@ fs.writeFileSync(path.join(process.env.FAKE_ROOT, 'silent-chrome.pid'), String(p
 setInterval(() => {}, 1000);
 `);
     const result = launcher(sb, ['run']);
-    expect(result.status).not.toBe(0);
+    expect(typeof result.status).toBe('number');
+    expect(result.signal).toBeNull();
+    expect(result.stderr).toMatch(/did not open its DevTools endpoint/);
     const pid = Number(readFileSync(join(sb.root, 'silent-chrome.pid'), 'utf8'));
     await waitFor(() => !isAlive(pid), 5_000);
   }, 60_000);
 
-  it('release does not signal a recorded pid that is not its Chrome', async () => {
-    // A recorded pid that is alive but is not a Chrome with our port must not be signalled on release.
+  it('a profile named ports starts Chrome: the shared port lock cannot be the profile lock', () => {
+    const sb = makeSandbox({ chrome: true });
+    mkdirSync(join(sb.root, '.claude'), { recursive: true });
+    writeFileSync(join(sb.root, '.claude', 'omc.jsonc'), JSON.stringify({ browser: { profiles: { ports: {} } } }));
+    const result = launcher(sb, ['run'], { OMC_BROWSER_PROFILE: 'ports', FAKE_NPX_ID: 'ports' });
+    expect(result.status).toBe(0);
+    expect(existsSync(join(sb.root, 'npx-ports.json'))).toBe(true);
+  }, 60_000);
+
+  it('a SIGTERM that arrives while the dialog guard attaches starts no npx', async () => {
+    const sb = makeSandbox({ chrome: true });
+    const child = spawn(process.execPath, [SCRIPT, 'run'], {
+      cwd: sb.root,
+      env: sandboxEnv(sb, { FAKE_NPX_ID: 'sig', FAKE_CHROME_GUARD_DELAY_MS: '2000' }),
+      stdio: 'ignore',
+    });
+    try {
+      await waitFor(() => existsSync(join(sb.root, 'guard-pending')));
+      child.kill('SIGTERM');
+      await waitFor(() => child.exitCode !== null || child.signalCode !== null, 20_000);
+      expect(existsSync(join(sb.root, 'npx-sig.json'))).toBe(false);
+    } finally {
+      child.kill('SIGKILL');
+    }
+  }, 60_000);
+
+  it('release leaves a recorded pid alone when its command line lacks our port', async () => {
     const sb = makeSandbox({ chrome: false });
     const unrelated = spawn('sleep', ['30'], { stdio: 'ignore' });
     try {
-      mkdirSync(stateDirOf(sb), { recursive: true });
-      writeFileSync(join(stateDirOf(sb), 'omc.json'), JSON.stringify({
-        chromePid: unrelated.pid,
-        port: 18856,
-        webSocketDebuggerUrl: 'ws://127.0.0.1:18856/devtools/browser/fake',
-        startedAt: new Date().toISOString(),
-      }));
+      recordState(sb, unrelated.pid as number, await findFreePort());
       await releaseBrowser({ profile: { name: 'omc', mode: 'managed' }, omcRoot: omcRootOf(sb), ownerPid: process.pid });
+      // The state is cleared, so the last-lease branch ran; the unrelated process survives it.
+      expect(existsSync(join(stateDirOf(sb), 'omc.json'))).toBe(false);
       await new Promise((resolveWait) => setTimeout(resolveWait, 500));
       expect(isAlive(unrelated.pid as number)).toBe(true);
     } finally {
       unrelated.kill();
+    }
+  });
+
+  it('release stops a recorded pid whose command line carries our port', async () => {
+    const sb = makeSandbox({ chrome: false });
+    const port = await findFreePort();
+    // A shell with the port on its command line stands in for our Chrome; its process group also holds the sleep.
+    const ours = spawn('sh', ['-c', 'sleep 30 & wait', 'sh', `--remote-debugging-port=${port}`], { stdio: 'ignore', detached: true });
+    try {
+      recordState(sb, ours.pid as number, port);
+      await releaseBrowser({ profile: { name: 'omc', mode: 'managed' }, omcRoot: omcRootOf(sb), ownerPid: process.pid });
+      await waitFor(() => !isAlive(ours.pid as number), 5_000);
+      expect(existsSync(join(stateDirOf(sb), 'omc.json'))).toBe(false);
+    } finally {
+      try {
+        process.kill(-(ours.pid as number), 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
     }
   });
 
@@ -606,13 +702,14 @@ describe('lock and state', () => {
     mkdirSync(lockDir, { recursive: true });
     const old = new Date(Date.now() - 60_000);
     utimesSync(lockDir, old, old);
-    await expect(releaseBrowser({ profile: { name: 'omc', mode: 'managed' }, omcRoot: omcRootOf(sb), ownerPid: process.pid }))
-      .resolves.toBeDefined();
+    await releaseBrowser({ profile: { name: 'omc', mode: 'managed' }, omcRoot: omcRootOf(sb), ownerPid: process.pid });
+    // The stale lock was replaced and this session released it: nothing is left behind.
+    expect(existsSync(lockDir)).toBe(false);
   }, 60_000);
 
   it('hands out the WebSocket of the live Chrome, not the one stored in the state file', async () => {
     const sb = makeSandbox({ chrome: false });
-    const port = 18855;
+    const port = await findFreePort();
     const server = createHttpServer((req, res) => {
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/live` }));

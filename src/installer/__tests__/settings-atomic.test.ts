@@ -169,12 +169,15 @@ describe('install() settings.json atomic write with backup', () => {
     expect(first.install({ skipClaudeCheck: true, skipHud: true }).success).toBe(true);
     expect(readFileSync(`${settingsPath}.bak`, 'utf-8')).toBe(original);
 
-    // A later change (the user's own edit) makes the next install write again.
+    // The user's own edit also drops the hooks, so the next install must write them back: a real change, not a no-op.
     const edited = JSON.parse(readFileSync(settingsPath, 'utf-8')) as Record<string, unknown>;
-    writeFileSync(settingsPath, JSON.stringify({ ...edited, editor: 'vim' }, null, 2));
+    const withoutHooks = { ...edited };
+    delete withoutHooks.hooks;
+    writeFileSync(settingsPath, JSON.stringify({ ...withoutHooks, editor: 'vim' }, null, 2));
     const second = await loadInstaller();
     expect(second.install({ skipClaudeCheck: true, skipHud: true }).success).toBe(true);
 
+    expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toHaveProperty('hooks');
     expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toHaveProperty('editor', 'vim');
     expect(readFileSync(`${settingsPath}.bak`, 'utf-8')).toBe(original);
   });

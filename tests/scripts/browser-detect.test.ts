@@ -158,7 +158,7 @@ describe('personal browser profile guard', () => {
     ['Brave on macOS', 'darwin', join(home, 'Library', 'Application Support', 'BraveSoftware', 'Brave-Browser', 'Default')],
     ['Edge on Windows', 'win32', win32.join(winLocal, 'Microsoft', 'Edge', 'User Data', 'Default')],
     ['Brave on Windows', 'win32', win32.join(winLocal, 'BraveSoftware', 'Brave-Browser', 'User Data', 'Default')],
-    ['a path with a .. segment into Chrome', 'linux', join(home, '.omc', '..', '.config', 'google-chrome', 'Default')],
+    ['a path with a .. segment into Chrome', 'linux', `${home}/.omc/../.config/google-chrome/Default`],
   ])('refuses a managed profile in %s', (_label, platform, userDataDir) => {
     const profile = { mode: 'managed', name: 'work', userDataDir };
     expect(() => refusePersonalProfile(profile, { home, platform, env: { LOCALAPPDATA: winLocal } }))
