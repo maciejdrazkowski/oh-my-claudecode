@@ -16,7 +16,7 @@ import { atomicWriteFileSync } from './atomic-write.mjs';
 import { rotateJevLog } from '../jev-resolve.mjs';
 import { appendRegularFile, openRegularFile, readRegularFile } from './regular-file.mjs';
 import { resolveOmcStateRoot } from './state-root.mjs';
-import { localNames, maskSplitValues } from './jev-mask.mjs';
+import { localNames, maskSplitValues } from './jev-mask.mjs'; // omc-lokalne: the task list reads the local secret names too
 
 export const LIST_TOOL_RE = /^mcp__(?:plugin_oh-my-claudecode_)?t__task_list$/; // also the bare server name without the plugin prefix
 export const MAIN = 'main';
@@ -309,7 +309,7 @@ function maskAssignments(text) {
 }
 // The name of a value on the line before, for the split rule of the shared mask: a whole segment (split by _ . -) is one of SECRET_SEGMENT's
 // names, so a word that only contains one (`Keys:`, `Passed:`, `monkey:`) names no secret, as in maskAssignments. The line has no value after its separator.
-const SEGMENT_NAME = new RegExp(String.raw`(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]*[_.-])?(?:key|token|secret|pass|passwd|password|pwd|${localNames(false)})(?![A-Za-z0-9])[A-Za-z0-9_.-]*["'\]]*[^\S\n]*[:=](?![^\S\n]*(?:[^\s"'&;|)]|\\*["'][^\S\n]*\S))`, 'i');
+const SEGMENT_NAME = new RegExp(String.raw`(?<![A-Za-z0-9_.-])(?:[A-Za-z0-9_.-]*[_.-])?(?:key|token|secret|pass|passwd|password|pwd|${localNames(false)})(?![A-Za-z0-9])[A-Za-z0-9_.-]*["'\]]*[^\S\n]*[:=](?![^\S\n]*(?:[^\s"'&;|)]|\\*["'][^\S\n]*\S))`, 'i'); // omc-lokalne: the segment names include the local secret names
 export function maskListText(text) {
   // A value on the line after a whole secret name is read before the other rules (the split rule of scripts/lib/jev-mask.mjs).
   // omc-lokalne: no line after the name is skipped as no value here (a `name: value` line holds the value, as in 5.8.9).

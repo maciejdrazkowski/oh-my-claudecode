@@ -139,7 +139,7 @@ function taskStart(text) {
 
 // The text of a task as it is written. With the switch on more tasks are written and shown, so each goes through both masks first, the shared one under the mask of a
 // series (they read a bounded start of it).
-const taskText = (text, env) => oneLine(registryByWindowOn(env) ? cleanForJevLong(maskSecrets(taskStart(String(text ?? '')))) : text, TASK_TEXT_CHARS);
+const taskText = (text, env) => oneLine(registryByWindowOn(env) ? cleanForJevLong(maskSecrets(taskStart(String(text ?? '')))) : text, TASK_TEXT_CHARS); // omc-lokalne: the masks read the bounded start of the task text (taskStart), see above
 
 /** Directory of the registry and the module's spool. */
 export function stateDirOf(env = process.env) {

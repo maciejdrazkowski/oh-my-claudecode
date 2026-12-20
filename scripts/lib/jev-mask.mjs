@@ -183,7 +183,7 @@ function maskSplitValues(text, name = SPLIT_NAME, notValue = SPLIT_NOT_VALUE) {
     if (!name.test(lines[i])) continue;
     let at = i + 2;
     while (at < lines.length && /^[ \t]*$/.test(lines[at])) at += 2; // blank lines between the name and the value
-    if (at >= lines.length || (notValue && notValue.test(lines[at]))) continue;
+    if (at >= lines.length || (notValue && notValue.test(lines[at]))) continue; // omc-lokalne: a null notValue reads every line after the name, as the task list passes it (5.8.9 behaviour)
     const masked = splitValueLineMasked(lines[at]);
     if (masked !== lines[at]) { lines[at] = masked; changed = true; }
   }
@@ -417,7 +417,7 @@ function pairParts(source) {
   }
   return parts;
 }
-export { maskSplitValues, localNames };
+export { maskSplitValues, localNames }; // omc-lokalne: localNames is read by jev-task-list.mjs
 
 // The narrow profile: credential shapes that are certain by their form. Unlike maskSecrets it has no long-string rule, no rule for
 // field names in other languages, no keyword assignment rule and no rule for names that are not environment names. No rule matches

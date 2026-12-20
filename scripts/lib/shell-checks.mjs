@@ -567,7 +567,7 @@ function maskSplitValues(text, name = SPLIT_NAME, notValue = SPLIT_NOT_VALUE) {
     if (!name.test(lines[i])) continue;
     let at = i + 2;
     while (at < lines.length && /^[ \t]*$/.test(lines[at])) at += 2; // blank lines between the name and the value
-    if (at >= lines.length || (notValue && notValue.test(lines[at]))) continue;
+    if (at >= lines.length || (notValue && notValue.test(lines[at]))) continue; // omc-lokalne: a null notValue reads every line after the name, as the task list passes it (5.8.9 behaviour)
     const masked = splitValueLineMasked(lines[at]);
     if (masked !== lines[at]) { lines[at] = masked; changed = true; }
   }

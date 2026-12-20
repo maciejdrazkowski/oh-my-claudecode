@@ -413,6 +413,8 @@ state_write(mode="ralph", session_id="<current_session_id>", active=true, iterat
 
 ## GLM executors (omc-team-glm)
 
+<!-- omc-lokalne: the GLM executor rules below are our layer on the team skill; the tools they name live outside this plugin -->
+
 These rules apply when the team is started with `omc-team-glm` (executor workers on the GLM model). Leader, planner and reviewers stay Claude; GLM is used only when the owner asked for it.
 The tools named here (`omc-team-glm`, `glm-zadanie`, `glm-przyjmij`, the `zai-bramka` gate) live outside this plugin, so these rules hold only on machines that have them.
 
