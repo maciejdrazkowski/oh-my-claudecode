@@ -174,7 +174,8 @@ function splitValueLineMasked(line) { // omc-lokalne
   return at ? out + line.slice(at) : line; // omc-lokalne
 } // omc-lokalne
 // `name` is the test of a name line: SPLIT_NAME (any keyword) unless the caller passes its own (the task list passes a whole segment).
-function maskSplitValues(text, name = SPLIT_NAME) {
+// omc-lokalne: `notValue` is the test of a line that is no value; null reads every line after the name (the task list, as in 5.8.9).
+function maskSplitValues(text, name = SPLIT_NAME, notValue = SPLIT_NOT_VALUE) {
   if (!/[=:]/.test(String(text ?? ''))) return text;
   const lines = String(text).split(SPLIT_BREAK); // a line, its break, the next line, ...
   let changed = false;
@@ -182,7 +183,7 @@ function maskSplitValues(text, name = SPLIT_NAME) {
     if (!name.test(lines[i])) continue;
     let at = i + 2;
     while (at < lines.length && /^[ \t]*$/.test(lines[at])) at += 2; // blank lines between the name and the value
-    if (at >= lines.length || SPLIT_NOT_VALUE.test(lines[at])) continue;
+    if (at >= lines.length || (notValue && notValue.test(lines[at]))) continue;
     const masked = splitValueLineMasked(lines[at]);
     if (masked !== lines[at]) { lines[at] = masked; changed = true; }
   }

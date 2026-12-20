@@ -416,17 +416,17 @@ describe('OWNER_TAIL: the stages that move text leave the protected rows alone',
 });
 
 describe('OWNER_TAIL: the usage of every request, also of the decisions that were given up', () => {
-  const high = (o) => ({ context: { tokens: 190000, window: 200000, ...(o?.breakdown ? { breakdown: { rawMaxTokens: 200000, autoCompactThreshold: 167000 } } : {}) } });
+  const high = (o, threshold = 167000) => ({ context: { tokens: 190000, window: 200000, ...(o?.breakdown ? { breakdown: { rawMaxTokens: 200000, autoCompactThreshold: threshold } } : {}) } });
   // The write of the block files fails, so the plan stays over the bound after the questions were asked: the compaction is decided again for each boundary.
   // `paid(n)` says whether the answer to the n-th request carries a cost.
   const metered = (paid) => {
     let n = 0;
     return (body) => { n++; return okResponse({ ...JSON.parse(jev(body).text), usage: { input_tokens: 100 + n, output_tokens: 7, ...(paid(n) ? { cost_usd: 0.001 } : {}) }, model: 'jev-x' }); };
   };
-  const scenario = (extra, paid = (n) => n === 1) => {
+  const scenario = (extra, paid = (n) => n === 1, threshold = 167000) => {
     const old = Array.from({ length: 24 }, (_, k) => para(`old${k}`, 3000)).join('\n\n');
     const rows = [ownerRow(old), assistantRow('Noted.'), ownerRow('Q small'), assistantRow(para('omega', 60000)), ownerRow(CROSS('done')), assistantRow(para('psi', 30000))];
-    return { messages: ending(rows, 30, { chars: 4000 }), env: { ...ON, ...CASCADE, OMC_JEV_COMPACT_JEV_USAGE: '1', ...extra }, usage: high, respond: metered(paid), failWrite: (p) => p.startsWith(DIR) && p.endsWith('.txt') };
+    return { messages: ending(rows, 30, { chars: 4000 }), env: { ...ON, ...CASCADE, OMC_JEV_COMPACT_JEV_USAGE: '1', ...extra }, usage: (o) => high(o, threshold), respond: metered(paid), failWrite: (p) => p.startsWith(DIR) && p.endsWith('.txt') };
   };
   const run = (extra, paid) => {
     const { messages, ...options } = scenario(extra, paid);
@@ -507,12 +507,16 @@ describe('OWNER_TAIL: the usage of every request, also of the decisions that wer
   // With the pastes stage on (and the stages switch off: with it on the pastes stage does not run), decide reads the agent id after the scoring requests went out and before it
   // waits for them (to start the question about pasted text): the throw comes with those requests in flight.
   const FULL = { OMC_JEV_COMPACT_FULL_INPUT: 'active', OMC_JEV_COMPACT_PASTES: 'active', OMC_JEV_COMPACT_JEV_STAGES: undefined };
+  // With these switches the floor of the scenario is 128264 (the host's 190000 tokens less the removable results), above the bound of the threshold less FLOOR_MARGIN of
+  // the window (167000 less 40000): the floor check then ends the decision before the scoring requests. The host's threshold is raised to 169000 (bound 129000) so the
+  // floor passes; the threshold is an input of the host's usage, as in the other scenarios of this file.
+  const FULL_THRESHOLD = 169000;
 
   it('a decision that throws after its scoring requests went out keeps their entries, first and parallel to jev_ms, the first decision and a repeated one', async () => {
     const sentBy = [];
     for (const decision of [1, 2]) {
       const throwAt = ({ decisions, sent }) => decisions === decision && sent > 0;
-      const plain = await runThrowing(scenario(FULL, () => false), 'agentId', throwAt);
+      const plain = await runThrowing(scenario(FULL, () => false, FULL_THRESHOLD), 'agentId', throwAt);
       const sent = plain.calls.fetch.length;
       sentBy.push(sent);
       expect(tokensOf(plain.record.jev_usage).sort((a, b) => a - b)).toEqual(from101(sent));
@@ -522,7 +526,7 @@ describe('OWNER_TAIL: the usage of every request, also of the decisions that wer
       expect(plain.record.jev_ms).toHaveLength(scoring.length);
       expect(plain.record.jev_usage.slice(0, scoring.length)).toEqual(scoring);
       // The only cost is that of the last request, a scoring request of the decision that throws.
-      const paid = await runThrowing(scenario(FULL, (n) => n === sent), 'agentId', throwAt);
+      const paid = await runThrowing(scenario(FULL, (n) => n === sent, FULL_THRESHOLD), 'agentId', throwAt);
       expect(paid.record.jev_usage.filter((entry) => !entry.abandoned && !entry.purpose).map((entry) => entry.input_tokens)).toContain(100 + sent);
       expect(paid.record.cost_basis).toBe('reported');
     }
