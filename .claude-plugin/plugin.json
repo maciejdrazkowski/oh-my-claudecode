@@ -1,6 +1,6 @@
 {
   "name": "oh-my-claudecode",
-  "version": "5.19.0",
+  "version": "5.25.0",
   "description": "Multi-agent orchestration system for Claude Code",
   "author": {
     "name": "oh-my-claudecode contributors"
@@ -17,7 +17,9 @@
   ],
   "skills": [
     "./skills/accounts/",
+    "./skills/actions-audit/",
     "./skills/agent-doc-discipline/",
+    "./skills/agent-quality/",
     "./skills/ai-slop-cleaner/",
     "./skills/architect/",
     "./skills/architecture-survey/",
@@ -29,9 +31,11 @@
     "./skills/babysit/",
     "./skills/benchmark-checklist/",
     "./skills/blast-radius/",
+    "./skills/blue-green-deploy/",
     "./skills/bro/",
     "./skills/browser/",
     "./skills/cancel/",
+    "./skills/co-change/",
     "./skills/configure-notifications/",
     "./skills/correct/",
     "./skills/create-formal-verification-skill/",
@@ -47,6 +51,7 @@
     "./skills/fix-ci/",
     "./skills/fix-merge-conflicts/",
     "./skills/get-pr-comments/",
+    "./skills/goal-draft/",
     "./skills/graph/",
     "./skills/handoff/",
     "./skills/harbor/",
@@ -72,6 +77,7 @@
     "./skills/personal-mode/",
     "./skills/plan/",
     "./skills/pr/",
+    "./skills/pr-program/",
     "./skills/principles/",
     "./skills/project-session-manager/",
     "./skills/ralph/",

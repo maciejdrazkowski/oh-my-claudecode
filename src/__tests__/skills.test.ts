@@ -69,10 +69,10 @@ describe('Builtin Skills', () => {
   });
 
   describe('createBuiltinSkills()', () => {
-    it('should return correct number of skills (90 canonical + 2 aliases)', () => {
+    it('should return correct number of skills (96 canonical + 2 aliases)', () => {
       const skills = createBuiltinSkills();
-      // 92 entries: 90 canonical skills + 2 aliases (cancel-ralph, psm); browser and healthcheck added
-      expect(skills).toHaveLength(92);
+      // 98 entries: 96 canonical skills (88 + goal-draft + co-change + blue-green-deploy + pr-program + agent-quality + actions-audit + browser + healthcheck) + 2 aliases (cancel-ralph, psm)
+      expect(skills).toHaveLength(98);
     });
 
     it('should return an array of BuiltinSkill objects', () => {
@@ -125,7 +125,9 @@ describe('Builtin Skills', () => {
       // which were ungated in 5.0.0.
       const expectedSkills = [
         'accounts',
+        'actions-audit',
         'agent-doc-discipline',
+        'agent-quality',
         'ai-slop-cleaner',
         'architect',
         'architecture-survey',
@@ -137,10 +139,12 @@ describe('Builtin Skills', () => {
         'babysit',
         'benchmark-checklist',
         'blast-radius',
+        'blue-green-deploy',
         'bro',
         'browser',
         'cancel',
         'cancel-ralph',
+        'co-change',
         'configure-notifications',
         'correct',
         'create-formal-verification-skill',
@@ -156,6 +160,7 @@ describe('Builtin Skills', () => {
         'fix-ci',
         'fix-merge-conflicts',
         'get-pr-comments',
+        'goal-draft',
         'graph',
         'handoff',
         'harbor',
@@ -181,6 +186,7 @@ describe('Builtin Skills', () => {
         'omc-review',
         'omc-setup',
         'pr',
+        'pr-program',
         'personal-mode',
         'principles',
         'project-session-manager',
@@ -961,7 +967,8 @@ describe('Builtin Skills', () => {
     it('should return canonical skill names by default', () => {
       const names = listBuiltinSkillNames();
 
-      expect(names).toHaveLength(90); // browser and healthcheck added
+      // 96 canonical skills: 88 + goal-draft + co-change + blue-green-deploy + pr-program + agent-quality + actions-audit + browser + healthcheck
+      expect(names).toHaveLength(96);
       expect(names).toContain('ai-slop-cleaner');
       expect(names).toContain('minimal-code-discipline');
       expect(names).toContain('launch');
@@ -1002,8 +1009,8 @@ describe('Builtin Skills', () => {
     it('should include aliases when explicitly requested', () => {
       const names = listBuiltinSkillNames({ includeAliases: true });
 
-      // swarm alias removed in #1131; learner retired in 5.0.0; cancel-ralph and psm remain; sdd added in #4703; browser and healthcheck added
-      expect(names).toHaveLength(92);
+      // swarm alias removed in #1131; learner retired in 5.0.0; cancel-ralph and psm remain; sdd added in #4703; goal-draft, co-change, blue-green-deploy, pr-program, agent-quality, actions-audit, browser and healthcheck added as real skill directories (96 canonical + 2 aliases)
+      expect(names).toHaveLength(98); // 96 canonical + 2 aliases
       expect(names).toContain('ai-slop-cleaner');
       expect(names).toContain('autoresearch');
       expect(names).toContain('self-improve');

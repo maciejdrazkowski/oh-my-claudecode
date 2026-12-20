@@ -6,7 +6,7 @@
 // 'verify' is weaker than 'readonly' by design; the limits are listed in docs/HOOKS.md.
 //
 // Exports: evaluateRoleBash(command, profile) and evaluateRoleToolCall(profile, toolName, toolInput) -> { ok, reason };
-// roleGuardsTool(profile, toolName); roleBashGuardMode(env), roleBashGuardRoles(env) -> Map<agentType, profile>; roleBashAllowedSummary(profile);
+// roleGuardsTool(profile, toolName); roleBashGuardMode(env), roleBashGuardRoles(env) -> Map<agentType, profile>; roleBashAllowedSummary(profile, omitted);
 // parseRoleBashRoles(text); ROLE_BASH_GUARD_MODES, ROLE_BASH_GUARD_PROFILES, DEFAULT_ROLE_BASH_GUARD_ROLES.
 
 import process from 'node:process';
@@ -64,7 +64,8 @@ const READONLY_REDIRECTS = [
   { operator: '&>', fd: null, target: '/dev/null' },
 ];
 
-export const READONLY_ALLOWED_SUMMARY = `read-only commands (${[...READONLY_COMMANDS.keys()].join(', ')}), xargs with those commands, omc state read/list-active/get-status, git ${[...GIT_READONLY_SUBCOMMANDS].join(', ')}`;
+// The read-only sentence without the commands in omitted (those that OMC_BASH_INTERCEPT refuses): the refusal must not name them as allowed.
+const readonlyAllowedSummary = (omitted) => `read-only commands (${[...READONLY_COMMANDS.keys()].filter((name) => !omitted.has(name)).join(', ')}), xargs with those commands, omc state read/list-active/get-status, git ${[...GIT_READONLY_SUBCOMMANDS].join(', ')}`;
 export const VERIFY_ALLOWED_SUMMARY = 'tests, builds and scripts; file writes only to /tmp/, .omc/ and /dev/null';
 
 const commandName = (word) => word.split(/[\\/]/).pop().toLowerCase();
@@ -285,14 +286,24 @@ export function roleBashGuardRoles(env = process.env) {
   return parseRoleBashRoles(text === '' ? DEFAULT_ROLE_BASH_GUARD_ROLES : text);
 }
 
+// The binary tools that change the Ghidra project or run code: the read-only profile refuses them, whatever their arguments.
+const BINARY_WRITE_TOOL = /(^|__)binary_(edit|script)$/;
+// The LSP tools that write source files: lsp_replace_symbol always, lsp_rename only with apply true.
+const LSP_REPLACE_TOOL = /(^|__)lsp_replace_symbol$/;
+const LSP_RENAME_TOOL = /(^|__)lsp_rename$/;
+
 // Whether a profile judges a tool at all: Bash, Monitor and PowerShell always; the read-only profile also the file writers it refuses.
 export function roleGuardsTool(profile, toolName) {
   if (toolName === 'Bash' || toolName === 'Monitor' || toolName === 'PowerShell') return true;
-  return profile === 'readonly' && (toolName === 'NotebookEdit' || toolName === 'MultiEdit' || /(^|__)ast_grep_replace$/.test(toolName));
+  return profile === 'readonly' && (
+    toolName === 'NotebookEdit' || toolName === 'MultiEdit' || /(^|__)ast_grep_replace$/.test(toolName)
+    || BINARY_WRITE_TOOL.test(toolName) || LSP_REPLACE_TOOL.test(toolName) || LSP_RENAME_TOOL.test(toolName)
+  );
 }
 
 // The verdict on one tool call of a role: { ok, reason }. Bash and Monitor run the command text under the profile. PowerShell is refused
-// in both profiles, because its text is not read. The read-only profile refuses the file writers, and ast_grep_replace unless dryRun is true.
+// in both profiles, because its text is not read. The read-only profile refuses the file writers, ast_grep_replace unless dryRun is true,
+// the binary tools that change the project or run code (binary_edit, binary_script), lsp_replace_symbol, and lsp_rename with apply true.
 export function evaluateRoleToolCall(profile, toolName, toolInput) {
   if (toolName === 'Bash' || toolName === 'Monitor') {
     return evaluateRoleBash(typeof toolInput?.command === 'string' ? toolInput.command : '', profile);
@@ -302,8 +313,13 @@ export function evaluateRoleToolCall(profile, toolName, toolInput) {
   if (profile === 'readonly' && /(^|__)ast_grep_replace$/.test(toolName) && toolInput?.dryRun === false) {
     return refuse('ast_grep_replace with dryRun false writes files');
   }
+  if (profile === 'readonly' && BINARY_WRITE_TOOL.test(toolName)) return refuse(`${toolName} changes the binary project or runs code`);
+  if (profile === 'readonly' && LSP_REPLACE_TOOL.test(toolName)) return refuse(`${toolName} writes source files`);
+  if (profile === 'readonly' && LSP_RENAME_TOOL.test(toolName) && toolInput?.apply === true) {
+    return refuse(`${toolName} with apply true writes source files`);
+  }
   return ALLOW;
 }
 
-// The sentence that names what the profile allows, in a refusal.
-export const roleBashAllowedSummary = (profile) => (profile === 'readonly' ? READONLY_ALLOWED_SUMMARY : VERIFY_ALLOWED_SUMMARY);
+// The sentence that names what the profile allows, in a refusal. omitted: the command names left out of the read-only list.
+export const roleBashAllowedSummary = (profile, omitted = new Set()) => (profile === 'readonly' ? readonlyAllowedSummary(omitted) : VERIFY_ALLOWED_SUMMARY);

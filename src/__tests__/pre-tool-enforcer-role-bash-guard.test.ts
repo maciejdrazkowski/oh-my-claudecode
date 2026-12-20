@@ -157,6 +157,20 @@ describe('role Bash guard (pre-tool-enforcer.mjs)', () => {
     expect(logRows()[0]).toMatchObject({ decision: 'allow' });
   });
 
+  it('deny: the Allowed list leaves out the commands that OMC_BASH_INTERCEPT refuses', () => {
+    const allowedNames = (result: ReturnType<typeof runHook>) => {
+      const reason = parseOutput(result)?.hookSpecificOutput?.permissionDecisionReason as string;
+      return (reason.match(/read-only commands \(([^)]*)\)/)?.[1] ?? '').split(', ');
+    };
+    const withoutRule = allowedNames(callBash('rm x', EXPLORE, { OMC_BASH_INTERCEPT: undefined }));
+    expect(withoutRule).toEqual(expect.arrayContaining(['cat', 'head', 'tail', 'grep']));
+    const withCat = allowedNames(callBash('rm x', EXPLORE, { OMC_BASH_INTERCEPT: 'cat' }));
+    expect(withCat).not.toEqual(expect.arrayContaining(['cat']));
+    expect(withCat).not.toEqual(expect.arrayContaining(['head']));
+    expect(withCat).not.toEqual(expect.arrayContaining(['tail']));
+    expect(withCat).toEqual(expect.arrayContaining(['grep', 'ls']));
+  });
+
   it('deny: a role outside the default map is not guarded', () => {
     expect(verdictOf(callBash('rm -rf x', 'oh-my-claudecode:executor'))).toBe('allow');
   });
@@ -179,6 +193,23 @@ describe('role Bash guard (pre-tool-enforcer.mjs)', () => {
     expect(verdictOf(callTool('mcp__plugin_oh-my-claudecode_t__ast_grep_replace', { dryRun: false }, EXPLORE))).toBe('deny');
     expect(verdictOf(callTool('mcp__t__ast_grep_replace', { dryRun: true }, EXPLORE))).toBe('allow');
     expect(verdictOf(callTool('mcp__t__ast_grep_replace', { dryRun: false }, SCIENTIST))).toBe('allow');
+  });
+
+  it('deny: refuses binary_edit and binary_script for the read-only profile only', () => {
+    expect(verdictOf(callTool('mcp__t__binary_edit', { name: 'add', rename: 'sum' }, EXPLORE))).toBe('deny');
+    expect(verdictOf(callTool('mcp__t__binary_script', { code: 'print(1)' }, EXPLORE))).toBe('deny');
+    expect(verdictOf(callTool('mcp__t__binary_list', { kind: 'functions' }, EXPLORE))).toBe('allow');
+    expect(verdictOf(callTool('mcp__t__binary_script', { code: 'print(1)' }, SCIENTIST))).toBe('allow');
+  });
+
+  it('deny: refuses lsp_replace_symbol and lsp_rename with apply true for the read-only profile only', () => {
+    expect(verdictOf(callTool('mcp__t__lsp_replace_symbol', { file: 'a.ts', symbol: 'add', new_body: 'x' }, EXPLORE))).toBe('deny');
+    expect(verdictOf(callTool('mcp__plugin_oh-my-claudecode_t__lsp_replace_symbol', { file: 'a.ts', symbol: 'add', new_body: 'x' }, EXPLORE))).toBe('deny');
+    expect(verdictOf(callTool('mcp__t__lsp_rename', { file: 'a.ts', line: 1, character: 0, newName: 'b', apply: true }, EXPLORE))).toBe('deny');
+    expect(verdictOf(callTool('mcp__t__lsp_rename', { file: 'a.ts', line: 1, character: 0, newName: 'b', apply: false }, EXPLORE))).toBe('allow');
+    expect(verdictOf(callTool('mcp__t__lsp_rename', { file: 'a.ts', line: 1, character: 0, newName: 'b' }, EXPLORE))).toBe('allow');
+    expect(verdictOf(callTool('mcp__t__lsp_replace_symbol', { file: 'a.ts', symbol: 'add', new_body: 'x' }, SCIENTIST))).toBe('allow');
+    expect(verdictOf(callTool('mcp__t__lsp_rename', { file: 'a.ts', line: 1, character: 0, newName: 'b', apply: true }, SCIENTIST))).toBe('allow');
   });
 
   it('deny: python_repl stays allowed (the bridge refuses open() without the strict sandbox)', () => {
