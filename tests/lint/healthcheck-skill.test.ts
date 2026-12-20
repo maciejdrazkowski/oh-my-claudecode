@@ -62,6 +62,38 @@ describe('healthcheck skill', () => {
     expect(checkSection(mutated)?.match(CHANGING_COMMAND)).toBeTruthy();
   });
 
+  it('flags state-changing commands that the earlier pattern missed', () => {
+    const linux = readText(join(SKILL_DIR, 'linux.md'));
+    const samples = [
+      'ufw --force enable',
+      'ufw  enable',
+      'sudo apt upgrade -y',
+      'systemctl mask ssh',
+      'iptables -A INPUT -j DROP',
+      'defaults write com.example.app key 1',
+      'netsh advfirewall set allprofiles state on',
+      'Enable-BitLocker -MountPoint C:',
+    ];
+    for (const line of samples) {
+      const mutated = linux.replace('## Check commands\n', `## Check commands\n\n${line}\n`);
+      expect(checkSection(mutated)?.match(CHANGING_COMMAND), line).toBeTruthy();
+    }
+  });
+
+  it('defines every mode named in the argument hint', () => {
+    const skill = readText(join(SKILL_DIR, 'SKILL.md'));
+    const hint = skill.match(/^argument-hint: "\[([^\]]+)\]"/m)?.[1] ?? '';
+    const modes = hint.split('|').map((mode) => mode.trim());
+    expect(modes.length).toBeGreaterThan(0);
+    for (const mode of modes) expect(skill, mode).toMatch(new RegExp(`^- \`${mode}\``, 'm'));
+  });
+
+  it('verifies the effective SSH value after the key-only change', () => {
+    const hardening = readText(join(SKILL_DIR, 'hardening.md'));
+    expect(hardening).toMatch(/sshd -T[^\n]*passwordauthentication/i);
+    expect(hardening).toContain('sshd_config.d');
+  });
+
   it('states the scope limit and the read-only and approval rules in SKILL.md', () => {
     const skill = readText(join(SKILL_DIR, 'SKILL.md'));
     expect(skill).toContain('OMC does not manage your firewall, SSH or OS updates');

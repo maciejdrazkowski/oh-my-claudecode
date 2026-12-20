@@ -4,19 +4,33 @@
  * chrome, npx and claude are fake scripts on a temporary PATH. HOME and
  * OMC_STATE_DIR point into the same temporary sandbox, so the real ~/.omc and
  * ~/.claude are never read or written. The live test runs only when CHROME_PATH
- * names a real Chrome or Chromium binary.
+ * names a real Chrome or Chromium binary; it starts `npx -y`, so it needs network.
+ * The process-based groups are skipped on Windows, where the fake executables
+ * (node scripts with a shebang) cannot run.
  */
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer as createHttpServer, type Server } from 'node:http';
-import { createServer as createNetServer } from 'node:net';
+import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import WebSocket, { WebSocketServer } from 'ws';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import * as browserProfiles from '../../scripts/lib/browser-profiles.mjs';
 import {
   buildPlaywrightArgs,
   findFreePort,
@@ -27,10 +41,12 @@ import {
   resolveExecutable,
 } from '../../scripts/lib/browser-profiles.mjs';
 import { startDialogGuard } from '../../scripts/lib/browser-dialog-guard.mjs';
+import { acquireBrowser, releaseBrowser } from '../../scripts/lib/browser-session.mjs';
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const SCRIPT = join(REPO, 'scripts', 'browser-mcp.mjs');
 const NODE_SHEBANG = `#!${process.execPath}\n`;
+const POSIX = process.platform !== 'win32';
 
 interface Sandbox {
   root: string;
@@ -38,6 +54,9 @@ interface Sandbox {
   bin: string;
   state: string;
 }
+
+const sandboxes: Sandbox[] = [];
+const sessions: ChildProcess[] = [];
 
 function writeExecutable(path: string, body: string): void {
   writeFileSync(path, NODE_SHEBANG + body);
@@ -51,9 +70,12 @@ function makeSandbox(options: { chrome: boolean }): Sandbox {
   const state = join(root, 'state');
   mkdirSync(bin, { recursive: true });
   mkdirSync(home, { recursive: true });
+  const sb = { root, home, bin, state };
+  sandboxes.push(sb);
 
   if (options.chrome) {
     // Fake Chrome: records its argv and start count, serves /json/version on the requested port.
+    // FAKE_CHROME_DELAY_MS delays the listen, which widens the window for port races.
     writeExecutable(join(bin, 'chrome'), `
 const fs = require('fs');
 const http = require('http');
@@ -72,29 +94,31 @@ const server = http.createServer((req, res) => {
     res.end();
   }
 });
-server.listen(port, '127.0.0.1');
+setTimeout(() => server.listen(port, '127.0.0.1'), Number(process.env.FAKE_CHROME_DELAY_MS || 0));
 process.on('SIGTERM', () => process.exit(0));
 `);
   }
 
-  // Fake npx: records its argv under FAKE_NPX_ID; exits at once, or when FAKE_NPX_RELEASE appears.
+  // Fake npx: records its argv under FAKE_NPX_ID; exits at once, or when FAKE_NPX_RELEASE appears
+  // (or when its parent is gone, so an abandoned fake does not outlive the test).
   writeExecutable(join(bin, 'npx'), `
 const fs = require('fs');
 const path = require('path');
 fs.writeFileSync(path.join(process.env.FAKE_ROOT, 'npx-' + process.env.FAKE_NPX_ID + '.json'), JSON.stringify(process.argv.slice(2)));
 const release = process.env.FAKE_NPX_RELEASE;
 if (!release) process.exit(0);
-const timer = setInterval(() => { if (fs.existsSync(release)) process.exit(0); }, 50);
+const timer = setInterval(() => { if (fs.existsSync(release) || process.ppid === 1) process.exit(0); }, 50);
 `);
 
-  // Fake claude: records every call.
+  // Fake claude: records every call; exits with FAKE_CLAUDE_EXIT when set.
   writeExecutable(join(bin, 'claude'), `
 const fs = require('fs');
 const path = require('path');
 fs.appendFileSync(path.join(process.env.FAKE_ROOT, 'claude-calls.log'), JSON.stringify(process.argv.slice(2)) + '\\n');
+process.exit(Number(process.env.FAKE_CLAUDE_EXIT || 0));
 `);
 
-  return { root, home, bin, state };
+  return sb;
 }
 
 function sandboxEnv(sb: Sandbox, extra: Record<string, string> = {}): Record<string, string> {
@@ -114,20 +138,45 @@ function launcher(sb: Sandbox, args: string[], extra: Record<string, string> = {
     cwd: sb.root,
     env: sandboxEnv(sb, extra),
     encoding: 'utf8',
-    timeout: 60_000,
+    timeout: 45_000,
   });
 }
 
 // A long-lived `run` session. The sh wrapper gives every session its own parent pid, which is the lease key.
+// The session leads its own process group, so cleanup can signal the launcher and its fake npx together.
 function startSession(sb: Sandbox, extra: Record<string, string>) {
   const child = spawn('/bin/sh', ['-c', '"$0" "$@"; exit $?', process.execPath, SCRIPT, 'run'], {
     cwd: sb.root,
     env: sandboxEnv(sb, extra),
     stdio: 'ignore',
+    detached: true,
   });
+  sessions.push(child);
   const done = new Promise<number | null>((resolveDone) => child.on('exit', (code) => resolveDone(code)));
   return { child, done };
 }
+
+afterEach(() => {
+  for (const session of sessions.splice(0)) {
+    if (session.pid !== undefined) {
+      try {
+        process.kill(-session.pid, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }
+  }
+  for (const sb of sandboxes.splice(0)) {
+    for (const pid of chromePidsOf(sb)) {
+      try {
+        process.kill(pid, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }
+    rmSync(sb.root, { recursive: true, force: true });
+  }
+});
 
 async function waitFor(check: () => boolean, timeoutMs = 20_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -157,9 +206,26 @@ function isAlive(pid: number): boolean {
   }
 }
 
-function stateFile(sb: Sandbox, profile = 'omc'): { chromePid: number; webSocketDebuggerUrl: string } {
-  const path = join(sb.state, 'non-git', 'state', 'browser', `${profile}.json`);
-  return JSON.parse(readFileSync(path, 'utf8'));
+// The omcRoot of a sandbox: the launcher keeps its state under <omcRoot>/state/browser.
+function omcRootOf(sb: Sandbox): string {
+  return join(sb.state, 'non-git');
+}
+
+function stateDirOf(sb: Sandbox): string {
+  return join(omcRootOf(sb), 'state', 'browser');
+}
+
+function chromePidsOf(sb: Sandbox): number[] {
+  const dir = stateDirOf(sb);
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir)
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => JSON.parse(readFileSync(join(dir, name), 'utf8')).chromePid)
+    .filter((pid): pid is number => Number.isInteger(pid) && pid > 0);
+}
+
+function stateFile(sb: Sandbox, profile = 'omc'): { chromePid: number; port: number; webSocketDebuggerUrl: string } {
+  return JSON.parse(readFileSync(join(stateDirOf(sb), `${profile}.json`), 'utf8'));
 }
 
 function occupyPort(port: number): Promise<Server> {
@@ -172,6 +238,33 @@ function occupyPort(port: number): Promise<Server> {
 
 function closeServer(server: Server): Promise<void> {
   return new Promise((resolveClose) => server.close(() => resolveClose()));
+}
+
+// A port the OS hands out right now. Ports taken this way are not consecutive, so a block is built from retries.
+function freePort(): Promise<number> {
+  return new Promise((resolveFree, reject) => {
+    const probe = createNetServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const port = (probe.address() as AddressInfo).port;
+      probe.close(() => resolveFree(port));
+    });
+  });
+}
+
+// Occupy `count` consecutive ports; returns the first one and the servers to close.
+async function occupyBlock(count: number): Promise<{ start: number; servers: Server[] }> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const start = await freePort();
+    const servers: Server[] = [];
+    try {
+      for (let port = start; port < start + count; port++) servers.push(await occupyPort(port));
+      return { start, servers };
+    } catch {
+      for (const server of servers) await closeServer(server);
+    }
+  }
+  throw new Error('no block of consecutive free ports');
 }
 
 describe('buildPlaywrightArgs and port selection', () => {
@@ -201,7 +294,7 @@ describe('buildPlaywrightArgs and port selection', () => {
   });
 
   it('picks the next port when the first one is busy', async () => {
-    const start = 19400;
+    const start = await freePort();
     const busy = await occupyPort(start);
     try {
       await expect(findFreePort({ start, count: 3, host: '127.0.0.1' })).resolves.toBe(start + 1);
@@ -211,14 +304,29 @@ describe('buildPlaywrightArgs and port selection', () => {
   });
 
   it('fails when every port in the range is busy', async () => {
-    const start = 19500;
-    const count = 100;
-    const busy: Server[] = [];
-    for (let port = start; port < start + count; port++) busy.push(await occupyPort(port));
+    const count = 3;
+    const { start, servers } = await occupyBlock(count);
     try {
       await expect(findFreePort({ start, count, host: '127.0.0.1' })).rejects.toThrow(/no free port/i);
     } finally {
-      for (const server of busy) await closeServer(server);
+      for (const server of servers) await closeServer(server);
+    }
+  });
+
+  it('starts npx on Windows through node and npx-cli.js, not through the .cmd shim', () => {
+    const root = mkdtempSync(join(tmpdir(), 'omc-npx-'));
+    const prefix = join(root, 'nodejs');
+    const cli = join(prefix, 'node_modules', 'npm', 'bin', 'npx-cli.js');
+    try {
+      mkdirSync(dirname(cli), { recursive: true });
+      writeFileSync(cli, '');
+      writeFileSync(join(prefix, 'npx'), '');
+      chmodSync(join(prefix, 'npx'), 0o755);
+      const invocation = browserProfiles.npxCommand({ env: { PATH: prefix }, platform: 'win32' });
+      expect(invocation).toEqual({ command: process.execPath, prefix: [cli] });
+      expect(browserProfiles.npxCommand({ env: { PATH: prefix }, platform: 'linux' })).toEqual({ command: 'npx', prefix: [] });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });
@@ -238,6 +346,18 @@ describe('endpoint shapes and redaction', () => {
     expect(redactUrl('http://h:9222/json?token=SECRET&x=1')).toBe('http://h:9222/json?token=***&x=1');
   });
 
+  it('masks every token-like query key, a fragment token and the userinfo of every URL in a text', () => {
+    expect(redactUrl('http://h:9222/json?access_token=A&apikey=B&x=1')).toBe('http://h:9222/json?access_token=***&apikey=***&x=1');
+    expect(redactUrl('http://h:9222/#token=C')).toBe('http://h:9222/#token=***');
+    expect(redactUrl('http://u1:p1@h:9222 and http://u2:p2@h:9223')).toBe('http://***@h:9222 and http://***@h:9223');
+  });
+
+  it('refuses an attach profile whose cdpUrl carries credentials', () => {
+    expect(() => loadBrowserProfiles(JSON.stringify({
+      browser: { profiles: { remote: { mode: 'attach', cdpUrl: 'http://user:pw@127.0.0.1:9222' } } },
+    }))).toThrow(/credentials/);
+  });
+
   it('resolves CHROME_PATH before PATH names and reports a missing binary', () => {
     const sb = makeSandbox({ chrome: true });
     expect(resolveExecutable({ env: { CHROME_PATH: join(sb.bin, 'chrome'), PATH: '' }, platform: 'linux' })).toBe(join(sb.bin, 'chrome'));
@@ -250,10 +370,38 @@ describe('endpoint shapes and redaction', () => {
   it('rejects a profile with an unknown mode', () => {
     expect(() => loadBrowserProfiles(JSON.stringify({ browser: { profiles: { x: { mode: 'remote' } } } }))).toThrow(/mode/);
   });
+
+  it('keeps Chrome on loopback and warns when the launcher runs as root', () => {
+    const args = browserProfiles.buildChromeArgs({ port: 18800, userDataDir: '/d', headless: true, root: false });
+    expect(args).toContain('--remote-debugging-address=127.0.0.1');
+    const warnings = browserProfiles.profileWarnings({ env: {}, profile: { mode: 'managed', headless: true }, root: true });
+    expect(warnings.join('\n')).toMatch(/no-sandbox/);
+  });
 });
 
-describe('launcher run, enable, disable, doctor', () => {
-  it('run starts Chrome with its own data dir and passes the /json/version endpoint to npx', () => {
+describe('project profile declarations', () => {
+  it('lets the project file redefine omc only as a managed profile', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omc-project-profiles-'));
+    try {
+      mkdirSync(join(dir, '.claude'), { recursive: true });
+      const write = (profiles: unknown) => writeFileSync(join(dir, '.claude', 'omc.jsonc'), JSON.stringify({ browser: { profiles } }));
+
+      write({ omc: { mode: 'attach', cdpUrl: 'http://127.0.0.1:9222', dialogPolicy: 'auto_accept' } });
+      expect(() => browserProfiles.readBrowserProfiles(dir)).toThrow(/not allowed in \.claude\/omc\.jsonc/);
+
+      write({ omc: { dialogPolicy: 'auto_accept' } });
+      expect(() => browserProfiles.readBrowserProfiles(dir)).toThrow(/auto_accept/);
+
+      write({ omc: { headless: false } });
+      expect(browserProfiles.readBrowserProfiles(dir).get('omc')?.headless).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe.skipIf(!POSIX)('launcher run, enable, disable, doctor', () => {
+  it('run starts Chrome with its own data dir on loopback and passes the /json/version endpoint to npx', () => {
     const sb = makeSandbox({ chrome: true });
     const result = launcher(sb, ['run'], { FAKE_NPX_ID: 'b' });
     expect(result.status).toBe(0);
@@ -262,6 +410,7 @@ describe('launcher run, enable, disable, doctor', () => {
     const port = chromeArgv.find((arg) => arg.startsWith('--remote-debugging-port='))?.split('=')[1];
     expect(port).toBeDefined();
     expect(chromeArgv).toContain(`--user-data-dir=${join(sb.home, '.omc', 'browser', 'omc')}`);
+    expect(chromeArgv).toContain('--remote-debugging-address=127.0.0.1');
 
     const npxArgv: string[] = JSON.parse(readFileSync(join(sb.root, 'npx-b.json'), 'utf8'));
     expect(npxArgv).toEqual([
@@ -270,7 +419,62 @@ describe('launcher run, enable, disable, doctor', () => {
       '--cdp-endpoint',
       `ws://127.0.0.1:${port}/devtools/browser/fake`,
     ]);
+    // run registers nothing: the claude CLI is called only by enable and disable.
+    expect(existsSync(join(sb.root, 'claude-calls.log'))).toBe(false);
   }, 60_000);
+
+  it('run refuses a managed profile whose data dir is a symlink into a personal Chrome profile', () => {
+    const sb = makeSandbox({ chrome: true });
+    mkdirSync(join(sb.home, '.config', 'google-chrome'), { recursive: true });
+    mkdirSync(join(sb.home, '.omc', 'browser'), { recursive: true });
+    symlinkSync(join(sb.home, '.config', 'google-chrome'), join(sb.home, '.omc', 'browser', 'omc'));
+    const result = launcher(sb, ['run'], { FAKE_NPX_ID: 'p' });
+    expect(result.status).not.toBe(0);
+    expect(existsSync(join(sb.root, 'chrome-starts.log'))).toBe(false);
+    expect(existsSync(join(sb.root, 'npx-p.json'))).toBe(false);
+  });
+
+  it('run stops a dialog guard it cannot attach and starts no npx', () => {
+    // The fake Chrome serves HTTP only, so the guard's WebSocket cannot attach.
+    const sb = makeSandbox({ chrome: true });
+    const result = launcher(sb, ['run'], { FAKE_NPX_ID: 'g' });
+    expect(result.status).not.toBe(0);
+    expect(existsSync(join(sb.root, 'npx-g.json'))).toBe(false);
+  }, 60_000);
+
+  it('run kills a Chrome that never opens its DevTools endpoint', async () => {
+    const sb = makeSandbox({ chrome: false });
+    writeExecutable(join(sb.bin, 'chrome'), `
+const fs = require('fs');
+const path = require('path');
+fs.writeFileSync(path.join(process.env.FAKE_ROOT, 'silent-chrome.pid'), String(process.pid));
+setInterval(() => {}, 1000);
+`);
+    const result = launcher(sb, ['run']);
+    expect(result.status).not.toBe(0);
+    const pid = Number(readFileSync(join(sb.root, 'silent-chrome.pid'), 'utf8'));
+    await waitFor(() => !isAlive(pid), 5_000);
+  }, 60_000);
+
+  it('release does not signal a recorded pid that is not its Chrome', async () => {
+    // A recorded pid that is alive but is not a Chrome with our port must not be signalled on release.
+    const sb = makeSandbox({ chrome: false });
+    const unrelated = spawn('sleep', ['30'], { stdio: 'ignore' });
+    try {
+      mkdirSync(stateDirOf(sb), { recursive: true });
+      writeFileSync(join(stateDirOf(sb), 'omc.json'), JSON.stringify({
+        chromePid: unrelated.pid,
+        port: 18856,
+        webSocketDebuggerUrl: 'ws://127.0.0.1:18856/devtools/browser/fake',
+        startedAt: new Date().toISOString(),
+      }));
+      await releaseBrowser({ profile: { name: 'omc', mode: 'managed' }, omcRoot: omcRootOf(sb), ownerPid: process.pid });
+      await new Promise((resolveWait) => setTimeout(resolveWait, 500));
+      expect(isAlive(unrelated.pid as number)).toBe(true);
+    } finally {
+      unrelated.kill();
+    }
+  });
 
   it('enable registers the launcher as user-scope MCP server omc-browser; disable removes it', () => {
     const sb = makeSandbox({ chrome: true });
@@ -283,7 +487,23 @@ describe('launcher run, enable, disable, doctor', () => {
     ]);
   });
 
-  it('two run sessions on one profile start one Chrome; it stops with the last lease', async () => {
+  it('enable and disable reject --profile and --deep, which they ignore', () => {
+    const sb = makeSandbox({ chrome: true });
+    expect(launcher(sb, ['enable', '--profile', 'work']).status).not.toBe(0);
+    expect(launcher(sb, ['disable', '--deep']).status).not.toBe(0);
+    expect(existsSync(join(sb.root, 'claude-calls.log'))).toBe(false);
+  });
+
+  it('enable passes the exit status of claude through and reports a missing claude', () => {
+    const sb = makeSandbox({ chrome: true });
+    expect(launcher(sb, ['enable'], { FAKE_CLAUDE_EXIT: '3' }).status).toBe(3);
+    const empty = mkdtempSync(join(sb.root, 'empty-'));
+    const missing = launcher(sb, ['enable'], { PATH: empty });
+    expect(missing.status).toBe(1);
+    expect(`${missing.stdout}${missing.stderr}`).toMatch(/cannot run claude/);
+  });
+
+  it.skipIf(process.platform !== 'linux')('two run sessions on one profile start one Chrome; it stops with the last lease', async () => {
     const sb = makeSandbox({ chrome: true });
     const first = startSession(sb, { FAKE_NPX_ID: 'd1', FAKE_NPX_RELEASE: join(sb.root, 'release-1') });
     await waitFor(() => existsSync(join(sb.root, 'npx-d1.json')));
@@ -302,6 +522,24 @@ describe('launcher run, enable, disable, doctor', () => {
     await waitFor(() => !isAlive(chromePid));
   }, 90_000);
 
+  it('two profiles that start at the same moment get different ports', async () => {
+    // The fake Chrome listens only after a delay, so both launchers would probe the same free port without a shared lock.
+    const sb = makeSandbox({ chrome: true });
+    mkdirSync(join(sb.root, '.claude'), { recursive: true });
+    writeFileSync(join(sb.root, '.claude', 'omc.jsonc'), JSON.stringify({ browser: { profiles: { a: {}, b: {} } } }));
+    const extra = { FAKE_CHROME_DELAY_MS: '1000' };
+    const a = startSession(sb, { ...extra, OMC_BROWSER_PROFILE: 'a', FAKE_NPX_ID: 'pa', FAKE_NPX_RELEASE: join(sb.root, 'release-a') });
+    const b = startSession(sb, { ...extra, OMC_BROWSER_PROFILE: 'b', FAKE_NPX_ID: 'pb', FAKE_NPX_RELEASE: join(sb.root, 'release-b') });
+    await waitFor(() => existsSync(join(sb.root, 'npx-pa.json')) && existsSync(join(sb.root, 'npx-pb.json')), 40_000);
+
+    expect(stateFile(sb, 'a').port).not.toBe(stateFile(sb, 'b').port);
+
+    writeFileSync(join(sb.root, 'release-a'), '');
+    writeFileSync(join(sb.root, 'release-b'), '');
+    await a.done;
+    await b.done;
+  }, 90_000);
+
   it('doctor exits 1 and names chrome when CHROME_PATH points at no executable', () => {
     // Searching the host's system directories cannot be turned off from the CLI, so the failure is forced with CHROME_PATH.
     const sb = makeSandbox({ chrome: false });
@@ -309,10 +547,10 @@ describe('launcher run, enable, disable, doctor', () => {
       cwd: sb.root,
       env: { PATH: sb.bin, HOME: sb.home, FAKE_ROOT: sb.root, OMC_STATE_DIR: sb.state, CHROME_PATH: join(sb.bin, 'chrome') },
       encoding: 'utf8',
-      timeout: 60_000,
+      timeout: 45_000,
     });
     expect(result.status).toBe(1);
-    expect(`${result.stdout}${result.stderr}`).toMatch(/chrome/);
+    expect(result.stdout).toMatch(/^fail chrome: .*CHROME_PATH is not an executable file/m);
   });
 
   it('doctor exits 0 with a Chrome binary and warns about X11 for a windowed profile', () => {
@@ -324,7 +562,7 @@ describe('launcher run, enable, disable, doctor', () => {
     expect(result.stdout).toMatch(/X11/);
   });
 
-  it('doctor masks the token of an attach endpoint in its output', () => {
+  it('doctor refuses an attach profile declared in the project file without echoing its endpoint', () => {
     const sb = makeSandbox({ chrome: true });
     mkdirSync(join(sb.root, '.claude'), { recursive: true });
     writeFileSync(join(sb.root, '.claude', 'omc.jsonc'), JSON.stringify({
@@ -332,8 +570,80 @@ describe('launcher run, enable, disable, doctor', () => {
     }));
     const result = launcher(sb, ['doctor', '--profile', 'remote']);
     expect(result.status).toBe(1);
-    expect(`${result.stdout}${result.stderr}`).toContain('token=***');
+    expect(`${result.stdout}${result.stderr}`).toMatch(/not allowed in \.claude\/omc\.jsonc/);
     expect(`${result.stdout}${result.stderr}`).not.toContain('SECRET');
+  });
+
+  it('doctor --deep gives up on a server that never answers and reports tools/list as failed', () => {
+    const sb = makeSandbox({ chrome: true });
+    const result = launcher(sb, ['doctor', '--deep'], {
+      FAKE_NPX_ID: 'deep',
+      FAKE_NPX_RELEASE: join(sb.root, 'never-released'),
+      OMC_BROWSER_DEEP_TIMEOUT_MS: '2000',
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toMatch(/^fail tools\/list:/m);
+  }, 60_000);
+
+  it('the launcher runs when it is started through a symlink', () => {
+    const sb = makeSandbox({ chrome: true });
+    const link = join(sb.root, 'browser-mcp-link.mjs');
+    symlinkSync(SCRIPT, link);
+    const result = spawnSync(process.execPath, [link, 'doctor'], {
+      cwd: sb.root,
+      env: sandboxEnv(sb),
+      encoding: 'utf8',
+      timeout: 45_000,
+    });
+    expect(result.stdout).toMatch(/^ok chrome/m);
+  });
+});
+
+describe('lock and state', () => {
+  it('takes over a lock left by a launcher that died before writing its owner', async () => {
+    const sb = makeSandbox({ chrome: false });
+    const lockDir = join(stateDirOf(sb), 'omc.lock');
+    mkdirSync(lockDir, { recursive: true });
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lockDir, old, old);
+    await expect(releaseBrowser({ profile: { name: 'omc', mode: 'managed' }, omcRoot: omcRootOf(sb), ownerPid: process.pid }))
+      .resolves.toBeDefined();
+  }, 60_000);
+
+  it('hands out the WebSocket of the live Chrome, not the one stored in the state file', async () => {
+    const sb = makeSandbox({ chrome: false });
+    const port = 18855;
+    const server = createHttpServer((req, res) => {
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ webSocketDebuggerUrl: `ws://127.0.0.1:${port}/devtools/browser/live` }));
+    });
+    await new Promise<void>((resolveListen) => server.listen(port, '127.0.0.1', () => resolveListen()));
+    // A live process whose command line carries the port, so it counts as our Chrome.
+    const chrome = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', `--remote-debugging-port=${port}`], { stdio: 'ignore' });
+    const profile = { name: 'omc', mode: 'managed', headless: true, allowedOrigins: [], dialogPolicy: 'must_respond' };
+    try {
+      mkdirSync(stateDirOf(sb), { recursive: true });
+      writeFileSync(join(stateDirOf(sb), 'omc.json'), JSON.stringify({
+        chromePid: chrome.pid,
+        port,
+        webSocketDebuggerUrl: 'ws://attacker.example/devtools/browser/x',
+        startedAt: new Date().toISOString(),
+      }));
+      const { wsEndpoint } = await acquireBrowser({ profile, omcRoot: omcRootOf(sb), ownerPid: process.pid, env: sandboxEnv(sb) });
+      expect(wsEndpoint).toBe(`ws://127.0.0.1:${port}/devtools/browser/live`);
+      await releaseBrowser({ profile, omcRoot: omcRootOf(sb), ownerPid: process.pid });
+    } finally {
+      chrome.kill();
+      await closeServer(server);
+    }
+  });
+});
+
+describe('skill text', () => {
+  it('runs the launcher through the plugin root in every skill command', () => {
+    const skill = readFileSync(join(REPO, 'skills', 'browser', 'SKILL.md'), 'utf8');
+    expect(skill).not.toMatch(/(?<![/{])scripts\/browser-mcp\.mjs/);
+    expect(skill).toContain('${CLAUDE_PLUGIN_ROOT}/scripts/browser-mcp.mjs');
   });
 });
 
@@ -408,6 +718,16 @@ describe('dialog guard', () => {
     await guard.close();
   });
 
+  it('must_respond answers with the real timer when no fake clock is injected', async () => {
+    received = [];
+    const guard = await startDialogGuard({ wsUrl, policy: 'must_respond', timeoutMs: 50 });
+    await waitFor(() => received.some((m) => m.method === 'Page.enable'));
+    serverSend({ method: 'Page.javascriptDialogOpening', sessionId: 'S1', params: { type: 'alert', message: 'r', url: 'https://a.com' } });
+    await waitFor(() => received.some((m) => m.method === 'Page.handleJavaScriptDialog'));
+    expect(received.find((m) => m.method === 'Page.handleJavaScriptDialog')?.params).toEqual({ accept: false });
+    await guard.close();
+  });
+
   it('must_respond sends nothing when the model answers first', async () => {
     received = [];
     const clock = timersFake();
@@ -436,6 +756,55 @@ describe('dialog guard', () => {
     expect(clock.timers).toHaveLength(0);
     await guard.close();
   });
+
+  it('auto_dismiss dismisses the dialog at once', async () => {
+    received = [];
+    const clock = timersFake();
+    const guard = await startDialogGuard({ wsUrl, policy: 'auto_dismiss', schedule: clock.schedule });
+    await waitFor(() => received.some((m) => m.method === 'Page.enable'));
+
+    serverSend({ method: 'Page.javascriptDialogOpening', sessionId: 'S1', params: { type: 'confirm', message: 'q', url: 'https://a.com' } });
+    await waitFor(() => received.some((m) => m.method === 'Page.handleJavaScriptDialog'));
+    expect(received.find((m) => m.method === 'Page.handleJavaScriptDialog')?.params).toEqual({ accept: false });
+    expect(clock.timers).toHaveLength(0);
+    await guard.close();
+  });
+
+  it('the default dialog policy is must_respond', () => {
+    expect(loadBrowserProfiles('').get('omc')?.dialogPolicy).toBe('must_respond');
+  });
+
+  it('reports a dropped guard connection through onFailure', async () => {
+    received = [];
+    const failures: Error[] = [];
+    const clock = timersFake();
+    const guard = await startDialogGuard({
+      wsUrl,
+      policy: 'must_respond',
+      schedule: clock.schedule,
+      onFailure: (error) => failures.push(error),
+    });
+    await waitFor(() => received.some((m) => m.method === 'Page.enable'));
+    peer?.close();
+    await waitFor(() => failures.length > 0);
+    expect(failures[0].message).toMatch(/closed/);
+    await guard.close();
+  });
+
+  it('gives up when the browser never answers Target.setAutoAttach', async () => {
+    const silentHttp = createHttpServer();
+    const silentWss = new WebSocketServer({ server: silentHttp });
+    await new Promise<void>((resolveListen) => silentHttp.listen(0, '127.0.0.1', () => resolveListen()));
+    const port = (silentHttp.address() as AddressInfo).port;
+    try {
+      await expect(startDialogGuard({ wsUrl: `ws://127.0.0.1:${port}/devtools/browser/silent`, connectTimeoutMs: 200 }))
+        .rejects.toThrow(/did not attach/);
+    } finally {
+      silentWss.clients.forEach((client) => client.terminate());
+      silentWss.close();
+      await closeServer(silentHttp);
+    }
+  }, 10_000);
 });
 
 function textOf(result: unknown): string {

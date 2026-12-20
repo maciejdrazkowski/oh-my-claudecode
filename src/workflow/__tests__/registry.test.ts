@@ -80,6 +80,11 @@ describe('workflow registry — risk classes and gate policy', () => {
     expect(graph?.riskClass).toBe('security-boundary');
     expect(graph?.decision).toBe('keep');
   });
+
+  it('classifies the browser skill as a security boundary', () => {
+    // Attach mode reaches logged-in browser sessions, so the skill is in the same class as graph.
+    expect(getEntry('browser', 'skill')?.riskClass).toBe('security-boundary');
+  });
 });
 
 describe('workflow registry — aliases and classification', () => {

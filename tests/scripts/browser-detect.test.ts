@@ -6,10 +6,11 @@
  * temporary too, so the host's /usr/bin, /Applications and ~/.cache are never read.
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, win32 } from 'node:path';
 import { detectBrowser } from '../../scripts/lib/browser-detect.mjs';
+import * as browserProfiles from '../../scripts/lib/browser-profiles.mjs';
 import { loadBrowserProfiles, refusePersonalProfile } from '../../scripts/lib/browser-profiles.mjs';
 
 const ORDER = 'Chrome, Brave, Edge, Chromium, Chrome Canary';
@@ -143,6 +144,34 @@ describe('personal browser profile guard', () => {
 
   it('accepts the default omc profile, whose data dir is under ~/.omc', () => {
     const profile = loadBrowserProfiles('').get('omc');
+    // The data dir is the one the launcher starts Chrome on (dataDirFor), so the guard checks the real dir.
+    expect(browserProfiles.dataDirFor(profile, home)).toBe(join(home, '.omc', 'browser', 'omc'));
     expect(() => refusePersonalProfile(profile, { home, platform: 'linux' })).not.toThrow();
+  });
+
+  const winLocal = 'C:\\Users\\me\\AppData\\Local';
+  it.each([
+    ['Chrome beta on Linux', 'linux', join(home, '.config', 'google-chrome-beta', 'Default')],
+    ['Chromium from snap on Linux', 'linux', join(home, 'snap', 'chromium', 'common', 'chromium', 'Default')],
+    ['Chromium from flatpak on Linux', 'linux', join(home, '.var', 'app', 'org.chromium.Chromium', 'config', 'chromium', 'Default')],
+    ['Edge on macOS', 'darwin', join(home, 'Library', 'Application Support', 'Microsoft Edge', 'Default')],
+    ['Brave on macOS', 'darwin', join(home, 'Library', 'Application Support', 'BraveSoftware', 'Brave-Browser', 'Default')],
+    ['Edge on Windows', 'win32', win32.join(winLocal, 'Microsoft', 'Edge', 'User Data', 'Default')],
+    ['Brave on Windows', 'win32', win32.join(winLocal, 'BraveSoftware', 'Brave-Browser', 'User Data', 'Default')],
+    ['a path with a .. segment into Chrome', 'linux', join(home, '.omc', '..', '.config', 'google-chrome', 'Default')],
+  ])('refuses a managed profile in %s', (_label, platform, userDataDir) => {
+    const profile = { mode: 'managed', name: 'work', userDataDir };
+    expect(() => refusePersonalProfile(profile, { home, platform, env: { LOCALAPPDATA: winLocal } }))
+      .toThrow(/refusing personal browser profile/);
+  });
+
+  it('refuses a data dir that is a symlink into a personal Chrome profile', () => {
+    const fsRoot = sandbox();
+    const realHome = join(fsRoot, 'home');
+    mkdirSync(join(realHome, '.config', 'google-chrome', 'Default'), { recursive: true });
+    mkdirSync(join(realHome, '.omc', 'browser'), { recursive: true });
+    symlinkSync(join(realHome, '.config', 'google-chrome'), join(realHome, '.omc', 'browser', 'omc'));
+    expect(() => refusePersonalProfile({ mode: 'managed', name: 'omc' }, { home: realHome, platform: 'linux' }))
+      .toThrow(/refusing personal browser profile/);
   });
 });

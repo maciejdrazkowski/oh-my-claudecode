@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   chmodSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -9,6 +10,7 @@ import {
   renameSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -63,11 +65,19 @@ async function loadInstaller() {
   vi.resetModules();
   process.env.CLAUDE_CONFIG_DIR = claudeConfigDir;
   process.env.HOME = homeDir;
+  process.env.USERPROFILE = homeDir;
   process.env.CODEX_HOME = codexHome;
   process.env.OMC_HOME = omcHome;
+  // The MCP sync step runs in install(); keep it away from any MCP config the developer has exported.
+  delete process.env.CLAUDE_MCP_CONFIG_PATH;
+  delete process.env.OMC_MCP_REGISTRY_PATH;
   delete process.env.CLAUDE_PLUGIN_ROOT;
   delete process.env.OMC_PLUGIN_ROOT;
   return import('../index.js');
+}
+
+function tempFilesOf(dir: string): string[] {
+  return readdirSync(dir).filter((name) => name.startsWith('.settings.json.tmp.'));
 }
 
 describe('install() settings.json atomic write with backup', () => {
@@ -89,7 +99,10 @@ describe('install() settings.json atomic write with backup', () => {
   });
 
   afterEach(() => {
-    process.env = { ...originalEnv };
+    for (const key of Object.keys(process.env)) {
+      if (!(key in originalEnv)) delete process.env[key];
+    }
+    Object.assign(process.env, originalEnv);
     atomicState.settingsPath = null;
     atomicState.failSettingsRename = false;
     atomicState.beforeReplace = null;
@@ -101,14 +114,15 @@ describe('install() settings.json atomic write with backup', () => {
   it('keeps the previous bytes in settings.json.bak and keeps the file mode', async () => {
     const original = JSON.stringify({ theme: 'dark' }, null, 2);
     writeFileSync(settingsPath, original);
-    chmodSync(settingsPath, 0o644);
+    // 0o640 is not what a plain writeFileSync under the usual umask (022) produces, so this proves the mode is kept.
+    chmodSync(settingsPath, 0o640);
 
     const installer = await loadInstaller();
     const result = installer.install({ skipClaudeCheck: true, skipHud: true });
 
     expect(result.success).toBe(true);
     expect(readFileSync(`${settingsPath}.bak`, 'utf-8')).toBe(original);
-    expect(statSync(settingsPath).mode & 0o777).toBe(0o644);
+    expect(statSync(settingsPath).mode & 0o777).toBe(0o640);
     expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toHaveProperty('theme', 'dark');
     expect(readdirSync(claudeConfigDir).filter((name) => name.startsWith('.settings.json.tmp.'))).toEqual([]);
   });
@@ -126,6 +140,8 @@ describe('install() settings.json atomic write with backup', () => {
     expect(readFileSync(settingsPath, 'utf-8')).toBe(original);
     expect(logged).toContain('Could not configure settings.json');
     expect(result.hooksConfigured).toBe(false);
+    expect(tempFilesOf(claudeConfigDir)).toEqual([]);
+    expect(readFileSync(`${settingsPath}.bak`, 'utf-8')).toBe(original);
   });
 
   it('refuses to replace settings.json that has a second hard link and warns', async () => {
@@ -141,6 +157,41 @@ describe('install() settings.json atomic write with backup', () => {
     expect(readFileSync(settingsPath, 'utf-8')).toBe(original);
     expect(logged).toContain('Could not configure settings.json');
     expect(result.hooksConfigured).toBe(false);
+    expect(tempFilesOf(claudeConfigDir)).toEqual([]);
+    expect(readFileSync(`${settingsPath}.bak`, 'utf-8')).toBe(original);
+  });
+
+  it('keeps the first backup when a later install changes settings.json again', async () => {
+    const original = JSON.stringify({ theme: 'dark' }, null, 2);
+    writeFileSync(settingsPath, original);
+
+    const first = await loadInstaller();
+    expect(first.install({ skipClaudeCheck: true, skipHud: true }).success).toBe(true);
+    expect(readFileSync(`${settingsPath}.bak`, 'utf-8')).toBe(original);
+
+    // A later change (the user's own edit) makes the next install write again.
+    const edited = JSON.parse(readFileSync(settingsPath, 'utf-8')) as Record<string, unknown>;
+    writeFileSync(settingsPath, JSON.stringify({ ...edited, editor: 'vim' }, null, 2));
+    const second = await loadInstaller();
+    expect(second.install({ skipClaudeCheck: true, skipHud: true }).success).toBe(true);
+
+    expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toHaveProperty('editor', 'vim');
+    expect(readFileSync(`${settingsPath}.bak`, 'utf-8')).toBe(original);
+  });
+
+  it('updates the file behind a symlinked settings.json and keeps the link', async () => {
+    const dotfiles = join(tempRoot, 'dotfiles');
+    mkdirSync(dotfiles, { recursive: true });
+    const target = join(dotfiles, 'settings.json');
+    writeFileSync(target, JSON.stringify({ theme: 'dark' }, null, 2));
+    rmSync(settingsPath, { force: true });
+    symlinkSync(target, settingsPath);
+
+    const installer = await loadInstaller();
+    expect(installer.install({ skipClaudeCheck: true, skipHud: true }).success).toBe(true);
+
+    expect(lstatSync(settingsPath).isSymbolicLink()).toBe(true);
+    expect(JSON.parse(readFileSync(target, 'utf-8'))).toHaveProperty('hooks');
   });
 
   it('re-reads and configures again when settings.json is replaced after it was read', async () => {
