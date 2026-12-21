@@ -8,7 +8,7 @@ import { spawnSync } from 'child_process';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, dirname } from 'path';
-import { afterEach, beforeEach, describe, expect, it, vi, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { skillCuratorCommand } from '../cli/commands/skill-curator.js';
 import { archiveSkill, recordSkillUsage, skillCuratorPaths, type SkillUsageMap } from '../hooks/learner/curator.js';
