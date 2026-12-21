@@ -18,17 +18,17 @@ import {
 } from "fs";
 import { join, dirname, basename } from "path";
 import { OmcPaths, getOmcRoot } from "../../lib/worktree-paths.js";
+import { USER_SKILLS_DIR } from "./constants.js";
 import { parseYamlMetadata } from "./parser.js";
 import { expandTriggers } from "./transliteration-map.js";
 import { stripLeadingUtf8Bom } from "../../utils/frontmatter.js";
-import { getClaudeConfigDir } from "../../utils/config-dir.js";
 import { getGlobalOmcConfigPath, getGlobalOmcConfigCandidates } from "../../utils/paths.js";
 import { isSkillCuratorEnabled, recordSessionStart, recordSkillUsage } from "./curator.js";
 
 export { recordSessionStart };
 
 // Re-export constants
-export const USER_SKILLS_DIR = join(getClaudeConfigDir(), "skills", "omc-learned");
+export { USER_SKILLS_DIR };
 // GLOBAL_SKILLS_DIR now respects OMC_HOME via getGlobalOmcConfigPath
 export const GLOBAL_SKILLS_DIR = getGlobalOmcConfigPath("skills");
 export const PROJECT_SKILLS_SUBDIR = OmcPaths.SKILLS;
@@ -337,7 +337,7 @@ export function markSkillsInjected(
   const freshPaths = [...new Set(paths)].filter((path) => !existing.includes(path));
   if (freshPaths.length > 0 && isSkillCuratorEnabled()) {
     try {
-      recordSkillUsage(freshPaths, now);
+      recordSkillUsage(freshPaths, now, sessionId);
     } catch {
       // Usage counting is best-effort and must never break the injection hook.
     }
