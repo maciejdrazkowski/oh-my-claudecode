@@ -426,6 +426,13 @@ describe('endpoint shapes and redaction', () => {
     const warnings = browserProfiles.profileWarnings({ env: {}, profile: { mode: 'managed', headless: true }, root: true });
     expect(warnings.join('\n')).toMatch(/no-sandbox/);
   });
+
+  it('refuses to start Chrome as root unless OMC_BROWSER_NO_SANDBOX accepts --no-sandbox', () => {
+    const args = { port: 18800, userDataDir: '/d', headless: true, root: true };
+    expect(() => browserProfiles.buildChromeArgs(args)).toThrow(/OMC_BROWSER_NO_SANDBOX/);
+    expect(browserProfiles.buildChromeArgs({ ...args, noSandbox: true })).toContain('--no-sandbox');
+    expect(browserProfiles.buildChromeArgs({ ...args, root: false })).not.toContain('--no-sandbox');
+  });
 });
 
 describe('project profile declarations', () => {

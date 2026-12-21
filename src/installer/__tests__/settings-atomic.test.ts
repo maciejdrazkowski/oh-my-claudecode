@@ -5,6 +5,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  existsSync,
   readdirSync,
   readFileSync,
   renameSync,
@@ -96,6 +97,9 @@ describe('install() settings.json atomic write with backup', () => {
     atomicState.settingsPath = settingsPath;
     atomicState.failSettingsRename = false;
     atomicState.beforeReplace = null;
+    // The backup and the private mode of a new file are opt-in; the tests below turn the backup on unless they say otherwise.
+    process.env.OMC_SETTINGS_BACKUP = '1';
+    delete process.env.OMC_PRIVATE_USER_FILES;
   });
 
   afterEach(() => {
@@ -180,6 +184,34 @@ describe('install() settings.json atomic write with backup', () => {
     expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toHaveProperty('hooks');
     expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toHaveProperty('editor', 'vim');
     expect(readFileSync(`${settingsPath}.bak`, 'utf-8')).toBe(original);
+  });
+
+  it('writes no settings.json.bak unless OMC_SETTINGS_BACKUP=1', async () => {
+    const original = JSON.stringify({ theme: 'dark' }, null, 2);
+    writeFileSync(settingsPath, original);
+    delete process.env.OMC_SETTINGS_BACKUP;
+
+    const installer = await loadInstaller();
+    expect(installer.install({ skipClaudeCheck: true, skipHud: true }).success).toBe(true);
+
+    expect(JSON.parse(readFileSync(settingsPath, 'utf-8'))).toHaveProperty('hooks');
+    expect(existsSync(`${settingsPath}.bak`)).toBe(false);
+  });
+
+  it('creates a new settings.json with the default mode, and 0600 only with OMC_PRIVATE_USER_FILES=1', async () => {
+    const reference = join(tempRoot, 'reference.json');
+    writeFileSync(reference, '{}');
+    rmSync(settingsPath, { force: true });
+
+    const installer = await loadInstaller();
+    expect(installer.install({ skipClaudeCheck: true, skipHud: true }).success).toBe(true);
+    expect(statSync(settingsPath).mode & 0o777).toBe(statSync(reference).mode & 0o777);
+
+    rmSync(settingsPath, { force: true });
+    process.env.OMC_PRIVATE_USER_FILES = '1';
+    const privateInstaller = await loadInstaller();
+    expect(privateInstaller.install({ skipClaudeCheck: true, skipHud: true }).success).toBe(true);
+    expect(statSync(settingsPath).mode & 0o777).toBe(0o600);
   });
 
   it('updates the file behind a symlinked settings.json and keeps the link', async () => {
