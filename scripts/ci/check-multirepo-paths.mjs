@@ -41,6 +41,8 @@ const WHITELIST_FILES = new Set([
   'templates/hooks/code-simplifier.mjs',
   // Multi-repo smoke test (constructs fake .omc trees)
   'scripts/smoke-multirepo.mjs',
+  // Per-user browser data dir (~/.omc/browser/<profile>): home-level on purpose, one login state for all projects
+  'scripts/lib/browser-profiles.mjs',
 ].map(p => resolve(REPO_ROOT, p)));
 
 // Entire directories whitelisted (raw paths are legitimate in these contexts).
