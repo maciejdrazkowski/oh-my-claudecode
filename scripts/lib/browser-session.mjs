@@ -238,9 +238,10 @@ async function startChrome(profile, env) {
   const { path: executable } = detectBrowser({ env });
   const port = await findFreePort();
   const userDataDir = dataDirFor(profile, homedir());
+  const args = buildChromeArgs({ port, userDataDir, headless: profile.headless, noSandbox: env.OMC_BROWSER_NO_SANDBOX === '1' });
   mkdirSync(userDataDir, { recursive: true, mode: 0o700 });
   const startErrors = [];
-  const child = spawn(executable, buildChromeArgs({ port, userDataDir, headless: profile.headless }), {
+  const child = spawn(executable, args, {
     detached: true,
     stdio: 'ignore',
     env,
@@ -258,8 +259,13 @@ async function startChrome(profile, env) {
   return { chromePid: child.pid, port, webSocketDebuggerUrl, startedAt: new Date().toISOString() };
 }
 
-/** The command line of a process, or '' when it cannot be read. */
-function commandLineOf(pid) {
+/** The command line of a process, or '' when it cannot be read. Windows has no ps; PowerShell reads it from CIM. */
+function commandLineOf(pid, platform = process.platform) {
+  if (platform === 'win32') {
+    const query = `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`;
+    const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', query], { encoding: 'utf8' });
+    return result.status === 0 ? result.stdout : '';
+  }
   try {
     return readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0').join(' ');
   } catch {
@@ -270,13 +276,12 @@ function commandLineOf(pid) {
 
 /**
  * True when pid is alive and its command line carries this launcher's debugging port, so it is the Chrome we
- * started and not a process that reused the pid after a reboot or a crash. Windows has no command line check
- * here and keeps the liveness check alone.
+ * started and not a process that reused the pid after a reboot or a crash. The same check runs on every platform.
+ * readCommandLine is injected by the tests; the default reads the real command line.
  */
-function isOurChrome(pid, port) {
+export function isOurChrome(pid, port, { platform = process.platform, readCommandLine = commandLineOf } = {}) {
   if (!isAlive(pid)) return false;
-  if (process.platform === 'win32') return true;
-  return commandLineOf(pid).includes(`--remote-debugging-port=${port}`);
+  return readCommandLine(pid, platform).includes(`--remote-debugging-port=${port}`);
 }
 
 function stopIfOurChrome(state) {

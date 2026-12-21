@@ -41,8 +41,6 @@ const WHITELIST_FILES = new Set([
   'templates/hooks/code-simplifier.mjs',
   // Multi-repo smoke test (constructs fake .omc trees)
   'scripts/smoke-multirepo.mjs',
-  // Per-user browser data dir (~/.omc/browser/<profile>): home-level on purpose, one login state for all projects
-  'scripts/lib/browser-profiles.mjs',
 ].map(p => resolve(REPO_ROOT, p)));
 
 // Entire directories whitelisted (raw paths are legitimate in these contexts).
@@ -91,6 +89,10 @@ const GLOBAL_FIRST_ARG_PATTERNS = [
 // happens to be called `home` are still reported.
 const HOME_CONFIG_FILE_PATTERN = /^(?:path\.)?join\(\s*home\s*,\s*(['"])\.omc\1\s*,\s*(['"])config\.json\2\s*\)$/;
 const GLOBAL_CONFIG_RESOLVER = 'getGlobalOmcConfigCandidates';
+// The per-user browser data dir (~/.omc/browser/<profile>) is home-level on purpose: one login state for all projects.
+// Accepted only as the join in browserDataDir, so any other raw .omc join in scripts/lib/browser-profiles.mjs is reported.
+const BROWSER_DATA_DIR_PATTERN = /^(?:path\.)?join\(\s*home\s*,\s*(['"])\.omc\1\s*,\s*(['"])browser\2\s*,\s*profileName\s*\)$/;
+const BROWSER_DATA_DIR_RESOLVER = 'browserDataDir';
 function normalizeMatchText(matchText) {
   // Args may span lines — normalize whitespace before matching.
   return matchText.replace(/\s+/g, ' ').trim();
@@ -104,6 +106,11 @@ function isGlobalConfigResolverMatch(match) {
   if (!HOME_CONFIG_FILE_PATTERN.test(normalizeMatchText(match.text()))) return false;
   return match.ancestors().some(node =>
     node.kind() === 'function_declaration' && node.field('name')?.text() === GLOBAL_CONFIG_RESOLVER);
+}
+function isBrowserDataDirMatch(match) {
+  if (!BROWSER_DATA_DIR_PATTERN.test(normalizeMatchText(match.text()))) return false;
+  return match.ancestors().some(node =>
+    node.kind() === 'function_declaration' && node.field('name')?.text() === BROWSER_DATA_DIR_RESOLVER);
 }
 
 const req = createRequire(resolve(REPO_ROOT, 'package.json'));
@@ -184,7 +191,7 @@ for (const filePath of walkFiles(searchRoot)) {
       const fullText = match.text();
       const text = fullText.trim().slice(0, 80);
       // Skip global-config constructions: homedir()/.omc, getClaudeConfigDir()/.omc, etc.
-      if (isGlobalConfigMatch(fullText) || isGlobalConfigResolverMatch(match)) continue;
+      if (isGlobalConfigMatch(fullText) || isGlobalConfigResolverMatch(match) || isBrowserDataDirMatch(match)) continue;
       hitLines.push(`  ${rel}:${line}  ${text}`);
       totalHits++;
     }

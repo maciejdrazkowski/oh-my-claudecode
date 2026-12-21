@@ -2369,23 +2369,33 @@ function readUserFileSync(filePath: string): UserFileRead | null {
   }
 }
 
-/** Replace a user file read by readUserFileSync, or create it when it did not exist. */
+/**
+ * Replace a user file read by readUserFileSync. A file that did not exist is created with the mode writeFileSync
+ * gives, unless OMC_PRIVATE_USER_FILES=1 creates it 0600 (the file may hold tokens).
+ */
 function replaceUserFileSync(filePath: string, text: string, base: UserFileRead | null): void {
-  if (base === null) {
+  if (base !== null) {
+    atomicReplaceUserFileSync(filePath, text, base.snapshot);
+  } else if (process.env.OMC_PRIVATE_USER_FILES === '1') {
     atomicWriteFileSync(filePath, text);
   } else {
-    atomicReplaceUserFileSync(filePath, text, base.snapshot);
+    writeFileSync(filePath, text);
   }
 }
 
 /**
- * Write settings.json. When its content changes, the bytes it had before go to settings.json.bak, but only once:
- * a later install keeps the first backup, which holds the user's own settings.
+ * Write settings.json. With OMC_SETTINGS_BACKUP=1, when its content changes, the bytes it had before go to
+ * settings.json.bak, but only once: a later install keeps the first backup, which holds the user's own settings.
  */
 function writeSettingsFileSync(settings: Record<string, unknown>, base: UserFileRead | null): void {
   const text = JSON.stringify(settings, null, 2);
   const backup = `${SETTINGS_FILE}.bak`;
-  if (base !== null && JSON.stringify(JSON.parse(base.text)) !== JSON.stringify(settings) && !existsSync(backup)) {
+  if (
+    process.env.OMC_SETTINGS_BACKUP === '1' &&
+    base !== null &&
+    JSON.stringify(JSON.parse(base.text)) !== JSON.stringify(settings) &&
+    !existsSync(backup)
+  ) {
     atomicWriteFileSync(backup, base.text);
   }
   replaceUserFileSync(SETTINGS_FILE, text, base);

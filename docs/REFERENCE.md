@@ -368,6 +368,13 @@ Multi-plan layout, enabled by `--plan-id <id>` or `--auto-plan-id` on `omc ultra
 
 > **NOTE**: After updating the plugin (via `npm update`, `git pull`, or Claude Code's plugin update), you MUST re-run `/oh-my-claudecode:omc-setup` to apply the latest CLAUDE.md changes.
 
+#### Installer writes to user files
+
+Setup writes `settings.json` (and `.omc-config.json` when it stores the node binary path) in the Claude config directory. Two switches are off by default:
+
+- `OMC_SETTINGS_BACKUP=1`: when setup changes the content of `settings.json`, the bytes it had before go to `settings.json.bak`. The first backup is kept, so a later setup does not overwrite the user's own settings. Unset, no backup is written.
+- `OMC_PRIVATE_USER_FILES=1`: a user file that setup creates (`settings.json`, `.omc-config.json`) gets mode 0600, since it may hold tokens. Unset, it gets the mode a plain write gives under the umask. A file that already exists keeps its mode.
+
 ### Remote OMC / Remote MCP Access
 
 Issue #1653 asked whether OMC can "connect to a remote OMC" so one development machine can browse files on lab/test machines without opening an interactive SSH session.

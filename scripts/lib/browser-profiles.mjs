@@ -107,8 +107,11 @@ export function buildPlaywrightArgs({ profile, wsEndpoint, pin = PLAYWRIGHT_MCP_
   return args;
 }
 
-/** Chrome arguments for a managed profile. --no-sandbox is added only for root, which Chrome refuses to run without it. */
-export function buildChromeArgs({ port, userDataDir, headless, root = process.getuid?.() === 0 }) {
+/**
+ * Chrome arguments for a managed profile. As root Chrome refuses to run without --no-sandbox, which runs a page exploit
+ * without the sandbox; so root is refused unless noSandbox accepts that (OMC_BROWSER_NO_SANDBOX=1).
+ */
+export function buildChromeArgs({ port, userDataDir, headless, root = process.getuid?.() === 0, noSandbox = false }) {
   const args = [
     `--remote-debugging-port=${port}`,
     '--remote-debugging-address=127.0.0.1',
@@ -117,7 +120,12 @@ export function buildChromeArgs({ port, userDataDir, headless, root = process.ge
     '--no-default-browser-check',
   ];
   if (headless) args.push('--headless=new');
-  if (root) args.push('--no-sandbox');
+  if (root) {
+    if (!noSandbox) {
+      throw new Error('running as root: Chrome needs --no-sandbox, so a page exploit would run without the sandbox; run as a normal user, or set OMC_BROWSER_NO_SANDBOX=1 to accept that');
+    }
+    args.push('--no-sandbox');
+  }
   return args;
 }
 
@@ -263,7 +271,7 @@ export function profileWarnings({ env = process.env, profile, root = process.get
     warnings.push('X11 session with a windowed profile: Chrome needs DISPLAY and may take focus from other windows; use headless or a separate display.');
   }
   if (root && profile.mode !== 'attach') {
-    warnings.push('running as root: managed Chrome starts with --no-sandbox, so a page exploit runs without the Chrome sandbox; run the launcher as a normal user to keep it.');
+    warnings.push('running as root: managed Chrome starts only with OMC_BROWSER_NO_SANDBOX=1 and --no-sandbox, so a page exploit runs without the Chrome sandbox; run the launcher as a normal user to keep it.');
   }
   return warnings;
 }
