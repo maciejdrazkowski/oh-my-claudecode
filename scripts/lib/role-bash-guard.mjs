@@ -21,6 +21,11 @@ export const DEFAULT_ROLE_BASH_GUARD_ROLES = [
   ...['verifier', 'scientist'].map((r) => `oh-my-claudecode:${r}=verify`),
 ].join(',');
 
+// The debug tool (src/tools/debug): the read-only profile lets through only the actions that read the session. launch and continue run
+// the program, evaluate runs an expression in it, and the breakpoint and terminate actions change the session.
+const DEBUG_TOOL = /(^|__)debug$/;
+const DEBUG_READONLY_ACTIONS = new Set(['sessions', 'threads', 'stack_trace', 'scopes', 'variables', 'output']);
+
 const MAX_DEPTH = 3; // nested bash -c, sh -c, zsh -c and eval texts the verify profile reads; deeper refuses
 
 const refuse = (reason) => ({ ok: false, reason });
@@ -286,20 +291,23 @@ export function roleBashGuardRoles(env = process.env) {
   return parseRoleBashRoles(text === '' ? DEFAULT_ROLE_BASH_GUARD_ROLES : text);
 }
 
-// Whether a profile judges a tool at all: Bash, Monitor and PowerShell always; the read-only profile also the file writers it refuses.
+// Whether a profile judges a tool at all: Bash, Monitor and PowerShell always; the read-only profile also the file writers and the debug tool it refuses.
 export function roleGuardsTool(profile, toolName) {
   if (toolName === 'Bash' || toolName === 'Monitor' || toolName === 'PowerShell') return true;
-  return profile === 'readonly' && (toolName === 'NotebookEdit' || toolName === 'MultiEdit' || /(^|__)ast_grep_replace$/.test(toolName));
+  return profile === 'readonly' && (toolName === 'NotebookEdit' || toolName === 'MultiEdit' || /(^|__)ast_grep_replace$/.test(toolName) || DEBUG_TOOL.test(toolName));
 }
 
 // The verdict on one tool call of a role: { ok, reason }. Bash and Monitor run the command text under the profile. PowerShell is refused
-// in both profiles, because its text is not read. The read-only profile refuses the file writers, and ast_grep_replace unless dryRun is true.
+// in both profiles, because its text is not read. The read-only profile refuses the file writers, ast_grep_replace unless dryRun is true, and the debug actions that are not inspection.
 export function evaluateRoleToolCall(profile, toolName, toolInput) {
   if (toolName === 'Bash' || toolName === 'Monitor') {
     return evaluateRoleBash(typeof toolInput?.command === 'string' ? toolInput.command : '', profile);
   }
   if (toolName === 'PowerShell') return refuse('PowerShell commands are not read by the role guard');
   if (profile === 'readonly' && (toolName === 'NotebookEdit' || toolName === 'MultiEdit')) return refuse(`${toolName} writes files`);
+  if (profile === 'readonly' && DEBUG_TOOL.test(toolName) && !DEBUG_READONLY_ACTIONS.has(toolInput?.action)) {
+    return refuse(`debug action ${String(toolInput?.action)} is refused for the read-only profile; allowed: ${[...DEBUG_READONLY_ACTIONS].join(', ')}`);
+  }
   if (profile === 'readonly' && /(^|__)ast_grep_replace$/.test(toolName) && toolInput?.dryRun === false) {
     return refuse('ast_grep_replace with dryRun false writes files');
   }
