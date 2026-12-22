@@ -49,10 +49,10 @@ export function apiOf(messages) {
 }
 
 /** delayWrite(path, text): the milliseconds a write waits before it lands (0 for none), for the tests of a slow file. */
-/** `model(opts, n)` answers the host's `$.model.complete` (the n-th request) and `complete(opts)` answers the same call for the step labels; without either `$.model.complete` is absent, and `$.model.fork` still answers. */
-export function fakeDollar({ env = ACTIVE_ENV, settingsEnv, respond = jev, messages = [], api, usage, failWrite, delayWrite, compactResult, fork, model, complete } = {}) {
+/** `model(opts, n)` answers the host's `$.model.complete` (the n-th request) and `complete(opts)` answers the same call for the step labels; without either `$.model.complete` is absent, and `$.model.fork` still answers. `processRun(spec)` answers `$.process.run`. */
+export function fakeDollar({ env = ACTIVE_ENV, settingsEnv, respond = jev, messages = [], api, usage, failWrite, delayWrite, compactResult, fork, model, complete, processRun } = {}) {
   const files = new Map();
-  const calls = { fetch: [], compact: 0, usage: 0, fork: [], model: [], complete: [], place: [] };
+  const calls = { fetch: [], compact: 0, usage: 0, fork: [], model: [], complete: [], place: [], run: [] };
   const form = api ?? apiOf(messages);
   const $ = {
     env: { get: async (name) => env[name] },
@@ -70,6 +70,9 @@ export function fakeDollar({ env = ACTIVE_ENV, settingsEnv, respond = jev, messa
         calls.fetch.push({ url, init, body });
         return respond(body, calls.fetch.length);
       },
+    },
+    process: {
+      run: async (spec) => { calls.run.push(spec); return processRun ? processRun(spec) : { code: 1, stdout: '' }; },
     },
     clock: {
       after: (ms, fn) => { const t = setTimeout(fn, ms); return { cancel: () => clearTimeout(t) }; },
