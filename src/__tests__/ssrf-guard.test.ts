@@ -343,6 +343,8 @@ describe('validatePublicHttpUrl', () => {
     '64:ff9b::7f00:1',
     '2002:c000:201::1',
     '2001:db8::1',
+    '3fff::1',
+    '3fff:0fff:ffff::1',
     '100::1',
     '::7f00:1',
     '::ffff:7f00:1',

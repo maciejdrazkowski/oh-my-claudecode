@@ -229,6 +229,28 @@ describe('smithery registry search', () => {
     expect(onDetailError).toHaveBeenCalledWith('acme/demo', 'Smithery server lookup returned a response that is not JSON');
   });
 
+  it('strips control characters from the identity reported to onDetailError', async () => {
+    const onDetailError = vi.fn();
+    stubRegistryEntries(
+      [{ id: '\u001b[2Jid', description: 'demo', useCount: 1 }, { ...entry('demo', 2), qualifiedName: 'acme/\u001b[2Jesc' }],
+      () => new Response('', { status: 404 }),
+    );
+
+    const results = await searchSmitheryRegistry('demo', { onDetailError });
+
+    expect(results).toEqual([]);
+    expect(onDetailError).toHaveBeenCalledWith('id: [2Jid', 'registry returned no details');
+    expect(onDetailError).toHaveBeenCalledWith('acme/ [2Jesc', 'registry returned no details');
+  });
+
+  it.each([401, 429])('stops the search on a %i from a detail request instead of skipping the entry', async (status) => {
+    const onDetailError = vi.fn();
+    stubRegistryEntries([entry('demo', 1)], () => new Response(JSON.stringify({ error: 'refused' }), { status }));
+
+    await expect(searchSmitheryRegistry('demo', { onDetailError })).rejects.toMatchObject({ status });
+    expect(onDetailError).not.toHaveBeenCalled();
+  });
+
   it('cleans control characters from display text and caps its length', async () => {
     stubRegistryEntries([entry('demo', 1)], (path) => new Response(JSON.stringify({
       qualifiedName: `@${path}`,

@@ -61,6 +61,7 @@ const NON_PUBLIC_IPV6_RANGES: ReadonlyArray<[string, number]> = [
   ['64:ff9b::', 96], // NAT64
   ['100::', 64], // discard
   ['2001:db8::', 32], // documentation
+  ['3fff::', 20], // documentation, RFC 9637
   ['2002::', 16], // 6to4
   ['2001::', 32], // Teredo, embeds an IPv4 address
   ['64:ff9b:1::', 48], // local-use NAT64, embeds an IPv4 address

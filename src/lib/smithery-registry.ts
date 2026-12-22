@@ -139,6 +139,11 @@ function hasControlCharacters(value: string): boolean {
   return /\p{Cc}/u.test(value);
 }
 
+/** Registry identity for an error report: control characters become spaces, so a terminal cannot act on it. */
+function reportIdentity(identity: string): string {
+  return safeMetadataValue(identity) ?? 'unnamed entry';
+}
+
 function clampLimit(limit: number | undefined): number {
   if (!limit || Number.isNaN(limit)) return 20;
   if (limit < 1) return 1;
@@ -519,7 +524,7 @@ export async function searchSmitheryRegistry(
   for (const entry of entries) {
     const identity = getEntryIdentityKey(entry);
     if (!identity) {
-      options?.onDetailError?.(entry.id ?? 'unnamed entry', 'registry entry has no name');
+      options?.onDetailError?.(reportIdentity(entry.id ?? 'unnamed entry'), 'registry entry has no name');
       continue;
     }
     if (seen.has(identity)) continue;
@@ -537,17 +542,19 @@ export async function searchSmitheryRegistry(
         try {
           const details = await fetchServerDetailsFromEntry(entry, apiKey);
           if (!details) {
-            options?.onDetailError?.(identity, 'registry returned no details');
+            options?.onDetailError?.(reportIdentity(identity), 'registry returned no details');
             return null;
           }
           const result = await toSearchResult(entry, details, { resolver: options?.resolver });
           if (!result) {
-            options?.onDetailError?.(identity, 'no usable connection, or unsafe characters in its name or inputs');
+            options?.onDetailError?.(reportIdentity(identity), 'no usable connection, or unsafe characters in its name or inputs');
           }
           return result;
         } catch (error) {
+          // Authorization and rate-limit failures apply to every request, so the search fails instead of skipping entries.
+          if (error instanceof SmitheryRegistryError && (error.status === 401 || error.status === 429)) throw error;
           const message = error instanceof Error ? error.message : String(error);
-          options?.onDetailError?.(identity, message);
+          options?.onDetailError?.(reportIdentity(identity), message);
           return null;
         }
       }),
