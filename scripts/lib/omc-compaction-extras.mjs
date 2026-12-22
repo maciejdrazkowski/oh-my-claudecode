@@ -175,3 +175,28 @@ const safeNamePart = (value) => String(value ?? '').replace(/[^A-Za-z0-9_-]/g, '
 export function requestCompressFile(sessionId, toolUseId) {
   return `${safeNamePart(sessionId)}/${safeNamePart(toolUseId)}.txt`;
 }
+
+// Frames of older turns (OMC_SNAPCOMPACT=1). The reading guide follows the snapcompact summary of oh-my-pi, condensed to the frames this module
+// draws: packages/snapcompact/src/prompts/snapcompact-summary.md (MIT License, Copyright (c) 2025-2026 Can Bölük and (c) 2026 Stencil Labs, Inc.;
+// the MIT notice of the package applies to the wording below).
+
+/** The older rows as the text of the frames: one line per message text, per tool call and per tool output, prefixed user:, ai:, call: and out:. */
+export function snapcompactTranscript(rows) {
+  const lines = [];
+  for (const m of rows) {
+    if (m.text) lines.push(`${m.role === 'assistant' ? 'ai' : 'user'}: ${m.text}`);
+    for (const u of m.toolUses ?? []) lines.push(`call: ${u.tool}(${JSON.stringify(u.input ?? {})})`);
+    for (const r of m.toolResults ?? []) lines.push(`out: ${r.text ?? ''}`);
+  }
+  return lines.join('\n');
+}
+
+/** The text of the one row that replaces older turns: how many images, how many rows they hold, and how to read them. */
+export function snapcompactGuide(frames, rows) {
+  return [
+    `Earlier turns of this conversation (${rows} rows) are in ${frames} image${frames === 1 ? '' : 's'} below, oldest first. Read them fully and continue the live conversation from them.`,
+    'Each image is one page of plain text in a fixed-width font: up to 120 characters per line and 60 lines, read left to right and top to bottom. There is no word wrap, so a word may break across two lines.',
+    'Line prefixes: user: the user, ai: the assistant, call: a tool call, out: a tool output.',
+    'The words are verbatim: rely on them exactly. If an exact earlier detail matters and an image is unclear, re-read the file or re-run the command instead of guessing.',
+  ].join('\n');
+}

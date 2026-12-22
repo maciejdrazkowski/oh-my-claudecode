@@ -25,6 +25,7 @@ import { evaluateForceAgentDelegation } from './lib/force-agent-delegation-prefl
 import { evaluateReadBudget } from './lib/read-budget-preflight.mjs';
 import { readDedupDenial } from './lib/read-dedup.mjs';
 import { writeReadSkeleton } from './lib/code-skeleton.mjs';
+import { downscaledReadInput } from './lib/png-resize.mjs';
 import { resolveOmcStateRoot, resolveSessionStatePathsForHook } from './lib/state-root.mjs';
 import { readStdin } from './lib/stdin.mjs';
 import { appendRegularFile } from './lib/regular-file.mjs';
@@ -4184,6 +4185,12 @@ async function main() {
         }, data);
         return;
       }
+    }
+    // Image downscale (OMC_IMAGE_DOWNSCALE=1): a full Read of a PNG wider or taller than OMC_IMAGE_MAX_PX reads a smaller copy instead.
+    const downscaled = downscaledReadInput({ toolName, toolInput: data.toolInput || data.tool_input || {}, cwd: directory, stateDir });
+    if (downscaled) {
+      emitPreToolUseOutput({ continue: true, hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: downscaled } }, data);
+      return;
     }
 
     // Read budget (issue #4054): enforce the <Context_Budget> rule that has only

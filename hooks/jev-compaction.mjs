@@ -289,7 +289,7 @@ import { holdsPartOfKey, withheldText } from '../scripts/lib/jev-key-check.mjs';
 import { noulProbability, scoreOf as answerScore } from '../scripts/lib/jev-answers.mjs';
 import { CHECKPOINT_SUMMARY_PROMPT, CHECKPOINT_SYSTEM, CHECKPOINT_TURN_PREFIX_PROMPT, CHECKPOINT_UPDATE_PROMPT } from '../scripts/lib/jev-checkpoint-prompts.mjs';
 import { BINDING_HEADER, renderBinding } from '../scripts/lib/jev-binding.mjs';
-import { CACHE_WARM_MAX, CACHE_WARM_MS, CACHE_WARM_PROMPT, CACHE_WARM_TTL_S, STEP_LABEL_MAX_PER_SESSION, STEP_LABEL_MAX_WAITING, STEP_LABEL_MIN_GAP_MS, STEP_LABEL_MODEL, STEP_LABEL_ROW_PREFIX, cacheWarmDue, cacheWarmIntervalMs, cacheWarmMiss, cacheWriteFiveMinutes, memoryFlushDue, memoryFlushFileName, memoryFlushModeOf, memoryFlushPrompt, memoryFlushText, requestBodyOf, requestCompressFile, stepBatchOf, stepLabelOf, stepLabelPrompt, toolResultsOf } from '../scripts/lib/omc-compaction-extras.mjs';
+import { CACHE_WARM_MAX, CACHE_WARM_MS, CACHE_WARM_PROMPT, CACHE_WARM_TTL_S, STEP_LABEL_MAX_PER_SESSION, STEP_LABEL_MAX_WAITING, STEP_LABEL_MIN_GAP_MS, STEP_LABEL_MODEL, STEP_LABEL_ROW_PREFIX, cacheWarmDue, cacheWarmIntervalMs, cacheWarmMiss, cacheWriteFiveMinutes, memoryFlushDue, memoryFlushFileName, memoryFlushModeOf, memoryFlushPrompt, memoryFlushText, requestBodyOf, requestCompressFile, snapcompactGuide, snapcompactTranscript, stepBatchOf, stepLabelOf, stepLabelPrompt, toolResultsOf } from '../scripts/lib/omc-compaction-extras.mjs';
 import { groupsDigest, messageGroups } from '../scripts/lib/message-groups.mjs';
 import { STEP_SUMMARY_FIELD_CHARS, STEP_SUMMARY_MODEL, summarizeCells } from '../scripts/lib/jev-step-summary.mjs';
 import { compressedMarker, cutToolOutput } from '../scripts/lib/tool-output-cut.mjs';
@@ -971,6 +971,7 @@ export async function readConfig($) {
     OMC_CACHE_WARM_MAX: await $.env.get('OMC_CACHE_WARM_MAX'),
     OMC_REQUEST_COMPRESS: await $.env.get('OMC_REQUEST_COMPRESS'),
     OMC_HEADROOM: await $.env.get('OMC_HEADROOM'),
+    OMC_SNAPCOMPACT: await $.env.get('OMC_SNAPCOMPACT'),
     OMC_JEV_MAX_REQUESTS: await $.env.get('OMC_JEV_MAX_REQUESTS'),
     OMC_JEV_EXCERPT_CHARS_COMPACTION: await $.env.get('OMC_JEV_EXCERPT_CHARS_COMPACTION'),
     OMC_JEV_COMPACT_AT_PERCENT: await $.env.get('OMC_JEV_COMPACT_AT_PERCENT'),
@@ -1126,6 +1127,9 @@ export async function readConfig($) {
     // OMC_REQUEST_COMPRESS=1 (off otherwise, and off while the point is off or OMC_HEADROOM=1, which compresses the requests itself): the tool results of the engine's requests are cut (requestCompress), the originals go to compressDir.
     requestCompress: mode !== 'off' && Boolean(homeForState) && ['1'].includes(String(env.OMC_REQUEST_COMPRESS ?? '').trim()) && String(env.OMC_HEADROOM ?? '').trim() !== '1',
     compressDir: homeForState ? `${slash(homeForState)}/.omc/state/compress` : undefined,
+    // OMC_SNAPCOMPACT=1 (the point active): the older rows the plan traces are drawn as frames (snapcompactStage); the frames are written to snapDir.
+    snapcompact: mode === 'active' && String(env.OMC_SNAPCOMPACT ?? '').trim() === '1',
+    snapDir: stateDir ? `${stateDir}/compaction-frames` : undefined,
     maxRequests: positiveInt(env.OMC_JEV_MAX_REQUESTS, 0),
     // OMC_JEV_COMPACT_MAX_PARALLEL: at most this many requests of the module waiting for an answer at once in this process (a positive number; 0, an empty or a wrong value, and no variable all mean no limit, as before it existed).
     maxParallel: positiveInt(env.OMC_JEV_COMPACT_MAX_PARALLEL, 0),
@@ -4872,6 +4876,49 @@ async function shakeCompaction($, e, cfg, plan, sessionId) {
     });
   }
   return out;
+}
+
+// The older rows of a compaction (OMC_SNAPCOMPACT=1) are drawn as PNG frames, one row replacing them: the first row and the tail stay as they are, and
+// the user's rows of the older range stay word for word after the frame row. Only the rows that are not user text are drawn (the calls, the results and
+// the assistant's rows). The frames come from scripts/snapcompact-render.mjs through $.process.run. A failed or oversized render, or a call the tail still
+// answers, leaves the rows as the plan built them. Null when the range is not replaced.
+const SNAP_MAX_FRAMES = 4;
+const SNAP_MS = 8000;
+async function snapcompactStage($, cfg, record, built, messages, last) {
+  const tailCount = messages.length - last;
+  if (tailCount < 1 || built.length <= tailCount + 1 || !cfg.snapDir || !MODULE_URL) return null;
+  const tail = built.slice(built.length - tailCount);
+  if (tail.some((m, i) => m.role !== messages[last + i].role || m.text !== messages[last + i].text)) return null;
+  const older = built.slice(1, built.length - tailCount);
+  const verbatim = (m) => m.role === 'user' && !(m.toolResults || []).length;
+  const drawn = older.filter((m) => !verbatim(m));
+  if (drawn.length === 0) return null;
+  const calls = new Set(drawn.flatMap((m) => (m.toolUses || []).map((u) => u.tool_use_id)));
+  if (tail.some((m) => (m.toolResults || []).some((r) => calls.has(r.tool_use_id)))) return null;
+  const frames = await snapcompactFrames($, cfg, snapcompactTranscript(drawn));
+  if (!frames) return null;
+  record.snapcompact = { result: 'frames', frames: frames.length, rows: drawn.length };
+  const row = {
+    role: 'user', text: snapcompactGuide(frames.length, drawn.length), toolUses: [], toolResults: [],
+    images: frames.map((f) => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data: f.data } })),
+  };
+  return [built[0], row, ...older.filter(verbatim), ...tail];
+}
+
+// Writes the transcript and runs the frame script on it: the frames (path and base64 PNG data) or null when the script fails or answers no frames.
+async function snapcompactFrames($, cfg, transcript) {
+  const input = `${cfg.snapDir}/${contentHash(transcript)}.txt`;
+  const script = new URL('../scripts/snapcompact-render.mjs', MODULE_URL).pathname;
+  const got = await withDeadline($, (async () => {
+    await $.fs.write(input, transcript);
+    return $.process.run({ command: 'node', args: [script, input, cfg.snapDir], timeoutMs: SNAP_MS });
+  })(), SNAP_MS + 2000);
+  const reply = got.value;
+  if (!reply || reply.code !== 0 || typeof reply.stdout !== 'string') return null;
+  let frames;
+  try { frames = JSON.parse(reply.stdout).frames; } catch { return null; }
+  if (!Array.isArray(frames) || frames.length < 1 || frames.length > SNAP_MAX_FRAMES) return null;
+  return frames.every((f) => typeof f?.path === 'string' && typeof f.data === 'string' && f.data !== '') ? frames : null;
 }
 
 // OMC_JEV_COMPACT_REGRET: `shadow` or `active` (case and surrounding spaces do not matter); any other value is off.
@@ -8709,6 +8756,11 @@ async function decide($, e, cfg, record, started, pending, regretPins = []) {
     }
   }
   if (header !== undefined) built.unshift({ role: 'user', text: header, toolUses: [], toolResults: [] });
+  // OMC_SNAPCOMPACT=1: the older rows the plan traces are drawn as frames, and the owner-tail check below sees the result.
+  if (cfg.snapcompact && e.agentId === undefined && candidates.some((c) => c.keep === 'trace')) {
+    const framed = await snapcompactStage($, cfg, record, built, messages, tailEnd(cfg, keepFrom, messages.length));
+    if (framed) built = framed;
+  }
   // Owner tail: a protected text that is gone, whatever stage made it, leaves the conversation as it was (an automatic compaction: the host's summary runs); the
   // record names the element, not its text.
   if (ownerPlan?.prot) {
