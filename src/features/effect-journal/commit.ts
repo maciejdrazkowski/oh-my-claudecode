@@ -5,14 +5,13 @@
  * unknown, is only ever queried: the provider is never asked to accept the same key twice. A record left in intent was
  * never sent (the creator marks it dispatched before it calls the provider), so the first retry claims it and sends the
  * accept; the claim is one locked transition, so two racing retries send one accept. A lost answer leaves the record as
- * outcome_unknown until the owner settles it.
+ * outcome_unknown; a retry only queries it, and only the provider's answer settles it.
  */
 
 import { EFFECT_KIND_PATTERN, type EffectRule } from '../../../scripts/lib/effect-accept.mjs';
 import { callProvider, PROVIDER_TIMEOUT_MS, readProviderDecision, readProviderDescription } from './provider.js';
 import {
   beginEffect,
-  findEffectRecordsByKey,
   isTerminalState,
   readEffectRecord,
   sha256Hex,
@@ -28,11 +27,7 @@ export type EffectErrorCode =
   | 'provider_not_configured'
   | 'provider_not_qualified'
   | 'binding_conflict'
-  | 'outcome_unknown'
-  | 'owner_decision_required'
-  | 'effect_not_found'
-  | 'effect_ambiguous'
-  | 'effect_already_settled';
+  | 'outcome_unknown';
 
 export interface EffectCommitInput {
   effect_kind: string;
@@ -52,8 +47,6 @@ export type EffectCommitOutcome =
   | { ok: true; decision: EffectDecision; receipt_id: string | null; projection: Record<string, unknown> | null; replayed: boolean }
   | { ok: false; error: EffectErrorCode; message: string };
 
-export type OwnerResolution = { ok: true; record: EffectRecord } | { ok: false; error: EffectErrorCode; message: string };
-
 interface Locator {
   stateDir: string;
   scope: string;
@@ -67,9 +60,6 @@ interface Locator {
 export async function effectCommit(input: EffectCommitInput, options: EffectCommitOptions): Promise<EffectCommitOutcome> {
   const problem = inputProblem(input);
   if (problem) return { ok: false, error: 'invalid_input', message: problem };
-  if (!options.providerCommand) {
-    return { ok: false, error: 'provider_not_configured', message: 'OMC_EFFECT_PROVIDER_CMD is not set' };
-  }
 
   const binding = { effect_kind: input.effect_kind, args: input.args, session_id: options.sessionId ?? null };
   const locator: Locator = {
@@ -78,58 +68,51 @@ export async function effectCommit(input: EffectCommitInput, options: EffectComm
     key: input.effect_id,
     bindingSha256: sha256Hex(canonicalJson(binding)),
     binding,
-    providerCommand: options.providerCommand,
+    providerCommand: options.providerCommand ?? '',
     timeoutMs: options.timeoutMs ?? PROVIDER_TIMEOUT_MS,
   };
 
+  let providerQualified = false;
   let record = readEffectRecord(locator.stateDir, locator.scope, locator.key);
   if (!record) {
-    const refusal = await guaranteeRefusal(locator, options.rules, input.effect_kind);
-    if (refusal) return refusal;
+    if (!locator.providerCommand) return providerNotConfigured();
+    const guarantee = requiredGuarantee(options.rules, input.effect_kind);
+    if (guarantee) {
+      const refusal = await qualifyProvider(locator, guarantee);
+      if (refusal) return refusal;
+      providerQualified = true;
+    }
     const began = beginEffect({ stateDir: locator.stateDir, scope: locator.scope, key: locator.key, bindingSha256: locator.bindingSha256 });
-    if (began.status === 'created') return dispatchAccept(locator, began.record);
+    // A new record is claimed through the same checked transition as a recovered one: another process may have claimed
+    // or settled it before this caller runs.
     record = began.record;
   }
   if (record.binding_sha256 !== locator.bindingSha256) {
     return { ok: false, error: 'binding_conflict', message: `effect ${locator.key} was already recorded with other arguments` };
   }
-  if (record.state === 'intent') {
-    const refusal = await guaranteeRefusal(locator, options.rules, input.effect_kind);
-    if (refusal) return refusal;
-    if (claimIntent(locator)) return sendAccept(locator);
-    return continueExisting(locator, record);
-  }
+  // A settled record replays its stored receipt without a provider: the provider command is only required when the
+  // effect must still be sent or queried.
   if (isTerminalState(record.state)) return outcomeOf(record, true);
+  if (!locator.providerCommand) return providerNotConfigured();
+  if (record.state === 'intent') {
+    // An intent was never sent, so the current rules must qualify the provider before this caller claims it and sends
+    // the one accept. A crash may have happened before the first send, long before the current policy existed.
+    if (!providerQualified) {
+      const guarantee = requiredGuarantee(options.rules, input.effect_kind);
+      if (guarantee) {
+        const refusal = await qualifyProvider(locator, guarantee);
+        if (refusal) return refusal;
+      }
+    }
+    if (claimIntent(locator)) return sendAccept(locator);
+    record = readEffectRecord(locator.stateDir, locator.scope, locator.key);
+    if (record && isTerminalState(record.state)) return outcomeOf(record, true);
+  }
   return queryProvider(locator);
 }
 
-/** Settle an unconfirmed effect with the owner's decision. Only an interactive terminal can do this. */
-export function resolveEffectByOwner(input: {
-  stateDir: string;
-  effectId: string;
-  decision: EffectDecision;
-  stdinIsTTY: boolean;
-}): OwnerResolution {
-  if (!input.stdinIsTTY) {
-    return { ok: false, error: 'owner_decision_required', message: 'run this command from a terminal: only the owner settles an effect' };
-  }
-  const found = findEffectRecordsByKey(input.stateDir, input.effectId);
-  if (found.length === 0) return { ok: false, error: 'effect_not_found', message: `no record for effect ${input.effectId}` };
-  if (found.length > 1) {
-    return { ok: false, error: 'effect_ambiguous', message: `effect ${input.effectId} exists in more than one scope` };
-  }
-  const [current] = found;
-  const settled = transitionEffect({
-    stateDir: input.stateDir,
-    scope: current.scope,
-    key: current.key,
-    to: input.decision,
-    receipt: { decision: input.decision, receipt_id: null, projection: null, source: 'owner' },
-  });
-  if (settled.status !== 'updated') {
-    return { ok: false, error: 'effect_already_settled', message: `effect ${input.effectId} is already ${settled.record.state}` };
-  }
-  return { ok: true, record: settled.record };
+function providerNotConfigured(): EffectCommitOutcome {
+  return { ok: false, error: 'provider_not_configured', message: 'OMC_EFFECT_PROVIDER_CMD is not set' };
 }
 
 /**
@@ -184,12 +167,6 @@ async function qualifyProvider(locator: Locator, guarantee: string): Promise<Eff
   return { ok: false, error: 'provider_not_qualified', message: `the provider does not declare ${guarantee}; the effect was not sent` };
 }
 
-/** Apply the rule guarantee that is in force now, before a still-undispatched intent is claimed and sent. */
-async function guaranteeRefusal(locator: Locator, rules: EffectRule[], effectKind: string): Promise<EffectCommitOutcome | undefined> {
-  const guarantee = requiredGuarantee(rules, effectKind);
-  return guarantee ? qualifyProvider(locator, guarantee) : undefined;
-}
-
 function inputProblem(input: EffectCommitInput): string | undefined {
   if (typeof input.effect_kind !== 'string' || !EFFECT_KIND_PATTERN.test(input.effect_kind)) {
     return 'effect_kind must be lowercase letters, digits, _ or -, starting with a letter';
@@ -208,24 +185,6 @@ function inputProblem(input: EffectCommitInput): string | undefined {
   return undefined;
 }
 
-async function dispatchAccept(locator: Locator, created: EffectRecord): Promise<EffectCommitOutcome> {
-  if (claimIntent(locator)) return sendAccept(locator);
-  return continueExisting(locator, created);
-}
-
-/**
- * This caller lost the race to claim or read a record: inspect the record now on disk. A terminal record is returned as
- * stored; anything else is only queried, never sent.
- */
-async function continueExisting(locator: Locator, fallback: EffectRecord): Promise<EffectCommitOutcome> {
-  const current = readEffectRecord(locator.stateDir, locator.scope, locator.key) ?? fallback;
-  if (current.binding_sha256 !== locator.bindingSha256) {
-    return { ok: false, error: 'binding_conflict', message: `effect ${locator.key} was already recorded with other arguments` };
-  }
-  if (isTerminalState(current.state)) return outcomeOf(current, true);
-  return queryProvider(locator);
-}
-
 /** Send accept for a record this caller has already moved to dispatched. */
 async function sendAccept(locator: Locator): Promise<EffectCommitOutcome> {
   const call = await callProvider(
@@ -235,7 +194,7 @@ async function sendAccept(locator: Locator): Promise<EffectCommitOutcome> {
   );
   const decision = call.ok ? readProviderDecision(call.value) : undefined;
   if (decision) return settleWith(locator, decision, false);
-  return unconfirmed(locator);
+  return unconfirmed(locator, true);
 }
 
 async function queryProvider(locator: Locator): Promise<EffectCommitOutcome> {
@@ -246,14 +205,19 @@ async function queryProvider(locator: Locator): Promise<EffectCommitOutcome> {
   );
   const known = call.ok ? readProviderDecision(call.value) : undefined;
   if (known) return settleWith(locator, known, true);
-  return unconfirmed(locator);
+  return unconfirmed(locator, false);
 }
 
 /**
  * The provider did not confirm the effect: a dispatched record becomes outcome_unknown. A record that is already
- * outcome_unknown keeps that state, and a record that the owner or a racing caller settled keeps its decision.
+ * outcome_unknown keeps that state, and a record that a racing caller settled keeps its decision. Only the sender may
+ * turn its live dispatch into outcome_unknown; a racing query lets the sender finish, or waits for the lease to expire.
  */
-function unconfirmed(locator: Locator): EffectCommitOutcome {
+function unconfirmed(locator: Locator, ownsDispatch: boolean): EffectCommitOutcome {
+  if (!ownsDispatch) {
+    const current = readEffectRecord(locator.stateDir, locator.scope, locator.key);
+    if (current?.state === 'dispatched' && !dispatchLeaseExpired(current, locator.timeoutMs)) return unknownOutcome(locator.key);
+  }
   let record: EffectRecord;
   try {
     record = transitionEffect({
@@ -272,6 +236,12 @@ function unconfirmed(locator: Locator): EffectCommitOutcome {
   }
   if (isTerminalState(record.state)) return outcomeOf(record, true);
   return unknownOutcome(locator.key);
+}
+
+/** A dispatch older than twice the provider timeout no longer has a live sender, so a query may settle it as unknown. */
+function dispatchLeaseExpired(record: EffectRecord, timeoutMs: number): boolean {
+  const dispatchedAt = Date.parse(record.updated_at);
+  return !Number.isFinite(dispatchedAt) || Date.now() - dispatchedAt >= timeoutMs * 2;
 }
 
 function settleWith(

@@ -82,8 +82,7 @@ import { qualityGatesListCommand } from './commands/quality-gates.js';
 import { teamCommand } from './commands/team.js';
 import { ralphthonCommand } from './commands/ralphthon.js';
 import { ultragoalCommand, ULTRAGOAL_HELP } from './commands/ultragoal.js';
-import { effectResolveCommand } from './commands/effect.js';
-import { getOmcRoot } from '../lib/worktree-paths.js';
+import { extragoalCommand, EXTRAGOAL_HELP } from './commands/extragoal.js';
 import { plansCommand, plansCommandEnabled } from './commands/plans.js';
 import { planAttestCommand } from './commands/plan-attest.js';
 import { aliasRetirementCommand, ALIAS_RETIREMENT_HELP } from './commands/alias-retirement.js';
@@ -1615,11 +1614,14 @@ const planCmd = program
   .description('Plan attestation: record the approved text of a plan file');
 
 planCmd
-  .command('attest <file>')
+  .command('attest [file]')
   .description('Attest the current text of a plan file (a local record, not a human approval)')
   .option('--checkbox-only', 'Accept a change that only ticks checkboxes of the attested version')
-  .action((file: string, options: { checkboxOnly?: boolean }) => {
-    planAttestCommand(file, options);
+  .option('--show', 'Print the attested hash and the status of the plan (default plan when no file)')
+  .option('--clear', 'Remove the attested version of the plan')
+  .option('--target <selector>', 'Plan selector: root (legacy brief) or a plan id; default is the only PRD')
+  .action((file: string | undefined, options: { checkboxOnly?: boolean; show?: boolean; clear?: boolean; target?: string }) => {
+    planAttestCommand({ ...options, file });
   });
 
 // Knowledge Work context mode: dev, knowledge or auto (the keyword hook's note needs OMC_KNOWLEDGE_MODE=1).
@@ -2015,25 +2017,18 @@ program
   });
 
 /**
- * Provider effects: the owner settles an effect that the provider did not confirm (outcome_unknown).
+ * Extragoal command - External review gate: a reviewer from another model family judges the branch diff
  */
-const effectCmd = program
-  .command('effect')
-  .description('Settle provider effects that the provider did not confirm');
-
-effectCmd
-  .command('resolve <effect_id>')
-  .description('Record the owner decision for an unconfirmed effect; run from a terminal')
-  .option('--accepted', 'The effect was performed')
-  .option('--rejected', 'The effect was not performed')
-  .action((effectId: string, options: { accepted?: boolean; rejected?: boolean }) => {
-    const flags = [options.accepted ? '--accepted' : '', options.rejected ? '--rejected' : ''].filter(Boolean);
-    const result = effectResolveCommand([effectId, ...flags], {
-      stateDir: join(getOmcRoot(process.cwd()), 'state'),
-      stdinIsTTY: process.stdin.isTTY === true,
-    });
-    console.log(result.message);
-    process.exitCode = result.exitCode;
+program
+  .command('extragoal')
+  .description('External review gate for a finished branch (see omc extragoal help)')
+  .helpOption(false)
+  .allowUnknownOption(true)
+  .allowExcessArguments(true)
+  .argument('[args...]', 'extragoal subcommand arguments')
+  .addHelpText('after', `\n${EXTRAGOAL_HELP}`)
+  .action(async (args: string[]) => {
+    await extragoalCommand(args);
   });
 
 /**
