@@ -25,7 +25,6 @@ import {
   findExistingMcpServerSources,
   findWorldReadableMcpTargets,
 } from '../../installer/mcp-registry.js';
-import { buildClaudeSpawn } from '../../voice/speech-text.js';
 import { integerOption } from '../utils/integer-option.js';
 
 const execFileAsync = promisify(execFile);
@@ -43,6 +42,8 @@ export interface McpAddOptions {
 
 export interface McpAddIo {
   confirm?: (question: string) => Promise<boolean>;
+  /** Platform used for the Windows check; defaults to process.platform. */
+  platform?: NodeJS.Platform;
 }
 
 type InputValue = string | number | boolean;
@@ -186,13 +187,9 @@ function askConfirm(question: string): Promise<boolean> {
 }
 
 async function addToClaudeProjectScope(name: string, config: SmitheryServerConfig): Promise<void> {
-  // On Windows npm installs claude as claude.cmd, which only cmd.exe can start; buildClaudeSpawn quotes the JSON for it.
-  const launch = buildClaudeSpawn(['mcp', 'add-json', '--scope', 'project', name, JSON.stringify(config)]);
+  // Not reached on Windows: runMcpAdd refuses project scope there, because claude is a .cmd shim that only cmd.exe starts.
   try {
-    await execFileAsync(launch.command, launch.args, {
-      windowsHide: true,
-      windowsVerbatimArguments: launch.windowsVerbatimArguments ?? false,
-    });
+    await execFileAsync('claude', ['mcp', 'add-json', '--scope', 'project', name, JSON.stringify(config)], { windowsHide: true });
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stderr?: string };
     if (failure.code === 'ENOENT') {
@@ -206,6 +203,7 @@ async function addToClaudeProjectScope(name: string, config: SmitheryServerConfi
 /** Adds a Smithery server to the user scope (OMC registry) or the project scope (Claude Code); returns the exit code. */
 export async function runMcpAdd(qualifiedName: string, options: McpAddOptions, io: McpAddIo = {}): Promise<number> {
   const scope = options.scope ?? 'user';
+  const platform = io.platform ?? process.platform;
   try {
     if (isRemoteMcpDisabled()) {
       throw new McpCommandError('Remote MCP servers are disabled (disableRemoteMcp); nothing was added.');
@@ -213,6 +211,11 @@ export async function runMcpAdd(qualifiedName: string, options: McpAddOptions, i
     const trimmed = qualifiedName.trim();
     if (!QUALIFIED_NAME.test(trimmed)) {
       throw new McpCommandError(`Expected a server name like exa or @owner/server, got ${JSON.stringify(qualifiedName)}.`);
+    }
+    // On Windows the config JSON would pass through cmd.exe (claude is a .cmd shim), which mangles quotes and expands %VARS%.
+    // Refused before the registry lookup so nothing is fetched, printed or written.
+    if (scope === 'project' && platform === 'win32') {
+      throw new McpCommandError('--scope project is not supported on Windows: claude runs through cmd.exe there, which breaks the config JSON. Use --scope user; nothing was added.');
     }
 
     const server = await getSmitheryServer(trimmed, { apiKey: readSmitheryApiKey() });

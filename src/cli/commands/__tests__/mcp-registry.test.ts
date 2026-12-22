@@ -529,6 +529,30 @@ describe('omc mcp add', () => {
     expect(printed()).not.toContain('Added');
   });
 
+  it('with --scope project on win32 refuses before any lookup or write, without the config or a claude call', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const code = await runMcpAdd('@acme/plain', { scope: 'project', yes: true }, { platform: 'win32' });
+
+    expect(code).toBe(1);
+    expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining('--scope project is not supported on Windows'));
+    expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining('Use --scope user; nothing was added.'));
+    expect(errorSpy).toHaveBeenLastCalledWith(expect.not.stringContaining(JSON.stringify(plainConfig)));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(claudeCalls()).toEqual([]);
+    expect(existsSync(registryPath())).toBe(false);
+    expect(printed()).not.toContain('Added');
+  });
+
+  it('with the default user scope on win32 still writes the registry and does not call claude', async () => {
+    const code = await runMcpAdd('@acme/plain', { yes: true }, { platform: 'win32' });
+
+    expect(code).toBe(0);
+    expect(JSON.parse(readFileSync(registryPath(), 'utf8'))).toEqual({ 'acme-plain': { ...plainConfig, timeout: 15 } });
+    expect(claudeCalls()).toEqual([]);
+  });
+
   it('is registered on the CLI with its --scope, --input and --limit options', async () => {
     const { buildProgram } = await import('../../index.js');
     const mcp = buildProgram().commands.find((command) => command.name() === 'mcp');
