@@ -289,6 +289,7 @@ import { holdsPartOfKey, withheldText } from '../scripts/lib/jev-key-check.mjs';
 import { noulProbability, scoreOf as answerScore } from '../scripts/lib/jev-answers.mjs';
 import { CHECKPOINT_SUMMARY_PROMPT, CHECKPOINT_SYSTEM, CHECKPOINT_TURN_PREFIX_PROMPT, CHECKPOINT_UPDATE_PROMPT } from '../scripts/lib/jev-checkpoint-prompts.mjs';
 import { BINDING_HEADER, renderBinding } from '../scripts/lib/jev-binding.mjs';
+import { checkpointCall, registerCheckpointTools, restoreCheckpoint, rewindCall, rewindCompact, rewindDue } from '../scripts/lib/checkpoint-rewind.mjs';
 import { CACHE_WARM_MAX, CACHE_WARM_MS, CACHE_WARM_PROMPT, CACHE_WARM_TTL_S, STEP_LABEL_MAX_PER_SESSION, STEP_LABEL_MAX_WAITING, STEP_LABEL_MIN_GAP_MS, STEP_LABEL_MODEL, STEP_LABEL_ROW_PREFIX, cacheWarmDue, cacheWarmIntervalMs, cacheWarmMiss, cacheWriteFiveMinutes, memoryFlushDue, memoryFlushFileName, memoryFlushModeOf, memoryFlushPrompt, memoryFlushText, requestBodyOf, requestCompressFile, stepBatchOf, stepLabelOf, stepLabelPrompt, toolResultsOf } from '../scripts/lib/omc-compaction-extras.mjs';
 import { groupsDigest, messageGroups } from '../scripts/lib/message-groups.mjs';
 import { memoryFlushDue, memoryFlushFileName, memoryFlushModeOf, memoryFlushPrompt, memoryFlushText } from '../scripts/lib/omc-compaction-extras.mjs';
@@ -925,6 +926,8 @@ function freshState() {
     // The keep-warm of the prompt cache (cacheWarm): the usage of the last request of the main loop, and the pause in progress ({ count, turnEnd, timer }).
     lastMainUsage: undefined, warm: undefined,
     cachedConfig: undefined, cachedAt: -Infinity, growthArmed: false, growthBase: undefined, skipBase: undefined, ownCompactInFlight: false,
+    // The checkpoint tools are on (OMC_CHECKPOINT, read at session.start): only then a rewind is collapsed at the end of its turn.
+    checkpointOn: false,
     batchRefusedUntil: new Map(), pendingAfter: undefined, moduleRev: undefined, agentChecked: undefined,
     regret: undefined, regretPins: [], // the regret watch of the last compaction, and the keys it pinned for the next one (regretWatch)
     blockVerdicts: new Map(), blockHeld: new Map(), blockBackground: { busy: false, at: -Infinity, run: undefined, stop: false },
@@ -4691,6 +4694,11 @@ async function sessionStart($, e, next) {
   } catch { /* no command API: /cut stays out */ }
   // A new session starts a new cycle of the facts before a compaction.
   session.memoryFlushed = false;
+  // With OMC_CHECKPOINT=1 the checkpoint tools are registered and an open checkpoint of the conversation is restored (a resumed session keeps it).
+  try {
+    session.checkpointOn = await registerCheckpointTools($);
+    if (session.checkpointOn) await restoreCheckpoint($);
+  } catch { /* the checkpoint tools never break a session start */ }
   return next(e);
 }
 
@@ -9003,6 +9011,14 @@ async function compact($, e, next) {
     if (e.agentId === undefined && e.trigger !== 'precompute' && !out?.skip) { session.pendingAfter = undefined; session.regret = undefined; }
     return out;
   };
+  // The collapse of an accepted rewind (OMC_CHECKPOINT) comes before the configuration is read: it is not a Jev decision and runs with the point off.
+  if (session.checkpointOn && e.trigger === 'plugin' && e.agentId === undefined) {
+    const collapsed = await rewindCompact($, e);
+    if (collapsed) {
+      session.growthArmed = true; session.growthBase = undefined; session.skipBase = undefined; session.pendingAfter = undefined; session.regret = undefined;
+      return collapsed;
+    }
+  }
   let cfg;
   try { cfg = await readConfig($); } catch { return passThrough(); }
   if (cfg.mode === 'off') return passThrough();
@@ -9225,9 +9241,24 @@ async function cacheWarmAsk($, cfg, warm) {
   }
 }
 
+// The turn that ends with an accepted rewind asks the host for a compaction, which compact answers with the rewind's report (trigger plugin).
+// A host that cannot compact here leaves the collapse to the next plugin compaction.
+async function rewindCollapse($) {
+  if (!(await rewindDue($))) return;
+  session.ownCompactInFlight = true;
+  try {
+    await $.session.compact();
+  } catch {
+    // the collapse waits for the next plugin compaction
+  } finally {
+    session.ownCompactInFlight = false;
+  }
+}
+
 async function ownThreshold($, e, next) {
   const result = await next(e);
   try {
+    if (e.agentId === undefined && session.compacting === 0 && session.checkpointOn) await rewindCollapse($);
     if (e.agentId !== undefined || session.compacting > 0 || session.hostCannot) return result;
     session.turnCount++;
     // The verdicts of the blocks of text that lived a turn, in the background and never awaited (the pass never rejects); the configuration is the one an earlier turn read.
@@ -9465,4 +9496,7 @@ export function register(on) {
   try { on('tool.call', { tool: REGRET_TOOLS }, regretWatch); } catch { /* no tool.call */ }
   // The requests of the engine reach the request compression; without the switch it passes them on, and a host without http.fetch only loses it.
   try { on('http.fetch', requestCompress); } catch { /* no http.fetch */ }
+  // The checkpoint tools answer their calls (OMC_CHECKPOINT=1); a host without tool.call only loses them.
+  try { on('tool.call', { tool: 'mcp__oh-my-claudecode__checkpoint' }, checkpointCall); } catch { /* no tool.call */ }
+  try { on('tool.call', { tool: 'mcp__oh-my-claudecode__rewind' }, rewindCall); } catch { /* no tool.call */ }
 }

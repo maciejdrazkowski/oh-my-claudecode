@@ -184,15 +184,29 @@ function formatSkillsMessage(skills, sanitize = null) {
 
 // Opt-in text cleaning (OMC_CONTEXT_TEXT_SANITIZE=1 or true): the skill descriptors read from skill files are cleaned
 // before they are injected. The module is loaded only when the switch is on; with the switch off the text is unchanged.
+// The session id of a hook payload: the payload wins over the env var (hook context).
+function hookSessionId(data) {
+  return validateSessionId(resolveHookSessionId(data)) ?? (data.session_id || data.sessionId || 'unknown');
+}
+
+// The checkpoint reminder (OMC_CHECKPOINT=1) while a checkpoint of the session is open; '' otherwise. The module loads only with the switch on.
+async function checkpointReminderFor(data) {
+  if (process.env.OMC_CHECKPOINT !== '1') return '';
+  try {
+    const { checkpointFileIn, checkpointReminder } = await import('./lib/checkpoint-rewind.mjs');
+    return checkpointReminder(await checkpointFileIn(data.cwd || process.cwd(), hookSessionId(data)));
+  } catch {
+    // the reminder is optional: the skills still go out
+    return '';
+  }
+}
+
 // The learned-skill descriptors that match the prompt, or '' when none match or the bridge is missing.
 async function learnedSkillsContext(data) {
   const prompt = data.prompt || '';
   if (!bridge || !prompt) return '';
   const directory = data.cwd || process.cwd();
-
-  // Resolve session id: payload wins over env var (hook context)
-  const rawSessionId = resolveHookSessionId(data);
-  const sessionId = validateSessionId(rawSessionId) ?? (data.session_id || data.sessionId || 'unknown');
+  const sessionId = hookSessionId(data);
 
   const matchingSkills = findMatchingSkills(prompt, directory, sessionId);
 
@@ -237,7 +251,7 @@ async function topOfMindContextFor(data, reservedChars) {
 async function main() {
   try {
     const topOfMindOn = topOfMindRequested();
-    if (!bridge && !topOfMindOn) {
+    if (!bridge && !topOfMindOn && process.env.OMC_CHECKPOINT !== '1') {
       console.log(JSON.stringify({ continue: true }));
       return;
     }
@@ -249,10 +263,11 @@ async function main() {
     // One additionalContext: the top-of-mind block first, then the learned skills. The host caps the field, so the
     // block gets the room that the learned skills leave.
     const learned = await learnedSkillsContext(data).catch(() => '');
+    const skills = [learned, await checkpointReminderFor(data)].filter(Boolean).join(CONTEXT_SEPARATOR);
     const topOfMind = topOfMindOn
-      ? await topOfMindContextFor(data, learned ? learned.length + CONTEXT_SEPARATOR.length : 0)
+      ? await topOfMindContextFor(data, skills ? skills.length + CONTEXT_SEPARATOR.length : 0)
       : '';
-    const context = [topOfMind, learned].filter(Boolean).join(CONTEXT_SEPARATOR);
+    const context = [topOfMind, skills].filter(Boolean).join(CONTEXT_SEPARATOR);
     if (!context) {
       console.log(JSON.stringify({ continue: true, suppressOutput: true }));
       return;
