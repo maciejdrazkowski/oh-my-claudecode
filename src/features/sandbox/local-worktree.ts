@@ -43,7 +43,17 @@ const REGISTRY_LOCK_TIMEOUT_MS = 30_000;
 
 /** Options for a local_worktree provider. */
 export interface LocalWorktreeOptions {
+  /** Bound on one git call in milliseconds. Without it, `OMC_SANDBOX_GIT_TIMEOUT_MS` applies, else 60 s. */
   readonly gitTimeoutMs?: number;
+}
+
+/**
+ * The bound on one git call from `OMC_SANDBOX_GIT_TIMEOUT_MS`. A value that is not a positive whole number of
+ * milliseconds (unset, empty, zero, negative, fractional or not numeric) keeps the default.
+ */
+export function gitTimeoutFromEnv(env: NodeJS.ProcessEnv = process.env): number {
+  const value = Number(env.OMC_SANDBOX_GIT_TIMEOUT_MS);
+  return Number.isInteger(value) && value > 0 ? value : GIT_TIMEOUT_MS;
 }
 
 /** The timeout of the synchronous provider call now running. Calls are synchronous, so one slot is enough. */
@@ -738,7 +748,7 @@ function checkedOutSubmodules(location: string): string[] {
 }
 
 export function createLocalWorktreeProvider(cwd: string, options: LocalWorktreeOptions = {}): SandboxProvider {
-  const gitTimeoutMs = options.gitTimeoutMs ?? GIT_TIMEOUT_MS;
+  const gitTimeoutMs = options.gitTimeoutMs ?? gitTimeoutFromEnv();
   const root = withGitTimeout(gitTimeoutMs, () => repoToplevel(cwd));
   const registryKey = registryKeyFor(root);
   const registryPath = registryPathFor(root);

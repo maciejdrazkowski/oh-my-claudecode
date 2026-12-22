@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { LOCAL_WORKTREE_HANDLE, createLocalWorktreeProvider, registryPathFor } from '../local-worktree.js';
+import { LOCAL_WORKTREE_HANDLE, createLocalWorktreeProvider, gitTimeoutFromEnv, registryPathFor } from '../local-worktree.js';
 import {
   codeOf,
   git,
@@ -12,6 +12,35 @@ import {
   withLocalSubmodule,
   withNestedUnpushedSubmodule,
 } from './local-worktree-fixtures.js';
+
+/** Makes every checkout stall for five seconds, so a git call with a shorter bound times out. */
+function stallCheckout(repo: string): void {
+  const hooks = join(repo, '.git', 'hooks');
+  mkdirSync(hooks, { recursive: true });
+  writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\nsleep 5\n', { mode: 0o755 });
+}
+
+/** Runs `fn` with OMC_SANDBOX_GIT_TIMEOUT_MS set to `value`, then restores the previous value. */
+function withGitTimeoutEnv(value: string, fn: () => void): void {
+  const saved = process.env.OMC_SANDBOX_GIT_TIMEOUT_MS;
+  process.env.OMC_SANDBOX_GIT_TIMEOUT_MS = value;
+  try {
+    fn();
+  } finally {
+    if (saved === undefined) delete process.env.OMC_SANDBOX_GIT_TIMEOUT_MS;
+    else process.env.OMC_SANDBOX_GIT_TIMEOUT_MS = saved;
+  }
+}
+
+/** The error a fork throws, or undefined when it returns. */
+function forkFailure(provider: ReturnType<typeof createLocalWorktreeProvider>, snapshotId: string): { code?: unknown; message?: string } | undefined {
+  try {
+    provider.fork(snapshotId);
+    return undefined;
+  } catch (error) {
+    return error as { code?: unknown; message?: string };
+  }
+}
 
 describe('local_worktree sandbox provider', () => {
   let repo: string;
@@ -343,17 +372,48 @@ describe('local_worktree sandbox provider', () => {
   });
 
   it('bounds git and removes a worktree whose checkout hook stalls', () => {
-    const hooks = join(repo, '.git', 'hooks');
-    mkdirSync(hooks, { recursive: true });
-    writeFileSync(join(hooks, 'post-checkout'), '#!/bin/sh\nsleep 5\n', { mode: 0o755 });
+    stallCheckout(repo);
     const provider = createLocalWorktreeProvider(repo, { gitTimeoutMs: 1500 });
     const snapshot = provider.snapshot(LOCAL_WORKTREE_HANDLE, { target_tier: 'filesystem_only' });
 
     const started = Date.now();
-    expect(codeOf(() => provider.fork(snapshot.snapshot_id))).toBe('git_failed');
+    const failure = forkFailure(provider, snapshot.snapshot_id);
+    expect(failure?.code).toBe('git_failed');
+    expect(failure?.message).toContain('timed out after 1500 ms');
     expect(Date.now() - started).toBeLessThan(5000);
     expect(git(repo, ['worktree', 'list', '--porcelain']).split('\n').filter((line) => line.startsWith('worktree '))).toHaveLength(1);
     expect(provider.list().branches).toEqual([]);
+  });
+
+  it('takes the git bound from OMC_SANDBOX_GIT_TIMEOUT_MS when no gitTimeoutMs option is given', () => {
+    stallCheckout(repo);
+    withGitTimeoutEnv('1500', () => {
+      const provider = createLocalWorktreeProvider(repo);
+      const snapshot = provider.snapshot(LOCAL_WORKTREE_HANDLE, { target_tier: 'filesystem_only' });
+      const failure = forkFailure(provider, snapshot.snapshot_id);
+      expect(failure?.code).toBe('git_failed');
+      expect(failure?.message).toContain('timed out after 1500 ms');
+    });
+  });
+
+  it('gives the gitTimeoutMs option precedence over OMC_SANDBOX_GIT_TIMEOUT_MS', () => {
+    stallCheckout(repo);
+    withGitTimeoutEnv('60000', () => {
+      const provider = createLocalWorktreeProvider(repo, { gitTimeoutMs: 1500 });
+      const snapshot = provider.snapshot(LOCAL_WORKTREE_HANDLE, { target_tier: 'filesystem_only' });
+      const started = Date.now();
+      const failure = forkFailure(provider, snapshot.snapshot_id);
+      expect(failure?.message).toContain('timed out after 1500 ms');
+      expect(Date.now() - started).toBeLessThan(5000);
+    });
+  });
+
+  it('reads OMC_SANDBOX_GIT_TIMEOUT_MS as whole milliseconds and keeps 60 s for any other value', () => {
+    expect(gitTimeoutFromEnv({ OMC_SANDBOX_GIT_TIMEOUT_MS: '2500' })).toBe(2500);
+    for (const value of ['0', '-5', '1.5', 'soon', '', 'Infinity']) {
+      expect(gitTimeoutFromEnv({ OMC_SANDBOX_GIT_TIMEOUT_MS: value })).toBe(60_000);
+    }
+    expect(gitTimeoutFromEnv({})).toBe(60_000);
   });
 
   it.skipIf(process.platform === 'win32')('refuses a FIFO registry without waiting for a writer', () => {
