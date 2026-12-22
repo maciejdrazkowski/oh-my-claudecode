@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { makeTmp, writeProfile, stubProxyProcess, waitProcessGone, PLACEHOLDER_KEY } from './_helpers.mjs';
 
 const LAUNCH = fileURLToPath(new URL('../../../scripts/provider/provider-launch.cjs', import.meta.url));
+const MODEL_CATALOG = fileURLToPath(new URL('../../../scripts/provider/lib/model-catalog.cjs', import.meta.url));
 const PROBE = fileURLToPath(new URL('../../../scripts/provider/probe-model-window.sh', import.meta.url));
 const QUOTA_URL = 'https://quota.acme.example/api/monitor/usage/quota/limit';
 const limit5h = (percentage) => ({ type: 'TOKENS_LIMIT', unit: 3, number: 5, percentage, nextResetTime: Date.now() + 3600_000 });
@@ -36,6 +37,7 @@ describe.skipIf(process.platform === 'win32')('provider session launcher', () =>
   let tmp;
   let starter;
   let signalStarter;
+  let probe;
   let counter = 0;
   beforeAll(() => {
     tmp = makeTmp('provider-launch-');
@@ -56,6 +58,22 @@ describe.skipIf(process.platform === 'win32')('provider session launcher', () =>
     signalStarter = join(tmp.dir, 'fake-signal-starter');
     writeFileSync(signalStarter, `#!/bin/bash\nprintf '%s' $$ > "$HOME/signal.pid"\nexec sleep 30\n`, { mode: 0o755 });
     chmodSync(signalStarter, 0o755);
+    // Test preload (NODE_OPTIONS): the detached model catalog refresh is recorded in PROBE_LOG and not started, so no test reaches the network.
+    probe = join(tmp.dir, 'spawn-probe.cjs');
+    writeFileSync(probe, [
+      "'use strict';",
+      "const childProcess = require('node:child_process');",
+      "const { appendFileSync } = require('node:fs');",
+      'const realSpawn = childProcess.spawn;',
+      'childProcess.spawn = function spawnRecorded(command, args, options) {',
+      "  if (Array.isArray(args) && String(args[0]).endsWith('model-catalog.cjs')) {",
+      '    appendFileSync(process.env.PROBE_LOG, `${JSON.stringify(args)}\n`);',
+      '    return { on() {}, unref() {} };',
+      '  }',
+      '  return realSpawn.call(childProcess, command, args, options);',
+      '};',
+      '',
+    ].join('\n'));
   });
   afterAll(() => tmp.cleanup());
 
@@ -499,16 +517,31 @@ describe.skipIf(process.platform === 'win32')('provider session launcher', () =>
     }
   });
 
-  it('(N4) with both model catalog switches on, a start goes on (exit 0, claude called, the refresh does not hold the start); a refused start (no key) with them on exits 3 and does not call claude', async () => {
-    const switches = { OMC_PROVIDER_MODEL_CATALOG: '1', OMC_PROVIDER_MODEL_CATALOG_REFRESH: '1' };
+  // The refresh spawns recorded by the preload of the launcher (one JSON line of arguments per spawn).
+  const refreshSpawns = (f) => (existsSync(join(f.dir, 'spawns.log')) ? readFileSync(join(f.dir, 'spawns.log'), 'utf8') : '');
+  const refreshSwitches = (f) => ({ OMC_PROVIDER_MODEL_CATALOG: '1', OMC_PROVIDER_MODEL_CATALOG_REFRESH: '1', NODE_OPTIONS: `--require ${probe}`, PROBE_LOG: join(f.dir, 'spawns.log') });
+
+  it('(N4) with both model catalog switches on, a start goes on (exit 0, claude called) and starts one detached refresh of this state directory', async () => {
     const f = fixture();
-    const started = await f.run(bg(f, 'p'), switches);
+    const started = await f.run(bg(f, 'p'), refreshSwitches(f));
     expect(started.status, started.stderr).toBe(0);
     expect(started.called).toBe(true);
+    expect(refreshSpawns(f).trim().split('\n').map((line) => JSON.parse(line))).toEqual([[MODEL_CATALOG, join(f.dir, 'state')]]);
+  });
+
+  it('(N4b) a refused start (no key, exit 3) with both switches on starts no refresh and does not call claude', async () => {
     const refused = fixture({ apiKey: { file: '/nonexistent/provider.key' } });
-    const r = await refused.run(bg(refused, 'p'), switches);
+    const r = await refused.run(bg(refused, 'p'), refreshSwitches(refused));
     expect(r.status).toBe(3);
     expect(r.called).toBe(false);
+    expect(refreshSpawns(refused)).toBe('');
+  });
+
+  it('(N4c) with the refresh switch off, a start with the catalog on starts no refresh', async () => {
+    const f = fixture();
+    const r = await f.run(bg(f, 'p'), { ...refreshSwitches(f), OMC_PROVIDER_MODEL_CATALOG_REFRESH: undefined });
+    expect(r.status, r.stderr).toBe(0);
+    expect(refreshSpawns(f)).toBe('');
   });
 
   it('(N3) without a profile file the launcher exits with 2 and does not call claude', async () => {

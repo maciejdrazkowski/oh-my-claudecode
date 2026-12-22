@@ -67,7 +67,7 @@ function fakeFetch(responder) {
 
 const ok = (body, headers = {}) => () => Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers }));
 
-describe.skipIf(process.platform === 'win32')('model catalog', () => {
+describe('model catalog', () => {
   let tmp;
   beforeAll(() => {
     tmp = makeTmp('provider-model-catalog-');
@@ -113,10 +113,11 @@ describe.skipIf(process.platform === 'win32')('model catalog', () => {
       expect(conflicting.models).not.toHaveProperty('fixture-conflict');
     });
 
-    it('builds the bundled snapshot from the same projection, within 200 KiB, with a projection version', () => {
+    it('reads the bundled snapshot: a projection version, entries with the limit fields only, within 200 KiB', () => {
       const snapshot = catalog.readBundledSnapshot();
       expect(snapshot.projectionVersion).toBe(catalog.PROJECTION_VERSION);
       expect(Object.keys(snapshot.models).length).toBeGreaterThan(0);
+      expect(Object.values(snapshot.models).flatMap((entry) => Object.keys(entry)).every((field) => ['context', 'output', 'input'].includes(field))).toBe(true);
       expect(statSync(catalog.SNAPSHOT_PATH).size).toBeLessThanOrEqual(200 * 1024);
     });
   });
@@ -192,7 +193,7 @@ describe.skipIf(process.platform === 'win32')('model catalog', () => {
       expect(e.CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('1000000');
     });
 
-    it('ignores a cache whose projection version is older or whose stamp is not a valid time', () => {
+    it('ignores a cache whose projection version is older', () => {
       const base = fixture('stale', {
         models: { sonnet: { id: 'fixture-big' }, default: 'sonnet' },
         cache: { ...fixtureCache({ 'fixture-big': { context: 1000000 } }), projectionVersion: 0 },
@@ -200,6 +201,33 @@ describe.skipIf(process.platform === 'win32')('model catalog', () => {
       const e = sessionEnv(base);
       expect(e).not.toHaveProperty('CLAUDE_CODE_MAX_CONTEXT_TOKENS');
       expect(e.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('200000');
+    });
+
+    it('ignores a cache whose stamp is not a valid time', () => {
+      const base = fixture('bad-stamp', {
+        models: { sonnet: { id: 'fixture-big' }, default: 'sonnet' },
+        cache: fixtureCache({ 'fixture-big': { context: 1000000 } }, 'not-a-time'),
+      });
+      const e = sessionEnv(base);
+      expect(e).not.toHaveProperty('CLAUDE_CODE_MAX_CONTEXT_TOKENS');
+      expect(e.CLAUDE_CODE_AUTO_COMPACT_WINDOW).toBe('200000');
+    });
+
+    it('with no cache, a model of the bundled snapshot takes its window from the snapshot', () => {
+      const [id, entry] = Object.entries(catalog.readBundledSnapshot().models).find(([, m]) => m.context !== undefined);
+      const base = fixture('bundled', { models: { sonnet: { id }, default: 'sonnet' } });
+      expect(sessionEnv(base).CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe(String(catalog.promptWindowOf(entry)));
+    });
+
+    it('a cache older than the bundled snapshot loses to it, a newer cache wins', () => {
+      const bundled = catalog.readBundledSnapshot();
+      const [id, entry] = Object.entries(bundled.models).find(([, m]) => m.context !== undefined);
+      const at = Date.parse(bundled.fetchedAt);
+      const models = { sonnet: { id }, default: 'sonnet' };
+      const older = fixture('older', { models, cache: fixtureCache({ [id]: { context: 1234 } }, new Date(at - HOUR).toISOString()) });
+      const newer = fixture('newer', { models, cache: fixtureCache({ [id]: { context: 1234 } }, new Date(at + HOUR).toISOString()) });
+      expect(sessionEnv(older).CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe(String(catalog.promptWindowOf(entry)));
+      expect(sessionEnv(newer).CLAUDE_CODE_MAX_CONTEXT_TOKENS).toBe('1234');
     });
 
     it('with the switch off the cache is not read and the environment is unchanged', () => {
@@ -328,13 +356,65 @@ describe.skipIf(process.platform === 'win32')('model catalog', () => {
       expect(await refuse(ok({}))).toMatch(/no usable models/);
     });
 
+    it('a cache whose stamp is not a valid time gives the refresh no validator and no fresh status', async () => {
+      const dir = join(tmp.dir, 'bad-stamp-refresh');
+      mkdirSync(join(dir, 'catalog'), { recursive: true });
+      writeFileSync(catalog.cacheFile(dir), JSON.stringify({ ...fixtureCache({ 'fixture-big': { context: 1000000 } }, 'not-a-time'), etag: '"stale"' }));
+      const fetched = fakeFetch(ok(UPSTREAM, { etag: '"b"' }));
+      expect(await catalog.refreshCatalog({ stateDir: dir, fetchImpl: fetched.fetchImpl, now: T0 })).toMatchObject({ status: 'updated' });
+      expect(fetched.calls).toHaveLength(1);
+      expect(fetched.calls[0].headers['If-None-Match']).toBeUndefined();
+    });
+
+    it.skipIf(process.platform === 'win32')('the cache file is private to its user: mode 0600', async () => {
+      const dir = join(tmp.dir, 'mode');
+      mkdirSync(dir, { recursive: true });
+      expect(await catalog.refreshCatalog({ stateDir: dir, fetchImpl: fakeFetch(ok(UPSTREAM)).fetchImpl, now: T0 })).toMatchObject({ status: 'updated' });
+      expect(statSync(catalog.cacheFile(dir)).mode & 0o777).toBe(0o600);
+    });
+
+    // The refresh child is never started here: the spawn is injected and records its arguments.
+    const recordingSpawn = () => {
+      const spawned = [];
+      const spawnImpl = (...args) => {
+        spawned.push(args);
+        return { on() {}, unref() {} };
+      };
+      return { spawned, spawnImpl };
+    };
+
     it('starts nothing unless both the catalog and its refresh switch are on', () => {
       const dir = join(tmp.dir, 'switches');
       mkdirSync(dir, { recursive: true });
-      expect(catalog.startCatalogRefresh({}, dir)).toBe(false);
-      expect(catalog.startCatalogRefresh({ OMC_PROVIDER_MODEL_CATALOG_REFRESH: '1' }, dir)).toBe(false);
-      expect(catalog.startCatalogRefresh({ OMC_PROVIDER_MODEL_CATALOG: '1' }, dir)).toBe(false);
+      const { spawned, spawnImpl } = recordingSpawn();
+      expect(catalog.startCatalogRefresh({}, dir, spawnImpl)).toBe(false);
+      expect(catalog.startCatalogRefresh({ OMC_PROVIDER_MODEL_CATALOG_REFRESH: '1' }, dir, spawnImpl)).toBe(false);
+      expect(catalog.startCatalogRefresh({ OMC_PROVIDER_MODEL_CATALOG: '1' }, dir, spawnImpl)).toBe(false);
+      expect(spawned).toHaveLength(0);
       expect(existsSync(catalog.cacheFile(dir))).toBe(false);
+    });
+
+    it('with both switches on, starts one detached refresh of this module for the state directory, without a window', () => {
+      const dir = join(tmp.dir, 'started');
+      const { spawned, spawnImpl } = recordingSpawn();
+      const switches = { OMC_PROVIDER_MODEL_CATALOG: '1', OMC_PROVIDER_MODEL_CATALOG_REFRESH: '1', PATH: '/usr/bin', HOME: '/home/u' };
+      expect(catalog.startCatalogRefresh(switches, dir, spawnImpl)).toBe(true);
+      expect(spawned).toHaveLength(1);
+      const [command, args, options] = spawned[0];
+      expect(command).toBe(process.execPath);
+      expect(args).toEqual([require.resolve('../../../scripts/provider/lib/model-catalog.cjs'), dir]);
+      expect(options).toMatchObject({ detached: true, stdio: 'ignore', windowsHide: true });
+      expect(options.env).toEqual({ PATH: '/usr/bin', HOME: '/home/u' });
+    });
+
+    it('a proxied environment gives the refresh child the proxy and NODE_USE_ENV_PROXY; the parent value of that switch wins', () => {
+      const dir = join(tmp.dir, 'proxied');
+      const { spawned, spawnImpl } = recordingSpawn();
+      const on = { OMC_PROVIDER_MODEL_CATALOG: '1', OMC_PROVIDER_MODEL_CATALOG_REFRESH: '1' };
+      catalog.startCatalogRefresh({ ...on, HTTPS_PROXY: 'http://proxy.example:3128' }, dir, spawnImpl);
+      catalog.startCatalogRefresh({ ...on, https_proxy: 'http://proxy.example:3128', NODE_USE_ENV_PROXY: '0' }, dir, spawnImpl);
+      expect(spawned[0][2].env).toMatchObject({ HTTPS_PROXY: 'http://proxy.example:3128', NODE_USE_ENV_PROXY: '1' });
+      expect(spawned[1][2].env).toMatchObject({ https_proxy: 'http://proxy.example:3128', NODE_USE_ENV_PROXY: '0' });
     });
   });
 });

@@ -220,13 +220,17 @@ async function refreshCatalog({ stateDir, url = MODELS_DEV_URL, fetchImpl = fetc
 }
 
 // Starts the refresh in a detached child process that outlives the launcher. Nothing starts unless both
-// switches are on. Returns whether a child was started.
-function startCatalogRefresh(env, stateDir) {
+// switches are on. Returns whether a child was started. The built-in fetch of Node uses the proxy variables only
+// with NODE_USE_ENV_PROXY, so the child gets that switch when a proxy is set (the parent's value wins when it is set).
+function startCatalogRefresh(env, stateDir, spawnImpl = spawn) {
   if (!refreshEnabled(env)) return false;
-  const child = spawn(process.execPath, [__filename, stateDir], {
+  const childEnv = { PATH: env.PATH, HOME: env.HOME, HTTPS_PROXY: env.HTTPS_PROXY, https_proxy: env.https_proxy, NODE_EXTRA_CA_CERTS: env.NODE_EXTRA_CA_CERTS };
+  if (env.NODE_USE_ENV_PROXY !== undefined || env.HTTPS_PROXY || env.https_proxy) childEnv.NODE_USE_ENV_PROXY = env.NODE_USE_ENV_PROXY ?? '1';
+  const child = spawnImpl(process.execPath, [__filename, stateDir], {
     detached: true,
     stdio: 'ignore',
-    env: { PATH: env.PATH, HOME: env.HOME, HTTPS_PROXY: env.HTTPS_PROXY, https_proxy: env.https_proxy, NODE_EXTRA_CA_CERTS: env.NODE_EXTRA_CA_CERTS },
+    windowsHide: true,
+    env: childEnv,
   });
   child.on('error', () => {});
   child.unref();
