@@ -18,31 +18,165 @@ const MUTATING_TOOL = /(write|edit|replace|patch|delete|remove|move|rename|apply
  */
 const WRITE_OR_REMOVE =
   /(\b(?:rm|rmdir|unlink|mv|move|ren|rename|del|erase|rd|truncate|set-content|out-file|new-item|clean|remove-item|tee|cp|touch|sed|perl|python|node|open|write|copy-item|add-content|clear-content|move-item|rename-item|tee-object)\b|>>?)/i;
+/** Marks a command position in the command view (see commandView). */
+const MARK = '\u0001';
+/** Marks a group, a substitution or a backtick in the command view: a command position that does not end a command. */
+const GROUP = '\u0002';
 /**
- * The start of a command: the beginning, after an operator, after a PowerShell `$name =`, then an optional quote and any
- * sudo or env with its options and assignments. A word after this start is in command position.
+ * The start of a command in the command view: a MARK, then optional quotes and whitespace, then the words that run the
+ * next word as a command: wrappers (sudo, env, then, do, time, nohup, command, xargs), options and `NAME=value`.
  */
-const COMMAND_START = /(?:^|[;|&(){}\r\n]|\$[\w:]+\s*=)\s*['"]?(?:(?:sudo|env)(?:\s+-\S+|\s+\w+=\S+)*\s+)*/.source;
+/** Words that run the next word as a command: wrappers. */
+const WRAPPER_WORDS =
+  'sudo|env|then|do|else|if|elif|while|until|!|time|nohup|command(?!\\s+-[vV]\\b)|xargs|exec|builtin|coproc|nice|ionice|setsid|stdbuf|doas|busybox';
+/** Write verbs: an option argument must not swallow one, so `xargs -n 1 install` keeps `install` as the command. */
+const VERB_WORDS = 'copy|install|ln|dd|rsync|find|cpi|ac|sc|ni|mi|ri|clc|rni';
+const COMMAND_START = `[${MARK}${GROUP}]['"\\s${MARK}${GROUP}]*(?:(?:${WRAPPER_WORDS}|timeout\\s+\\d[\\w.]*|\\w+=\\S*|-\\S+|-[ILnPdEsaugCrtTUDhpS]\\s+(?!-|\\w+=|(?:${WRAPPER_WORDS}|${VERB_WORDS})(?![\\w-]))\\S+)\\s+)*`;
 /**
  * Write verbs that are also ordinary words (copy, install, ln, dd, rsync): they count only in command position, so
  * `ls -ln .omc` or `grep install .omc/` is not a write.
  */
-const COMMAND_WRITE_WORD = new RegExp(`${COMMAND_START}(?:copy|install|ln|dd|rsync)(?![\\w-])`, 'i');
+const COMMAND_WRITE_WORD = new RegExp(`${COMMAND_START}['"]?(?:[^\\s${MARK}${GROUP}]*\\/)?(?:copy|install|ln|dd|rsync)(?![\\w-])`, 'i');
 /**
  * `find` with `-delete` removes what it matches, so it is a write when its command names the journal. Like the words above, it
  * counts only in command position: `find .omc/state -name x` without `-delete` is a read.
  */
-const FIND_DELETE = new RegExp(`${COMMAND_START}find\\b[^;|&\\r\\n]*\\s-delete(?![\\w-])`, 'i');
+const FIND_DELETE = new RegExp(`${COMMAND_START}find\\b[^${MARK}]*\\s-delete(?![\\w-])`, 'i');
 /**
  * The short PowerShell write aliases. They count only in command position, so a bare word `ac` or `sc` in a PowerShell
  * argument or in a Bash command is not a write.
  */
 const POWERSHELL_WRITE_ALIAS = new RegExp(`${COMMAND_START}(?:cpi|ac|sc|ni|mi|ri|clc|rni)\\b`, 'i');
 
+/** A shell or PowerShell call, or `eval`, whose argument is a command: a MARK goes in front of that argument. */
+const SHELL_COMMAND_ARG =
+  /\b(?:eval|(?:sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|pwsh|powershell(?:\.exe)?)(?:\s+-\S+)*\s+(?:-(?:[a-z]*c|command)|\/c))\s+/gi;
+/** A PowerShell variable assignment target: a command follows its `=`. */
+const POWERSHELL_ASSIGN = /\$[\w:]+\s*$/;
+/** Characters that end a command outside quotes. */
+const OPERATORS = new Set([';', '|', '&', '\r', '\n']);
+/** Characters that open or close a group, a substitution or a backtick. */
+const GROUPS = new Set(['(', ')', '{', '}', '`']);
+/** Characters that are not plain text inside quotes. */
+const SPECIAL = new Set([...OPERATORS, ...GROUPS, MARK, GROUP]);
+
+/**
+ * The command with a MARK at each command position, for the write-verb patterns. Operators inside single quotes, and inside
+ * double quotes except `$(` and (in Bash) backticks, are plain text: `grep -rnE "copy|install" .omc/` has no command
+ * position. A quote opened at a command position keeps its contents as a command (`"dd" ...`, `& 'ac'`, `sh -c "dd ..."`).
+ * An escape character (`\` in Bash, a backtick in PowerShell) makes the next character plain. One pass: linear in length.
+ * @param {string} command
+ * @param {boolean} powershell
+ * @returns {string}
+ */
+function commandView(command, powershell) {
+  const text = command.replace(SHELL_COMMAND_ARG, (match) => `${match}${MARK}`);
+  const escape = powershell ? '`' : '\\';
+  // Open frames, innermost last: a quote, a script (a quote at a command position, read as commands), a backtick, or
+  // `$(` with its parenthesis depth.
+  const frames = [];
+  let out = MARK;
+  let atStart = true;
+  let dollar = false; // the previous character was an unescaped `$`
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const top = frames[frames.length - 1];
+    const afterDollar = dollar;
+    dollar = false;
+    if (top?.kind === 'script' && c === top.end) {
+      frames.pop();
+      out += c;
+      atStart = false;
+    } else if (c === escape && top?.kind !== "'") {
+      const next = text[i + 1] ?? '';
+      i++;
+      // A line continuation joins the lines. An escaped character is plain text, so `\dd` is not a command.
+      out += next === '\n' || next === '\r' ? ' ' : SPECIAL.has(next) ? '_' : next;
+      atStart = false;
+    } else if (top?.kind === '"') {
+      if (c === '"') {
+        frames.pop();
+        out += c;
+        atStart = false;
+      } else if (c === '`' && !powershell) {
+        frames.push({ kind: '`' });
+        out += GROUP;
+        atStart = true;
+      } else if (c === '(' && afterDollar) {
+        frames.push({ kind: '$(', depth: 1 });
+        out += GROUP;
+        atStart = true;
+      } else {
+        dollar = c === '$';
+        out += SPECIAL.has(c) ? '_' : c;
+      }
+    } else if (top?.kind === "'") {
+      if (c === "'") {
+        frames.pop();
+        out += c;
+        atStart = false;
+      } else {
+        out += SPECIAL.has(c) ? '_' : c;
+      }
+    } else if (c === '"' || c === "'") {
+      // A quote without its closing quote on the same line is plain text: a comment, or a here-document.
+      const close = text.indexOf(c, i + 1);
+      const lineEnd = text.indexOf('\n', i + 1);
+      if (close === -1 || (lineEnd !== -1 && close > lineEnd)) {
+        out += c;
+        atStart = false;
+      } else if (atStart) {
+        frames.push({ kind: 'script', end: c });
+        out += c + MARK;
+        atStart = true;
+      } else {
+        frames.push({ kind: c });
+        out += c;
+        atStart = false;
+      }
+    } else if (c === '`' && !powershell) {
+      if (top?.kind === '`') frames.pop();
+      else frames.push({ kind: '`' });
+      out += GROUP;
+      atStart = true;
+    } else if (c === '(' && top?.kind === '$(') {
+      top.depth++;
+      out += GROUP;
+      atStart = true;
+    } else if (c === '(' && afterDollar) {
+      frames.push({ kind: '$(', depth: 1 });
+      out += GROUP;
+      atStart = true;
+    } else if (c === ')' && top?.kind === '$(') {
+      top.depth--;
+      if (top.depth === 0) frames.pop();
+      out += frames[frames.length - 1]?.kind === '"' ? '_' : GROUP;
+      atStart = true;
+    } else if (GROUPS.has(c)) {
+      out += GROUP;
+      atStart = true;
+    } else if (OPERATORS.has(c) || c === MARK) {
+      out += MARK;
+      atStart = true;
+    } else if (c === '=' && POWERSHELL_ASSIGN.test(out.slice(-80))) {
+      out += MARK;
+      atStart = true;
+    } else {
+      dollar = c === '$';
+      out += c;
+      if (!/\s/.test(c)) atStart = false;
+    }
+  }
+  return out;
+}
+
 /** Whether a shell command has a write verb: the shared names anywhere, the others only in command position. */
 function hasWriteVerb(toolName, command) {
-  if (WRITE_OR_REMOVE.test(command) || COMMAND_WRITE_WORD.test(command) || FIND_DELETE.test(command)) return true;
-  return toolName === 'PowerShell' && POWERSHELL_WRITE_ALIAS.test(command);
+  if (WRITE_OR_REMOVE.test(command)) return true;
+  const powershell = toolName === 'PowerShell';
+  const view = commandView(command, powershell);
+  if (COMMAND_WRITE_WORD.test(view) || FIND_DELETE.test(view)) return true;
+  return powershell && POWERSHELL_WRITE_ALIAS.test(view);
 }
 
 /** The real path when it exists, following links; undefined for a missing path or a broken link. */
@@ -86,8 +220,11 @@ function shellTokens(command) {
     .map((token) => token.replace(/\\/g, '/').replace(/\/\*+$/, '').replace(/\/+$/, ''));
 }
 
-/** A prefix that names the operand of a command: `of=` (dd), `--option=` (GNU), `-Name:` (PowerShell). */
-const OPERAND_PREFIX = /^(?:of=|--[\w-]+=|-[A-Za-z][\w-]*:)/;
+/**
+ * A prefix that names the operand of a command: `of=` (dd), `--option=` (GNU), `-Name:` (PowerShell). `--exclude...=` is
+ * left out: it names what a recursive read skips, not a write target.
+ */
+const OPERAND_PREFIX = /^(?:of=|--(?!exclude)[\w-]+=|-[A-Za-z][\w-]*:)/;
 
 /** `git clean` with force and directories or ignored files, aimed at the whole working tree rather than a named path. */
 function isDirectoryWideCleanup(command) {

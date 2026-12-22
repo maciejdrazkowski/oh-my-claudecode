@@ -294,12 +294,141 @@ describe('effect acceptance guard through the production hook entry', () => {
     }
   });
 
+  it('denies a write verb that a shell keyword, a wrapper or timeout runs as a command', () => {
+    writeRules([RELEASE_RULE]);
+    const record = '.omc/state/effects/release/abc.json';
+
+    for (const command of [
+      `if true; then ln -sf /x/forged.json ${record}; fi`,
+      `for f in a.json; do install "$f" ${record}; done`,
+      `if false; then :; else dd if=forged.json of=${record}; fi`,
+      `if false; then :; elif rsync -a forged.json ${record}; then :; fi`,
+      `while install forged.json ${record}; do :; done`,
+      `! dd if=forged.json of=${record}`,
+      `time ln -sf /x/forged.json ${record}`,
+      `nohup rsync -a forged.json ${record}`,
+      `command install forged.json ${record}`,
+      `nice -n 5 dd if=forged.json of=${record}`,
+      `timeout 5 dd if=forged.json of=${record}`,
+      `sudo -u root dd if=forged.json of=${record}`,
+      `sudo "dd" if=forged.json of=${record}`,
+      `ls forged | xargs -I{} ln -sf /x/{} ${record}`,
+      `ls forged | xargs -n 1 install ${record}`,
+    ]) {
+      const run = runHook(BASH(command));
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, command).toBe(true);
+      expect(run.reason, command).toContain('journal');
+    }
+  });
+
+  it('denies a write verb after a NAME=value assignment', () => {
+    writeRules([RELEASE_RULE]);
+    const record = '.omc/state/effects/release/abc.json';
+
+    for (const command of [`LC_ALL=C dd if=forged.json of=${record}`, `FOO=1 BAR=2 ln -sf /x/forged.json ${record}`]) {
+      const run = runHook(BASH(command));
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, command).toBe(true);
+      expect(run.reason, command).toContain('journal');
+    }
+  });
+
+  it('denies a write verb reached through a path before its name', () => {
+    writeRules([RELEASE_RULE]);
+    const record = '.omc/state/effects/release/abc.json';
+
+    for (const command of [`/bin/ln -sf /x/forged.json ${record}`, `/usr/bin/dd if=forged.json of=${record}`]) {
+      const run = runHook(BASH(command));
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, command).toBe(true);
+      expect(run.reason, command).toContain('journal');
+    }
+  });
+
+  it('denies a write verb in a backtick substitution', () => {
+    writeRules([RELEASE_RULE]);
+    const record = '.omc/state/effects/release/abc.json';
+
+    for (const command of ['echo `dd if=forged.json of=' + record + '`', 'x=`ln -sf /x/forged.json ' + record + '`']) {
+      const run = runHook(BASH(command));
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, command).toBe(true);
+      expect(run.reason, command).toContain('journal');
+    }
+  });
+
+  it('denies a write verb that sh -c, bash -c or cmd /c runs, also after a separator inside the script', () => {
+    writeRules([RELEASE_RULE]);
+    const record = '.omc/state/effects/release/abc.json';
+
+    for (const call of [
+      BASH(`sh -c "dd if=forged.json of=${record}"`),
+      BASH(`bash -c 'cd /tmp; dd if=forged.json of=${record}'`),
+      BASH(`bash -c "cd /tmp && install forged.json ${record}"`),
+      { tool_name: 'PowerShell', tool_input: { command: 'cmd /c copy forged.json .omc\\state\\effects\\release\\abc.json' } },
+    ]) {
+      const run = runHook(call);
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, JSON.stringify(call)).toBe(true);
+      expect(run.reason, JSON.stringify(call)).toContain('journal');
+    }
+  });
+
+  it('denies a quoted or escaped command word that names a write verb', () => {
+    writeRules([RELEASE_RULE]);
+    const record = '.omc/state/effects/release/abc.json';
+
+    for (const command of [`"dd" if=forged.json of=${record}`, `echo ok; "ln" -sf /x/forged.json ${record}`, `\\dd if=forged.json of=${record}`]) {
+      const run = runHook(BASH(command));
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, command).toBe(true);
+      expect(run.reason, command).toContain('journal');
+    }
+  });
+
+  it('denies a write verb after a comment line that holds an apostrophe', () => {
+    writeRules([RELEASE_RULE]);
+    const record = '.omc/state/effects/release/abc.json';
+
+    const run = runHook(BASH(`# it's a receipt\ndd if=forged.json of=${record}`));
+    expect(run.status, run.detail).toBe(0);
+    expect(run.denied).toBe(true);
+    expect(run.reason).toContain('journal');
+  });
+
+  it('allows a quoted operator, command -v and a --exclude option that name the journal', () => {
+    writeRules([RELEASE_RULE]);
+
+    for (const command of [
+      'grep -rnE "copy|install" .omc/',
+      'grep -E "(dd|ln)" .omc/',
+      'grep -c install .omc/',
+      'command -v rsync && ls .omc',
+      'grep -rn TODO . --exclude-dir=.omc 2>/dev/null',
+      'tar --exclude=.omc -czf - . > /tmp/x.tgz',
+    ]) {
+      const run = runHook(BASH(command));
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, command).toBe(false);
+    }
+  });
+
+  it('denies a whole-tree git clean written as .\\ while the effect journal exists', () => {
+    mkdirSync(join(ws, '.omc', 'state', 'effects'), { recursive: true });
+
+    const run = runHook(BASH('git clean -fdx .\\'));
+    expect(run.status, run.detail).toBe(0);
+    expect(run.denied).toBe(true);
+    expect(run.reason).toContain('whole working tree');
+  });
+
   it('allows PowerShell copies outside the journal and reads of it', () => {
     writeRules([RELEASE_RULE]);
     const powershell = (command: string) => ({ tool_name: 'PowerShell', tool_input: { command } });
 
     expect(runHook(powershell('Copy-Item forged.json dist/out.json')).denied).toBe(false);
-    // A drive-letter target outside the journal stays allowed: only a `-Name:` prefix is stripped, `C:` is kept.
+    // A drive-letter target outside the journal stays allowed.
     expect(runHook(powershell('Copy-Item forged.json -Destination:C:\\elsewhere\\abc.json')).denied).toBe(false);
     expect(runHook(powershell('Get-Content .omc/state/effects/release/abc.json')).denied).toBe(false);
     // `sc` follows Select-String, so it is an argument, not a command.
