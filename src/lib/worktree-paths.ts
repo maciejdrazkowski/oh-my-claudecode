@@ -357,6 +357,20 @@ function resolveStateAnchorRoot(worktreeRoot?: string, env: NodeJS.ProcessEnv = 
 }
 
 /**
+ * Directory whose `.omc` holds the state of `directory`, as used by the hooks and by session paths.
+ * It follows the precedence of getOmcRoot(): under OMC_STATE_DIR the literal git toplevel (state identity,
+ * no submodule climb); otherwise a non-sensitive `.omc-workspace` marker found from `directory` (a marker
+ * below the git root wins), then the git worktree root. Returns null when neither applies.
+ */
+export function resolveSessionStateAnchor(directory: string, env: NodeJS.ProcessEnv = process.env): string | null {
+  const resolved = resolve(directory);
+  if (env.OMC_STATE_DIR) return getGitTopLevel(resolved);
+  const workspaceRoot = findWorkspaceRoot(resolved, env);
+  if (workspaceRoot && !isSensitiveStateLocation(workspaceRoot)) return workspaceRoot;
+  return getWorktreeRoot(resolved);
+}
+
+/**
  * Get the literal git toplevel for a directory: `git rev-parse --show-toplevel`
  * with NO submodule→superproject climb. Returns null if not in a git repository.
  *
@@ -1814,10 +1828,9 @@ export function resolveToWorktreeRoot(directory?: string): string {
   // merging into the parent superproject's. Non-submodule repos and linked
   // worktrees are unaffected: with no superproject the two resolvers are equal.
   // See PR #3350 Codex review (hook normalization / submodule identity).
-  const resolveRoot = process.env.OMC_STATE_DIR ? getGitTopLevel : getWorktreeRoot;
   if (directory) {
     const resolved = resolve(directory);
-    const root = resolveRoot(resolved);
+    const root = resolveSessionStateAnchor(resolved);
     if (root) return root;
 
     console.error('[worktree] non-git directory provided, falling back to process root', {
@@ -1825,7 +1838,7 @@ export function resolveToWorktreeRoot(directory?: string): string {
     });
   }
   // Fallback: derive from process CWD (the MCP server / CLI entry point)
-  return resolveRoot(process.cwd()) || process.cwd();
+  return resolveSessionStateAnchor(process.cwd()) || process.cwd();
 }
 
 // ============================================================================
