@@ -6,6 +6,7 @@ import { dirname, join } from 'path';
 import {
   addUnifiedMcpRegistryEntry,
   applyRegistryToClaudeSettings,
+  findExistingMcpServerSources,
   getClaudeMcpConfigPath,
   getUnifiedMcpRegistryEntry,
   getUnifiedMcpRegistryPath,
@@ -128,6 +129,41 @@ describe('unified MCP registry sync', () => {
     addUnifiedMcpRegistryEntry('acme-codex', { command: 'npx', args: ['-y', '@acme/codex'] });
 
     expect(statSync(getCodexConfigPath()).mode & 0o777).toBe(0o644);
+  });
+
+  it('refuses to add an entry while ~/.claude.json is not valid JSON, and writes nothing', () => {
+    process.env.OMC_MCP_REGISTRY_PATH = join(testRoot, 'omc-config', 'mcp-registry.json');
+    writeFileSync(getClaudeMcpConfigPath(), '{ "mcpServers": , }');
+
+    expect(() => addUnifiedMcpRegistryEntry('acme-plain', { command: 'acme' })).toThrow(/is not valid JSON/);
+    expect(existsSync(getUnifiedMcpRegistryPath())).toBe(false);
+    expect(readFileSync(getClaudeMcpConfigPath(), 'utf-8')).toBe('{ "mcpServers": , }');
+  });
+
+  it('reports a name it did not write to Codex because config.toml has a hand-written table for it', () => {
+    process.env.OMC_MCP_REGISTRY_PATH = join(testRoot, 'omc-config', 'mcp-registry.json');
+    writeFileSync(getCodexConfigPath(), '[mcp_servers.acme-plain]\ncommand = "hand"\n');
+
+    const result = addUnifiedMcpRegistryEntry('acme-plain', { command: 'acme' });
+
+    expect(result.codexSkipped).toEqual(['acme-plain']);
+    expect(readFileSync(getCodexConfigPath(), 'utf-8')).not.toContain('command = "acme"');
+  });
+
+  it('bootstraps the registry from the legacy settings.json mcpServers when Claude has none', () => {
+    process.env.OMC_MCP_REGISTRY_PATH = join(testRoot, 'omc-config', 'mcp-registry.json');
+    writeFileSync(join(claudeDir, 'settings.json'), JSON.stringify({ mcpServers: { legacy: { command: 'legacy-cmd' } } }));
+
+    addUnifiedMcpRegistryEntry('acme-plain', { command: 'acme' });
+
+    expect(Object.keys(JSON.parse(readFileSync(getUnifiedMcpRegistryPath(), 'utf-8'))).sort()).toEqual(['acme-plain', 'legacy']);
+  });
+
+  it('names the sources of an existing entry, including one only in ~/.claude.json', () => {
+    writeFileSync(getClaudeMcpConfigPath(), JSON.stringify({ mcpServers: { 'acme-plain': { command: 'mine' } } }));
+
+    expect(findExistingMcpServerSources('acme-plain')).toEqual([`Claude config ${getClaudeMcpConfigPath()}`]);
+    expect(findExistingMcpServerSources('absent')).toEqual([]);
   });
 
   it.skipIf(process.platform === 'win32')('refuses an entry with neither command nor url and leaves the registry unchanged', () => {

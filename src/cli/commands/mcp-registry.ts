@@ -20,7 +20,12 @@ import {
   type SmitherySearchResult,
 } from '../../lib/smithery-registry.js';
 import { isRemoteMcpDisabled } from '../../lib/security-config.js';
-import { addUnifiedMcpRegistryEntry, getUnifiedMcpRegistryEntry } from '../../installer/mcp-registry.js';
+import {
+  addUnifiedMcpRegistryEntry,
+  findExistingMcpServerSources,
+  findWorldReadableMcpTargets,
+} from '../../installer/mcp-registry.js';
+import { buildClaudeSpawn } from '../../voice/speech-text.js';
 import { integerOption } from '../utils/integer-option.js';
 
 const execFileAsync = promisify(execFile);
@@ -45,7 +50,8 @@ type InputValue = string | number | boolean;
 /** A user-facing failure: printed as is, the command exits 1 and writes nothing. */
 class McpCommandError extends Error {}
 
-const QUALIFIED_NAME = /^@?[^/\s]+\/[^/\s]+$/;
+/** A bare server name (`exa`) or a scoped one (`@owner/server`); control characters are never part of a name. */
+const QUALIFIED_NAME = /^@?[^@/\s\p{Cc}]+(?:\/[^@/\s\p{Cc}]+)?$/u;
 
 function readSmitheryApiKey(): string | undefined {
   return process.env.OMC_SMITHERY_API_KEY?.trim() || undefined;
@@ -139,7 +145,11 @@ function collectInputValues(server: SmitherySearchResult, entries: readonly stri
   const values: Record<string, InputValue> = {};
   for (const [key, text] of raw) {
     const input = declared.get(key);
-    if (input) values[key] = convertInputValue(input, text);
+    if (!input) continue;
+    if (input.required && text === '') {
+      throw new McpCommandError(`Required input ${key} is empty. Pass a value with --input ${key}=...`);
+    }
+    values[key] = convertInputValue(input, text);
   }
   return values;
 }
@@ -176,8 +186,13 @@ function askConfirm(question: string): Promise<boolean> {
 }
 
 async function addToClaudeProjectScope(name: string, config: SmitheryServerConfig): Promise<void> {
+  // On Windows npm installs claude as claude.cmd, which only cmd.exe can start; buildClaudeSpawn quotes the JSON for it.
+  const launch = buildClaudeSpawn(['mcp', 'add-json', '--scope', 'project', name, JSON.stringify(config)]);
   try {
-    await execFileAsync('claude', ['mcp', 'add-json', '--scope', 'project', name, JSON.stringify(config)]);
+    await execFileAsync(launch.command, launch.args, {
+      windowsHide: true,
+      windowsVerbatimArguments: launch.windowsVerbatimArguments ?? false,
+    });
   } catch (error) {
     const failure = error as NodeJS.ErrnoException & { stderr?: string };
     if (failure.code === 'ENOENT') {
@@ -197,7 +212,7 @@ export async function runMcpAdd(qualifiedName: string, options: McpAddOptions, i
     }
     const trimmed = qualifiedName.trim();
     if (!QUALIFIED_NAME.test(trimmed)) {
-      throw new McpCommandError(`Expected a qualified server name like @owner/server, got "${qualifiedName}".`);
+      throw new McpCommandError(`Expected a server name like exa or @owner/server, got ${JSON.stringify(qualifiedName)}.`);
     }
 
     const server = await getSmitheryServer(trimmed, { apiKey: readSmitheryApiKey() });
@@ -217,8 +232,10 @@ export async function runMcpAdd(qualifiedName: string, options: McpAddOptions, i
       ? server.config
       : buildSmitheryStdioConfig(server.name, values);
     const name = toConfigName(server.name);
-    // A user-scope add writes over an entry with the same name; the user is told before any write.
-    const replaces = scope === 'user' && getUnifiedMcpRegistryEntry(name) !== undefined;
+    // A user-scope add writes over an entry with the same name in the registry, Claude config or Codex config.
+    // The user is told before any write, and asked unless --yes is given.
+    const existingSources = scope === 'user' ? findExistingMcpServerSources(name) : [];
+    const replaces = existingSources.length > 0;
 
     console.log(`Server: ${server.name} (${server.display.displayName})`);
     console.log(`Scope: ${scope}`);
@@ -231,7 +248,13 @@ export async function runMcpAdd(qualifiedName: string, options: McpAddOptions, i
       console.log(chalk.yellow(`Warning: ${warning}`));
     }
     if (replaces) {
-      console.log(chalk.yellow(`Warning: this replaces existing entry ${name} in the OMC MCP registry.`));
+      console.log(chalk.yellow(`Warning: ${name} already exists in ${existingSources.join(', ')}; adding it replaces that entry.`));
+    }
+    if (scope === 'user' && sensitiveGiven.length > 0) {
+      const readable = findWorldReadableMcpTargets();
+      if (readable.length > 0) {
+        console.log(chalk.yellow(`Warning: ${sensitiveGiven.join(', ')} will be written to ${readable.join(', ')}, which other local users can read. Restrict that file mode before adding the server.`));
+      }
     }
 
     if (!options.yes) {
@@ -250,7 +273,14 @@ export async function runMcpAdd(qualifiedName: string, options: McpAddOptions, i
       console.log(`Added ${name} to the Claude Code project scope.`);
     } else {
       const sync = addUnifiedMcpRegistryEntry(name, config);
-      console.log(`${replaces ? 'Replaced' : 'Added'} ${name} in the OMC MCP registry (${sync.registryPath}) and synced Claude and Codex config.`);
+      if (sync.unreadablePaths.length > 0) {
+        throw new McpCommandError(`Synced only partly: ${sync.unreadablePaths.join(', ')} is not valid JSON and was skipped.`);
+      }
+      const codexSynced = !sync.codexSkipped.includes(name);
+      console.log(`${replaces ? 'Replaced' : 'Added'} ${name} in the OMC MCP registry (${sync.registryPath}) and synced Claude ${codexSynced ? 'and Codex ' : ''}config.`);
+      if (!codexSynced) {
+        console.log(chalk.yellow(`Warning: Codex was not synced for ${name}: ${sync.codexConfigPath} has a hand-written [mcp_servers.${name}] table outside the OMC block. Remove that table to let OMC manage the entry.`));
+      }
     }
     return 0;
   } catch (error) {

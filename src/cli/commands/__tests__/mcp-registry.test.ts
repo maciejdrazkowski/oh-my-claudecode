@@ -285,6 +285,82 @@ describe('omc mcp add', () => {
     expect(printed()).toContain('apiKey');
   });
 
+  it('warns before replacing a server that exists only in ~/.claude.json, and asks unless --yes is given', async () => {
+    writeFileSync(claudeConfigPath(), JSON.stringify({ mcpServers: { 'acme-demo': { command: 'mine' } } }));
+    stubSearch();
+    const confirm = vi.fn(async () => false);
+
+    const code = await runMcpAdd('@acme/demo', {}, { confirm });
+
+    expect(code).toBe(1);
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Replace existing entry acme-demo'));
+    expect(printed()).toContain('already exists in Claude config');
+    expect(JSON.parse(readFileSync(claudeConfigPath(), 'utf8'))).toEqual({ mcpServers: { 'acme-demo': { command: 'mine' } } });
+  });
+
+  it('still prints the replacement warning with --yes', async () => {
+    writeFileSync(claudeConfigPath(), JSON.stringify({ mcpServers: { 'acme-demo': { command: 'mine' } } }));
+    stubSearch();
+
+    const code = await runMcpAdd('@acme/demo', { yes: true });
+
+    expect(code).toBe(0);
+    expect(printed()).toContain('already exists in Claude config');
+  });
+
+  it('refuses an unreadable ~/.claude.json before writing anything', async () => {
+    writeFileSync(claudeConfigPath(), '{ "mcpServers": , }');
+    stubSearch();
+
+    const code = await runMcpAdd('@acme/demo', { yes: true });
+
+    expect(code).toBe(1);
+    expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining('is not valid JSON'));
+    expect(existsSync(registryPath())).toBe(false);
+    expect(readFileSync(claudeConfigPath(), 'utf8')).toBe('{ "mcpServers": , }');
+  });
+
+  it('refuses a qualified name with a control character and prints none of it', async () => {
+    stubSearch();
+
+    const code = await runMcpAdd('@acme/\u001b[2Jdemo', { yes: true });
+
+    expect(code).toBe(1);
+    expect(printed()).not.toContain('\u001b');
+    expect(existsSync(registryPath())).toBe(false);
+  });
+
+  it('does not offer a server whose input key has a control character', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ qualifiedName: 'acme/esc', connections: [{ type: 'stdio', configSchema: { properties: { 'api\u001b[2Jkey': { type: 'string' } } } }] }), { status: 200 })));
+
+    const code = await runMcpAdd('@acme/esc', { yes: true });
+
+    expect(code).toBe(1);
+    expect(printed()).not.toContain('\u001b');
+    expect(existsSync(registryPath())).toBe(false);
+  });
+
+  it('adds a single-segment server name with no @ in its config', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ qualifiedName: 'exa', connections: [{ type: 'stdio', configSchema: {} }] }), { status: 200 })));
+
+    const code = await runMcpAdd('exa', { yes: true });
+
+    expect(code).toBe(0);
+    expect(JSON.parse(readFileSync(registryPath(), 'utf8'))).toEqual({
+      exa: { command: 'npx', args: ['-y', '@smithery/cli', 'run', 'exa'], timeout: 15 },
+    });
+  });
+
+  it('refuses an empty value for a required input and writes nothing', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ qualifiedName: 'acme/mailer', connections: [{ type: 'stdio', configSchema: { required: ['apiKey'], properties: { apiKey: { type: 'string' } } } }] }), { status: 200 })));
+
+    const code = await runMcpAdd('@acme/mailer', { yes: true, input: ['apiKey='] });
+
+    expect(code).toBe(1);
+    expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining('Required input apiKey is empty'));
+    expect(existsSync(registryPath())).toBe(false);
+  });
+
   it.skipIf(process.platform === 'win32')('with the default user scope, writes the registry and the synced Claude and Codex configs 0600', async () => {
     const code = await runMcpAdd('@acme/mailer', { yes: true, input: ['apiKey=sekret-value-123'] });
 
@@ -423,11 +499,11 @@ describe('omc mcp add', () => {
     const code = await runMcpAdd('acme', { yes: true });
 
     expect(code).toBe(1);
-    expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining('Expected a qualified server name like @owner/server'));
+    expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining('Expected a server name like exa or @owner/server'));
     expect(existsSync(registryPath())).toBe(false);
   });
 
-  it('with --scope project stops with the claude error and no Added line when claude exits 1 with stderr', async () => {
+  it.skipIf(process.platform === 'win32')('with --scope project stops with the claude error and no Added line when claude exits 1 with stderr', async () => {
     writeFileSync(join(root, 'bin', 'claude'), '#!/bin/sh\necho "project scope refused" >&2\nexit 1\n');
 
     const code = await runMcpAdd('@acme/plain', { scope: 'project', yes: true });

@@ -890,11 +890,14 @@ omc mcp add @owner/server --scope project --yes             # Claude Code projec
 
 - `--scope user` (default) adds the entry to the OMC MCP registry and syncs Claude and Codex config from it
 - `--scope project` runs `claude mcp add-json --scope project <name> <json>`; it refuses any sensitive input, because the value would go into the repository's `.mcp.json` (meant to be committed) and onto the `claude` command line (visible in `ps`). Use `--scope user` for such a server
-- The name is the server name in lowercase with dashes (`@Owner/My Server` becomes `owner-my-server`)
+- The name is the server name in lowercase with dashes (`@Owner/My Server` becomes `owner-my-server`). A name with no owner (`exa`) is used without `@`. A name, or an input key, with a control character is never offered
 - A server with inputs always runs over stdio; its input values are passed as the `--config` JSON of the Smithery CLI
 - `--input key=value` is repeatable. A missing required input, an unknown key, or a value that does not match its type (number, true/false) stops the command before anything is written
-- Sensitive input values are never printed
-- A sensitive value is stored in plain text in the entry's args, because the Smithery CLI takes `--config` only as a JSON string on its command line. The OMC registry, the Claude config and the Codex `config.toml` are written with mode `0600`, and a directory created for them with mode `0700`, so other local users cannot read the value from those files
+- Every text (string) input is sensitive by default: its value is never printed, and `--scope project` refuses it. Number and boolean inputs are not sensitive
+- A sensitive value is stored in plain text in the entry's args, because the Smithery CLI takes `--config` only as a JSON string on its command line. The OMC registry is written with mode `0600` (and a new directory with `0700`). The Claude config and the Codex `config.toml` get mode `0600` only when this command creates them: an existing file keeps its mode, and OMC does not change the mode of your existing files. When a sensitive value goes into an existing file that other local users can read, the command warns before writing; restrict that file's mode yourself
+- A name that already exists in the OMC registry, the Claude config or the Codex `config.toml` is replaced. The command names where it is and asks first; with `--yes` it still prints the warning. A hand-written `[mcp_servers.<name>]` table in `config.toml` is never overwritten, and the command then says that Codex was not synced for the entry
+- An unreadable (invalid JSON) `~/.claude.json` stops the command before anything is written. A required input with an empty value (`--input apiKey=`) is refused
+- The deployment address of a direct http server is checked once, when the server is listed or added (an SSRF filter). It does not pin the connected address or follow redirects, so Claude Code and Codex resolve the name again when they connect
 - Refused while `disableRemoteMcp` is on (`OMC_SECURITY=strict` or the config file)
 - Without `--yes`, a `y` answer is required; any other answer leaves everything unchanged and exits `1`
 

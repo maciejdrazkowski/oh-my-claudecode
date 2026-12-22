@@ -253,6 +253,63 @@ describe('smithery registry search', () => {
   });
 });
 
+describe('smithery names, inputs and skipped entries', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubDetails(details: Record<string, unknown>): void {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/servers') {
+        return new Response(JSON.stringify({ servers: [{ id: 'id-esc', qualifiedName: 'acme/esc', namespace: 'acme', slug: 'esc', useCount: 1 }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify(details), { status: 200 });
+    }));
+  }
+
+  it('leaves out a server whose input key has a control character, and reports it', async () => {
+    stubDetails({ qualifiedName: 'acme/esc', connections: [{ type: 'stdio', configSchema: { properties: { 'key\u001b[2J': { type: 'string' } } } }] });
+    const onDetailError = vi.fn();
+
+    const results = await searchSmitheryRegistry('esc', { onDetailError });
+
+    expect(results).toEqual([]);
+    expect(onDetailError).toHaveBeenCalledWith('acme/esc', expect.any(String));
+  });
+
+  it('treats every text input as sensitive and a number input as not sensitive', async () => {
+    stubDetails({ qualifiedName: 'acme/inputs', connections: [{ type: 'stdio', configSchema: { required: ['apiKey'], properties: { apiKey: { type: 'string' }, timeoutSec: { type: 'number' } } } }] });
+
+    const server = await getSmitheryServer('@acme/inputs');
+
+    expect(server?.requiredInputs.map((input) => [input.key, input.sensitive])).toEqual([['apiKey', true], ['timeoutSec', false]]);
+  });
+
+  it('passes a single-segment name to the Smithery CLI without an @', async () => {
+    stubDetails({ qualifiedName: 'exa', connections: [{ type: 'stdio', configSchema: {} }] });
+
+    const server = await getSmitheryServer('exa');
+
+    expect(server?.name).toBe('exa');
+    expect(server?.config).toEqual({ command: 'npx', args: ['-y', '@smithery/cli', 'run', 'exa'] });
+  });
+
+  it('offers a server whose search entry has no id', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname === '/servers') {
+        return new Response(JSON.stringify({ servers: [{ qualifiedName: 'acme/noid', namespace: 'acme', slug: 'noid', useCount: 1 }] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ qualifiedName: 'acme/noid', connections: [{ type: 'stdio', configSchema: {} }] }), { status: 200 });
+    }));
+
+    const results = await searchSmitheryRegistry('noid');
+
+    expect(results.map((result) => result.name)).toEqual(['acme/noid']);
+  });
+});
+
 describe('smithery server configuration', () => {
   afterEach(() => {
     vi.unstubAllGlobals();

@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'fs';
 import { homedir } from 'os';
 import { dirname, join, resolve } from 'path';
 import { isDeepStrictEqual } from 'util';
@@ -33,6 +33,8 @@ export interface UnifiedMcpRegistrySyncResult {
   claudeChanged: boolean;
   codexChanged: boolean;
   unreadablePaths: string[];
+  /** Registry names that were not written to Codex because config.toml has a hand-written table with that name. */
+  codexSkipped: string[];
 }
 
 export interface UnifiedMcpRegistryStatus {
@@ -1300,6 +1302,8 @@ export function syncUnifiedMcpRegistryTargets(
 
   let codexChanged = false;
   const currentCodexConfig = existsSync(codexConfigPath) ? readFileSync(codexConfigPath, 'utf-8') : '';
+  const codexHandWritten = parseCodexMcpServerNames(stripManagedCodexBlock(currentCodexConfig));
+  const codexSkipped = serverNames.filter((name) => codexHandWritten.has(name));
   const nextCodexConfig = syncCodexConfigToml(currentCodexConfig, registry);
   if (registryReadable && nextCodexConfig.changed) {
     ensureParentDir(codexConfigPath);
@@ -1331,6 +1335,7 @@ export function syncUnifiedMcpRegistryTargets(
       claudeChanged: cleanedSettings.changed || claudeNeedsWrite,
       codexChanged,
       unreadablePaths,
+      codexSkipped,
     },
   };
 }
@@ -1362,20 +1367,58 @@ export function addUnifiedMcpRegistryEntry(
   if (!normalized) {
     throw new Error(`MCP entry ${name} needs a command or a url. Nothing was written.`);
   }
-  const currentClaudeConfig = readJsonObject(getClaudeMcpConfigPath());
+  const claudeConfigPath = getClaudeMcpConfigPath();
+  // Refused before any write: read as {} an unreadable Claude config would drop its servers from the registry on sync.
+  if (existsSync(claudeConfigPath) && !isReadableJsonFile(claudeConfigPath)) {
+    throw new Error(`${claudeConfigPath} is not valid JSON, so the Claude config cannot be synced. Nothing was written.`);
+  }
+  const currentClaudeConfig = readJsonObject(claudeConfigPath);
   const hasClaudeServers = Object.keys(extractClaudeMcpRegistry(currentClaudeConfig)).length > 0;
+  // The legacy settings.json mcpServers bootstrap the registry the same way `omc setup` does.
+  const settings = readJsonObject(join(getClaudeConfigDir(), 'settings.json'));
   const existingPath = getUnifiedMcpRegistryPathCandidates().find((candidate) => existsSync(candidate));
   // An existing registry is written back as parsed, never normalized: normalizing would drop entries the sync
   // cannot use and this write would then erase them. A file that is not a JSON object is an error, not an empty registry.
   const registry = existingPath
     ? readRawRegistryFileStrict(existingPath)
-    : loadOrBootstrapRegistry(hasClaudeServers ? currentClaudeConfig : {}).registry;
+    : loadOrBootstrapRegistry(hasClaudeServers ? currentClaudeConfig : settings).registry;
 
   const registryPath = getUnifiedMcpRegistryPath();
   ensureParentDir(registryPath);
   writeMcpFileSync(registryPath, JSON.stringify({ ...registry, [name]: normalized }, null, 2), true);
 
-  return syncUnifiedMcpRegistryTargets({}).result;
+  return syncUnifiedMcpRegistryTargets(settings).result;
+}
+
+/** Where an entry with this name already lives, so a user-scope add can say what it replaces. */
+export function findExistingMcpServerSources(name: string): string[] {
+  const sources: string[] = [];
+  if (getUnifiedMcpRegistryEntry(name) !== undefined) {
+    sources.push('OMC MCP registry');
+  }
+  const claudeConfigPath = getClaudeMcpConfigPath();
+  const claudeServers = readJsonObject(claudeConfigPath).mcpServers;
+  if (claudeServers && typeof claudeServers === 'object' && !Array.isArray(claudeServers)
+    && Object.prototype.hasOwnProperty.call(claudeServers, name)) {
+    sources.push(`Claude config ${claudeConfigPath}`);
+  }
+  const codexConfigPath = getCodexConfigPath();
+  if (existsSync(codexConfigPath)
+    && parseCodexMcpServerNames(stripManagedCodexBlock(readFileSync(codexConfigPath, 'utf-8'))).has(name)) {
+    sources.push(`Codex config ${codexConfigPath}`);
+  }
+  return sources;
+}
+
+/** The Claude and Codex config files that other local users can read. A secret written there keeps that mode. */
+export function findWorldReadableMcpTargets(): string[] {
+  return [getClaudeMcpConfigPath(), getCodexConfigPath()].filter((path) => {
+    try {
+      return existsSync(path) && (statSync(path).mode & 0o044) !== 0;
+    } catch {
+      return false;
+    }
+  });
 }
 
 function readJsonObject(path: string): Record<string, unknown> {

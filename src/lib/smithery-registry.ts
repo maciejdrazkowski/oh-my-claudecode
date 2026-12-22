@@ -48,7 +48,6 @@ type SmitheryConfigProperty = {
   description?: string;
   default?: unknown;
   enum?: unknown[];
-  format?: string;
 };
 
 type SmitheryServerDetails = {
@@ -135,6 +134,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** True for any control character (ESC, CR, NUL and the rest of Unicode Cc): a terminal would act on it. */
+function hasControlCharacters(value: string): boolean {
+  return /\p{Cc}/u.test(value);
+}
+
 function clampLimit(limit: number | undefined): number {
   if (!limit || Number.isNaN(limit)) return 20;
   if (limit < 1) return 1;
@@ -156,15 +160,12 @@ function resolveDetailPathCandidates(entry: SmitherySearchEntry): string[] {
     if (value && !candidates.includes(value)) candidates.push(value);
   };
 
-  if (entry.namespace && entry.slug) {
-    pushUnique(`${entry.namespace}/${entry.slug}`);
-  }
-  if (entry.slug) {
-    pushUnique(entry.slug);
-  }
   const qualifiedName = entry.qualifiedName?.trim();
   if (qualifiedName) {
     pushUnique(qualifiedName.replace(/^@/, ''));
+  }
+  if (entry.namespace && entry.slug) {
+    pushUnique(`${entry.namespace}/${entry.slug}`);
   }
   return candidates;
 }
@@ -176,8 +177,10 @@ function getEntryIdentityKey(entry: SmitherySearchEntry): string | null {
   return null;
 }
 
+/** A scoped name keeps its `@`; a single-segment name is passed bare, as the Smithery CLI takes it. */
 function normalizeQualifiedName(value: string): string {
-  return value.startsWith('@') ? value : `@${value}`;
+  const bare = value.replace(/^@/, '');
+  return bare.includes('/') ? `@${bare}` : bare;
 }
 
 function scalarToString(value: unknown): string | undefined {
@@ -236,11 +239,6 @@ function getInputType(propertyType: string | undefined): SmitheryInputType {
   return 'string';
 }
 
-function isSensitiveInput(key: string, format: string | undefined): boolean {
-  if (format?.toLowerCase() === 'password') return true;
-  return /(api[_-]?key|token|secret|password)/i.test(key);
-}
-
 export function getSchemaInputs(schema: SmitheryConfigSchema | undefined): SmitheryRequiredInput[] {
   const required = new Set(schema?.required ?? []);
   const properties = schema?.properties ?? {};
@@ -258,7 +256,8 @@ export function getSchemaInputs(schema: SmitheryConfigSchema | undefined): Smith
       defaultValue: scalarToString(property.default),
       description: safeMetadataValue(property.description),
       enumValues: enumValues && enumValues.length > 0 ? enumValues : undefined,
-      sensitive: isSensitiveInput(key, property.format),
+      // Every text input is sensitive by default: its value is never printed and never written to a project file.
+      sensitive: getInputType(property.type) === 'string',
     });
   }
 
@@ -300,6 +299,8 @@ function isHttpsUrl(value: string): boolean {
 /**
  * A direct http entry only when the connection has no config inputs, its deployment address is https and passes
  * validatePublicHttpUrl; every other case is stdio.
+ * The address check runs once, when the server is added or listed. It does not pin the connected address or check
+ * redirects: Claude Code and Codex resolve the name again when they connect, outside this check.
  */
 export async function resolveSmitheryServerConfig(
   qualifiedName: string,
@@ -415,7 +416,7 @@ async function fetchServerDetailsFromEntry(
 
 /** Builds one search result, or null when the server has no usable connection. */
 export async function toSearchResult(
-  entry: SmitherySearchEntry & { id: string },
+  entry: SmitherySearchEntry,
   details: SmitheryServerDetails,
   options: { resolver?: AddressResolver } = {},
 ): Promise<SmitherySearchResult | null> {
@@ -424,6 +425,9 @@ export async function toSearchResult(
   );
   const connection = chooseConnection(details);
   if (!connection) return null;
+  // A name or an input key with a control character would reach the consent prompt, so the server is not offered.
+  const inputKeys = Object.keys(connection.configSchema?.properties ?? {});
+  if (hasControlCharacters(qualifiedName) || inputKeys.some((key) => hasControlCharacters(key))) return null;
 
   const config = await resolveSmitheryServerConfig(qualifiedName, connection, options);
   const requiredInputs = getSchemaInputs(connection.configSchema);
@@ -440,7 +444,7 @@ export async function toSearchResult(
   const useCount = entry.useCount ?? 0;
 
   return {
-    id: entry.id,
+    id: entry.id ?? qualifiedName.replace(/^@/, ''),
     name: qualifiedName.replace(/^@/, ''),
     score: entry.score,
     useCount,
@@ -511,12 +515,16 @@ export async function searchSmitheryRegistry(
     .sort((a, b) => (b.useCount ?? 0) - (a.useCount ?? 0));
 
   const seen = new Set<string>();
-  const uniqueEntries: Array<SmitherySearchEntry & { id: string }> = [];
+  const uniqueEntries: SmitherySearchEntry[] = [];
   for (const entry of entries) {
     const identity = getEntryIdentityKey(entry);
-    if (!identity || !entry.id || seen.has(identity)) continue;
+    if (!identity) {
+      options?.onDetailError?.(entry.id ?? 'unnamed entry', 'registry entry has no name');
+      continue;
+    }
+    if (seen.has(identity)) continue;
     seen.add(identity);
-    uniqueEntries.push({ ...entry, id: entry.id });
+    uniqueEntries.push(entry);
   }
 
   // Details are read in batches, in sorted order, and the search stops once `limit` results exist.
@@ -525,12 +533,21 @@ export async function searchSmitheryRegistry(
     const batch = uniqueEntries.slice(start, start + DETAIL_BATCH_SIZE);
     const settled = await Promise.all(
       batch.map(async (entry): Promise<SmitherySearchResult | null> => {
+        const identity = getEntryIdentityKey(entry) ?? 'unnamed entry';
         try {
           const details = await fetchServerDetailsFromEntry(entry, apiKey);
-          return details ? await toSearchResult(entry, details, { resolver: options?.resolver }) : null;
+          if (!details) {
+            options?.onDetailError?.(identity, 'registry returned no details');
+            return null;
+          }
+          const result = await toSearchResult(entry, details, { resolver: options?.resolver });
+          if (!result) {
+            options?.onDetailError?.(identity, 'no usable connection, or unsafe characters in its name or inputs');
+          }
+          return result;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          options?.onDetailError?.(getEntryIdentityKey(entry) ?? entry.id, message);
+          options?.onDetailError?.(identity, message);
           return null;
         }
       }),

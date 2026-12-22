@@ -62,6 +62,9 @@ const NON_PUBLIC_IPV6_RANGES: ReadonlyArray<[string, number]> = [
   ['100::', 64], // discard
   ['2001:db8::', 32], // documentation
   ['2002::', 16], // 6to4
+  ['2001::', 32], // Teredo, embeds an IPv4 address
+  ['64:ff9b:1::', 48], // local-use NAT64, embeds an IPv4 address
+  ['fec0::', 10], // site-local, deprecated by RFC 3879
   ['fc00::', 7], // unique local
   ['fe80::', 10], // link-local
   ['ff00::', 8], // multicast

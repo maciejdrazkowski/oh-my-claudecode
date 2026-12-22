@@ -212,7 +212,7 @@ describe('IPv6 non-public range coverage', () => {
     expect(validateUrlForSSRF(`https://[${host}]/api`).allowed).toBe(false);
   });
 
-  it.each(['fbff::1', 'fe00::1', 'fec0::1'])(
+  it.each(['fbff::1', 'fe00::1'])(
     'preserves an address outside the blocked prefixes: %s',
     (host) => {
       expect(validateUrlForSSRF(`https://[${host}]/api`).allowed).toBe(true);
@@ -265,10 +265,16 @@ describe('validatePublicHttpUrl', () => {
   it('rejects a name-level violation without resolving the name', async () => {
     const resolver = vi.fn(async () => ['93.184.216.34']);
 
-    const result = await validatePublicHttpUrl('http://169.254.169.254/latest/meta-data/', { resolver });
+    const result = await validatePublicHttpUrl('ftp://mcp.example.com/', { resolver });
 
     expect(result.allowed).toBe(false);
     expect(resolver).not.toHaveBeenCalled();
+  });
+
+  it.each(['fec0::1', '2001:0:4136:e378:8000:63bf:3fff:fdd2', '64:ff9b:1::1'])('rejects a name that resolves to %s', async (address) => {
+    const result = await validatePublicHttpUrl('https://mcp.example.com/mcp', { resolver: async () => [address] });
+
+    expect(result.allowed).toBe(false);
   });
 
   it('rejects a name that resolves to a private address', async () => {
