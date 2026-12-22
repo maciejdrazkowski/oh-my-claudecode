@@ -197,13 +197,14 @@ describe('smithery registry search', () => {
   });
 
   it('tries the next candidate path after a 404', async () => {
-    stubRegistryEntries([entry('demo', 1)], (path) => (
+    // Candidates are the qualified name, then namespace/slug; the second one is `other/demo` here.
+    stubRegistryEntries([{ ...entry('demo', 1), namespace: 'other' }], (path) => (
       path === 'acme/demo' ? new Response('', { status: 404 }) : new Response(JSON.stringify(detailsFor(path)), { status: 200 })
     ));
 
     const results = await searchSmitheryRegistry('demo');
 
-    expect(results.map((result) => result.name)).toEqual(['demo']);
+    expect(results.map((result) => result.name)).toEqual(['other/demo']);
   });
 
   it('reports a host error message, cleaned of control characters, to onDetailError and skips the entry', async () => {
@@ -292,7 +293,7 @@ describe('smithery names, inputs and skipped entries', () => {
     const server = await getSmitheryServer('exa');
 
     expect(server?.name).toBe('exa');
-    expect(server?.config).toEqual({ command: 'npx', args: ['-y', '@smithery/cli', 'run', 'exa'] });
+    expect(server?.config).toEqual({ command: 'npx', args: ['-y', '@smithery/cli', 'run', 'exa', '--config', '{}'] });
   });
 
   it('offers a server whose search entry has no id', async () => {

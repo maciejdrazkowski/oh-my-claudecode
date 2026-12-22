@@ -347,7 +347,7 @@ describe('omc mcp add', () => {
 
     expect(code).toBe(0);
     expect(JSON.parse(readFileSync(registryPath(), 'utf8'))).toEqual({
-      exa: { command: 'npx', args: ['-y', '@smithery/cli', 'run', 'exa'], timeout: 15 },
+      exa: { command: 'npx', args: ['-y', '@smithery/cli', 'run', 'exa', '--config', '{}'], timeout: 15 },
     });
   });
 
@@ -446,7 +446,7 @@ describe('omc mcp add', () => {
 
     expect(code).toBe(1);
     expect(confirm).toHaveBeenCalledWith(expect.stringContaining('Replace existing entry acme-plain'));
-    expect(printed()).toContain('replaces existing entry acme-plain');
+    expect(printed()).toContain('adding it replaces that entry');
     expect(JSON.parse(readFileSync(registryPath(), 'utf8'))).toEqual({ 'acme-plain': { command: 'hand-tuned', timeout: 99 } });
   });
 
@@ -457,7 +457,7 @@ describe('omc mcp add', () => {
     const code = await runMcpAdd('@acme/plain', { yes: true });
 
     expect(code).toBe(0);
-    expect(printed()).toContain('replaces existing entry acme-plain');
+    expect(printed()).toContain('adding it replaces that entry');
     expect(printed()).toContain('Replaced acme-plain in the OMC MCP registry');
     expect(JSON.parse(readFileSync(registryPath(), 'utf8'))).toEqual({ 'acme-plain': { ...plainConfig, timeout: 15 } });
   });
@@ -496,10 +496,14 @@ describe('omc mcp add', () => {
   });
 
   it('refuses a name that is not owner/server before any lookup', async () => {
-    const code = await runMcpAdd('acme', { yes: true });
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    const code = await runMcpAdd('acme/plain/extra', { yes: true });
 
     expect(code).toBe(1);
     expect(errorSpy).toHaveBeenLastCalledWith(expect.stringContaining('Expected a server name like exa or @owner/server'));
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(existsSync(registryPath())).toBe(false);
   });
 
