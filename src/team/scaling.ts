@@ -32,7 +32,8 @@ import {
   type WorkerBinaryAttestation,
 } from "./binary-attestation.js";
 import { CANONICAL_TEAM_ROLES } from "../shared/types.js";
-import type { CanonicalTeamRole } from "../shared/types.js";
+import type { CanonicalTeamRole, CliHome } from "../shared/types.js";
+import { cliHomeEnv } from "./stage-router.js";
 import { normalizeDelegationRole } from "../features/delegation-routing/types.js";
 import { routeTaskToRole } from "./role-router.js";
 import {
@@ -984,7 +985,11 @@ export async function scaleUpOwned(
                 }
               }
               if (cleaned) cleanedWorktrees.add(worker.name);
-              if (!cleaned || existsSync(worker.worktree_path))
+              if (
+                !cleaned ||
+                (worker.worktree_created === true &&
+                  existsSync(worker.worktree_path))
+              )
                 cleanupFailures.push(
                   `${worker.name}:worktree:${worker.worktree_path}`,
                 );
@@ -1012,7 +1017,7 @@ export async function scaleUpOwned(
                 /* retry */
               }
             }
-            if (!cleaned || existsSync(pending.path))
+            if (!cleaned || (pending.created && existsSync(pending.path)))
               cleanupFailures.push(
                 `${pending.workerName}:pending-worktree:${pending.path}`,
               );
@@ -1250,6 +1255,7 @@ export async function scaleUpOwned(
               ? resolvedRoute
               : undefined;
           let workerReasoningEffort: string | undefined;
+          let workerCliHome: CliHome | undefined;
           if (routedPair) {
             const { primary } = routedPair;
             const primaryProvider = primary.provider as CliAgentType;
@@ -1257,6 +1263,7 @@ export async function scaleUpOwned(
               workerAgentType = primaryProvider;
               workerModel = primary.model;
               workerReasoningEffort = primary.reasoningEffort;
+              workerCliHome = primary.cliHome;
             }
             if (!workerModel) {
               const modelEnv =
@@ -1305,16 +1312,19 @@ export async function scaleUpOwned(
           await mkdir(workerDirPath, { recursive: true });
           let worktree: ReturnType<typeof ensureWorkerWorktree> = null;
           if (worktreeMode !== "disabled") {
+            const worktreePath = join(
+              getOmcRoot(leaderCwd),
+              "team",
+              sanitized,
+              "worktrees",
+              workerName,
+            );
+            // A path that already exists was not made by this scale-up: when
+            // ensureWorkerWorktree refuses it, rollback must not remove it.
             const pending = {
               workerName,
-              created: true,
-              path: join(
-                getOmcRoot(leaderCwd),
-                "team",
-                sanitized,
-                "worktrees",
-                workerName,
-              ),
+              created: !existsSync(worktreePath),
+              path: worktreePath,
             };
             pendingWorktrees.push(pending);
             worktree = ensureWorkerWorktree(sanitized, workerName, leaderCwd, {
@@ -1385,6 +1395,7 @@ export async function scaleUpOwned(
             assigned_tasks: [],
             worker_cli: launchDescriptor.provider,
             launch_descriptor: launchDescriptor,
+            ...(workerCliHome ? { cli_home: workerCliHome } : {}),
             operational_state: "starting",
             working_dir: workerCwd,
             team_state_root: teamStateRoot,
@@ -1426,6 +1437,7 @@ export async function scaleUpOwned(
               withPrFlowEnv(env, config.pr_flow_base_branch),
               canonical && hasExplicitOwnedRole ? canonical : undefined,
             ),
+            ...cliHomeEnv(workerCliHome),
             OMC_TEAM_STATE_ROOT: teamStateRoot,
             OMC_TEAM_LEADER_CWD: leaderCwd,
             ...(worktree
@@ -1582,6 +1594,7 @@ export async function scaleUpOwned(
             assigned_tasks: [],
             worker_cli: launchDescriptor.provider,
             launch_descriptor: launchDescriptor,
+            ...(workerCliHome ? { cli_home: workerCliHome } : {}),
             operational_state: "active",
             pane_id: paneId,
             launch_attempt_id: startupContext.attempt.attempt_id,
@@ -2522,16 +2535,21 @@ export async function scaleDownOwned(
           ? await getOwnedWorkerLiveness(initialOwnership)
           : "unknown";
         let paneOwnership: WorkerPaneOwnership | null = null;
-        if (initialPaneLiveness !== "dead") {
+        // A dead Herdr agent does not prove its tab is closed (the agent
+        // inventory lists live agents only), so its pane is adopted too. For a
+        // dead agent a refused adoption is not a failure: the tab may be gone.
+        const herdrPane =
+          providerForTeamTarget(config.tmux_session, paneId) === "herdr";
+        if (initialPaneLiveness !== "dead" || herdrPane) {
           const ownershipResult = await adoptWorkerPaneOwnership(
             workerPaneOwnershipInput(config, worker.name, paneId),
           );
-          if (!ownershipResult.ok) {
+          if (!ownershipResult.ok && initialPaneLiveness !== "dead") {
             const reason = `pane_cleanup_failed:${worker.name}:${ownershipResult.reason}`;
             await markScaleDownFailed(reason);
             return { ok: false, error: reason };
           }
-          paneOwnership = ownershipResult.ownership;
+          if (ownershipResult.ok) paneOwnership = ownershipResult.ownership;
         }
         // Opt-in tree kill: read once more before the provider is ended, for what the worker started after the read before the drain request.
         const earlyPaneTree = earlyPaneTrees.get(worker.name);
