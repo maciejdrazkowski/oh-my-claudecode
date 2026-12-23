@@ -738,7 +738,7 @@ describe.skipIf(process.platform === 'win32')('provider proxy', () => {
     const granted = await call(c, { headers: { authorization: `Bearer ${token}` } });
     expect(granted.status).toBe(200);
     expect(fake.requests[0].headers.authorization).toBe(`Bearer ${PLACEHOLDER_KEY}`);
-    await waitFor(() => readFileSync(join(c.stateDir, 'proxy.log'), 'utf8').includes('status=200 attempts='));
+    expect(await waitFor(() => readFileSync(join(c.stateDir, 'proxy.log'), 'utf8').includes('status=200 attempts='))).toBe(true);
     const pid = proxyPid(c);
     const texts = [readFileSync(`/proc/${pid}/cmdline`, 'utf8')];
     for (const name of ['proxy.log', 'counters.json', 'server.out']) texts.push(readFileSync(join(c.stateDir, name), 'utf8'));
@@ -1032,7 +1032,7 @@ describe.skipIf(process.platform === 'win32')('provider proxy', () => {
     expect(statSync(recordFile).mode & 0o777).toBe(0o600);
     const cmdline = readFileSync(`/proc/${proxyPid(c)}/cmdline`, 'utf8');
     expect(cmdline).toContain(recordFile);
-    await waitFor(() => readFileSync(join(c.stateDir, 'proxy.log'), 'utf8').includes('GET /v1/models wait='));
+    expect(await waitFor(() => readFileSync(join(c.stateDir, 'proxy.log'), 'utf8').includes('GET /v1/models wait='))).toBe(true);
     const texts = [cmdline, readFileSync(recordFile, 'utf8'), readFileSync(join(c.stateDir, 'proxy.log'), 'utf8')];
     for (const secret of [PLACEHOLDER_KEY, CLIENT_CREDENTIAL]) {
       for (const text of texts) expect(text).not.toContain(secret);
