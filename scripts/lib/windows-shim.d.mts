@@ -13,6 +13,12 @@ export interface CommandInvocationOptions {
 export function binScriptOf(shim: string): string | null;
 
 /**
+ * The package bin file a .cmd or .bat shim starts, of any kind, or null: the node script when the shim names one, else the first
+ * package bin it names (a native program such as bin/tool.exe).
+ */
+export function packageBinOf(shim: string): string | null;
+
+/**
  * How spawn starts a program with its arguments on this platform. Throws, before anything starts, when a .cmd or .bat path or
  * argument holds a character cmd.exe would read.
  */

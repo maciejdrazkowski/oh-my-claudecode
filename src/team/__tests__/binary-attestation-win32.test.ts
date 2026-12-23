@@ -7,6 +7,7 @@ import {
   attestBinary,
   BinaryAttestationRefusedError,
   verifyAttestation,
+  type WindowsAttestedBinary,
   type WorkerBinaryAttestation,
 } from '../binary-attestation.js';
 
@@ -42,6 +43,34 @@ function npmShimFixture(): { shim: string; script: string } {
   const shim = join(root, 'codex.cmd');
   writeFileSync(shim, npmShimText());
   return { shim, script };
+}
+
+// The shape npm writes for a package whose bin is a native program: the .cmd shim starts the .exe beside it.
+function npmNativeShimFixture(): { shim: string; bin: string } {
+  const root = tempRoot();
+  const pkg = join(root, 'node_modules', '@anthropic-ai', 'claude-code');
+  mkdirSync(join(pkg, 'bin'), { recursive: true });
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@anthropic-ai/claude-code', bin: { claude: 'bin/claude.exe' } }));
+  const bin = join(pkg, 'bin', 'claude.exe');
+  writeFileSync(bin, CONTENT);
+  const shim = join(root, 'claude.cmd');
+  writeFileSync(shim, npmNativeShimText());
+  return { shim, bin };
+}
+
+function npmNativeShimText(): string {
+  return [
+    '@ECHO off',
+    'GOTO start',
+    ':find_dp0',
+    'SET dp0=%~dp0',
+    'EXIT /b',
+    ':start',
+    'SETLOCAL',
+    'CALL :find_dp0',
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"  %*',
+    '',
+  ].join('\r\n');
 }
 
 function npmShimText(): string {
@@ -133,7 +162,7 @@ describe.skipIf(process.platform !== 'win32')('Windows binary attestation on a r
       ino: expect.any(String),
       size: String(Buffer.byteLength(npmShimText())),
       sha256: createHash('sha256').update(npmShimText()).digest('hex'),
-      script: {
+      bin: {
         realpath: realpathSync.native(script),
         dev: expect.any(String),
         ino: expect.any(String),
@@ -144,11 +173,48 @@ describe.skipIf(process.platform !== 'win32')('Windows binary attestation on a r
     expect(refusalCode(attestation)).toBeUndefined();
   });
 
+  it('attests a npm .cmd shim whose package bin is a native .exe, with the identity and content of that .exe', () => {
+    const { shim, bin } = npmNativeShimFixture();
+    const attestation = attestBinary(shim);
+    expect(attestation).toEqual({
+      status: 'attested_identity',
+      path: shim,
+      realpath: realpathSync.native(shim),
+      dev: expect.any(String),
+      ino: expect.any(String),
+      size: String(Buffer.byteLength(npmNativeShimText())),
+      sha256: createHash('sha256').update(npmNativeShimText()).digest('hex'),
+      bin: {
+        realpath: realpathSync.native(bin),
+        dev: expect.any(String),
+        ino: expect.any(String),
+        size: String(Buffer.byteLength(CONTENT)),
+        sha256: createHash('sha256').update(CONTENT).digest('hex'),
+      },
+    });
+    expect(refusalCode(attestation)).toBeUndefined();
+  });
+
+  it('refuses a native package bin replaced by a file of the same size as binary_replaced', () => {
+    const { shim, bin } = npmNativeShimFixture();
+    const attestation = attestBinary(shim);
+    writeFileSync(bin, 'MZ-fixture-two');
+    expect(refusalCode(attestation)).toBe('binary_replaced');
+  });
+
   it('refuses a package bin script rewritten to the same size as binary_replaced', () => {
     const { shim, script } = npmShimFixture();
     const attestation = attestBinary(shim);
     writeFileSync(script, SCRIPT_REWRITTEN);
     expect(refusalCode(attestation)).toBe('binary_replaced');
+  });
+
+  it('refuses a record without a bin, written before the bin was attested, as binary_replaced', () => {
+    const { shim } = npmShimFixture();
+    const attestation = attestBinary(shim) as WindowsAttestedBinary;
+    const legacy: Partial<WindowsAttestedBinary> = { ...attestation };
+    delete legacy.bin;
+    expect(refusalCode(legacy as WindowsAttestedBinary)).toBe('binary_replaced');
   });
 
   it('refuses a shim rewritten as binary_replaced even when its script is unchanged', () => {

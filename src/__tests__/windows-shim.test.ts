@@ -21,6 +21,7 @@ interface StarterModule {
     options?: { platform?: NodeJS.Platform; comspec?: string },
   ): Invocation;
   binScriptOf(shim: string): string | null;
+  packageBinOf(shim: string): string | null;
 }
 
 let starter: StarterModule;
@@ -200,6 +201,12 @@ describe('commandInvocation for a package bin shim on Windows', () => {
   it('reads the bin script a shim names through binScriptOf', () => {
     const { shim, script } = installBin(base, { name: 'prettier', bin: { prettier: './bin/prettier.cjs' } });
     expect(starter.binScriptOf(shim)).toBe(script);
+  });
+
+  it('reads the native bin a shim names through packageBinOf, where binScriptOf finds no script', () => {
+    const { shim, script } = installBin(base, { name: 'tool', bin: { tool: './bin/tool.exe' } }, 'bin/tool.exe', 'MZ-native\n');
+    expect(starter.packageBinOf(shim)).toBe(script);
+    expect(starter.binScriptOf(shim)).toBeNull();
   });
 });
 

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   dsclGroupMembership,
   dsclPairs,
+  dsclSearchPathIsLocal,
   getentGroupMembers,
   getentPrimaryUsers,
   nsswitchLocalOnly,
@@ -62,9 +63,11 @@ const NSSWITCH_LOCAL = 'passwd: files systemd\ngroup:  files systemd\nshadow: fi
 // Output of `dscl . -list /Groups PrimaryGroupID`, `dscl . -read /Groups/staff` and `dscl . -list /Users PrimaryGroupID`,
 // in the layout dscl prints on macOS. The records are written from that layout, not copied from a Mac, and the names are invented.
 const DSCL_GROUPS = ['admin                 80', 'staff                 20', 'nobody                -2', '_lpadmin              26', ''].join('\n');
+// GroupMembers holds one GeneratedUID per member: alice and bob.
 const DSCL_STAFF = [
   'AppleMetaNodeLocation: /Local/Default',
   'GeneratedUID: 6A1B9C2E-0000-0000-0000-000000000014',
+  'GroupMembers: 6A1B9C2E-0000-0000-0000-000000000101 6A1B9C2E-0000-0000-0000-000000000102',
   'GroupMembership: alice',
   '\tbob',
   'Password: *',
@@ -74,7 +77,8 @@ const DSCL_STAFF = [
   'RecordType: dsRecTypeStandard:Groups',
   '',
 ].join('\n');
-const DSCL_STAFF_WITHOUT_BOB = DSCL_STAFF.replace('\tbob\n', '');
+// Bob removed from both the names and the GeneratedUIDs, as the record reads when bob is not in the group.
+const DSCL_STAFF_WITHOUT_BOB = DSCL_STAFF.replace('\tbob\n', '').replace(' 6A1B9C2E-0000-0000-0000-000000000102', '');
 const DSCL_USERS = ['dave                  20', 'root                  0', 'nobody                -2', ''].join('\n');
 
 function darwinAnswers(overrides: Record<string, string> = {}): Record<string, string> {
@@ -85,6 +89,7 @@ function darwinAnswers(overrides: Record<string, string> = {}): Record<string, s
     '/Search -read /Groups/staff': DSCL_STAFF,
     '. -list /Users PrimaryGroupID': DSCL_USERS,
     '/Search -list /Users PrimaryGroupID': DSCL_USERS,
+    '-read / CSPSearchPath': 'CSPSearchPath: /Local/Default\n /BSD/local\n',
     ...overrides,
   };
 }
@@ -167,6 +172,21 @@ describe('dscl parsers on saved output', () => {
   it('refuses a record with NestedGroups, since its members are groups', () => {
     expect(() => dsclGroupMembership(`NestedGroups: 6A1B9C2E\n${DSCL_STAFF}`)).toThrow('group has nested groups');
   });
+
+  it('refuses a GeneratedUID in GroupMembers that has no name in GroupMembership', () => {
+    expect(() => dsclGroupMembership(DSCL_STAFF.replace('\tbob\n', ''))).toThrow('group has a member without a name');
+    expect(() => dsclGroupMembership('GroupMembers: 6A1B9C2E-0000-0000-0000-000000000101\n')).toThrow(
+      'group has a member without a name',
+    );
+  });
+
+  it('reads the search path, and accepts only the local nodes', () => {
+    expect(dsclSearchPathIsLocal('CSPSearchPath: /Local/Default\n /BSD/local\n')).toBe(true);
+    expect(dsclSearchPathIsLocal('CSPSearchPath: /Local/Default\n /BSD/local\n /Active Directory/CORP\n')).toBe(false);
+    expect(dsclSearchPathIsLocal('CSPSearchPath: /Local/Default /LDAPv3/ldap.example.com\n')).toBe(false);
+    expect(dsclSearchPathIsLocal('CSPSearchPath:\n')).toBe(false);
+    expect(dsclSearchPathIsLocal('')).toBe(false);
+  });
 });
 
 describe('unixGroupMemberNames on Linux, from the saved output', () => {
@@ -196,6 +216,22 @@ describe('unixGroupMemberNames on Linux, from the saved output', () => {
     fake.nsswitch = NSSWITCH_LOCAL;
     fake.run = linuxAnswers();
     expect(unixGroupMemberNames(30n)).toBeNull();
+  });
+
+  it('refuses when initgroups is read from a directory service, as glibc would read the list from there', () => {
+    onPlatform('linux');
+    fake.nsswitch = `${NSSWITCH_LOCAL}initgroups: files sss\n`;
+    fake.run = linuxAnswers();
+    expect(unixGroupMemberNames(20n)).toBeNull();
+  });
+
+  it('accepts an initgroups line that reads local sources only, and refuses two such lines', () => {
+    onPlatform('linux');
+    fake.nsswitch = `${NSSWITCH_LOCAL}initgroups: files systemd\n`;
+    fake.run = linuxAnswers();
+    expect(unixGroupMemberNames(20n)).toEqual(['alice', 'bob']);
+    fake.nsswitch = `${NSSWITCH_LOCAL}initgroups: files\ninitgroups: files\n`;
+    expect(unixGroupMemberNames(20n)).toBeNull();
   });
 
   it('refuses when a lookup command fails', () => {
@@ -241,6 +277,27 @@ describe('unixGroupMemberNames on macOS, from the saved output', () => {
   it('refuses a group record with NestedGroups', () => {
     onPlatform('darwin');
     fake.run = answering(darwinAnswers({ '. -read /Groups/staff': `NestedGroups: 6A1B9C2E\n${DSCL_STAFF}` }));
+    expect(unixGroupMemberNames(20n)).toBeNull();
+  });
+
+  it('refuses a group whose member is named only by GeneratedUID', () => {
+    onPlatform('darwin');
+    const record = DSCL_STAFF.replace('\tbob\n', '');
+    fake.run = answering(darwinAnswers({ '. -read /Groups/staff': record, '/Search -read /Groups/staff': record }));
+    expect(unixGroupMemberNames(20n)).toBeNull();
+  });
+
+  it('refuses a search path that holds a directory node, since its accounts are not listed locally', () => {
+    onPlatform('darwin');
+    fake.run = answering(
+      darwinAnswers({ '-read / CSPSearchPath': 'CSPSearchPath: /Local/Default\n /BSD/local\n /Active Directory/CORP\n' }),
+    );
+    expect(unixGroupMemberNames(20n)).toBeNull();
+  });
+
+  it('refuses a search path that does not name its nodes', () => {
+    onPlatform('darwin');
+    fake.run = answering(darwinAnswers({ '-read / CSPSearchPath': '' }));
     expect(unixGroupMemberNames(20n)).toBeNull();
   });
 

@@ -70,19 +70,34 @@ function isNodeScript(file) {
   }
 }
 
-/** The package bin script a .cmd shim starts, or null. A shim can name other files (node.exe), so every target is tried. */
-export function binScriptOf(shim) {
+// Every package bin file a .cmd shim names, in the order the shim names them. A shim can name other files (node.exe), which are left out.
+function shimPackageBins(shim) {
   let text;
   try {
     text = readRegularFile(shim);
   } catch {
-    return null;
+    return [];
   }
+  const bins = [];
   for (const match of text.matchAll(SHIM_TARGET)) {
     const file = resolve(dirname(shim), ...match[1].split('\\'));
-    if (existsSync(file) && isPackageBin(file) && isNodeScript(file)) return file;
+    if (existsSync(file) && isPackageBin(file)) bins.push(file);
   }
-  return null;
+  return bins;
+}
+
+/** The package bin script a .cmd shim starts, or null. */
+export function binScriptOf(shim) {
+  return shimPackageBins(shim).find(isNodeScript) ?? null;
+}
+
+/**
+ * The package bin file a .cmd shim starts, of any kind, or null: the node script when the shim names one, else the first package
+ * bin it names (a native program such as bin/tool.exe).
+ */
+export function packageBinOf(shim) {
+  const bins = shimPackageBins(shim);
+  return bins.find(isNodeScript) ?? bins[0] ?? null;
 }
 
 // One argument for cmd.exe. Inside double quotes cmd.exe reads & | < > ( ) ^ and spaces as text, so the argument is only quoted.

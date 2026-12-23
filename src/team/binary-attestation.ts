@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import { closeSync, lstatSync, openSync, readlinkSync, readSync, realpathSync, statSync, type BigIntStats } from 'fs';
 import { userInfo } from 'os';
 import { dirname, isAbsolute, resolve, sep } from 'path';
-import { binScriptOf } from '../../scripts/lib/windows-shim.mjs';
+import { packageBinOf } from '../../scripts/lib/windows-shim.mjs';
 import { unixGroupMemberNames } from './unix-group-members.js';
 
 /**
@@ -13,7 +13,7 @@ import { unixGroupMemberNames } from './unix-group-members.js';
  * links the launch path passes through, and who can change each of them, then
  * re-checks that identity before each worker spawn. On Windows, where owners and
  * modes are not read, it records the realpath, dev:ino and SHA-256 instead, and
- * for a .cmd or .bat shim also the package bin script the shim starts.
+ * for a .cmd or .bat shim also the package bin file the shim starts (a script or a native program).
  * Gated by OMC_WORKER_BINARY_ATTEST=1.
  */
 
@@ -61,13 +61,13 @@ export interface WindowsFileIdentity {
 
 /**
  * Windows: the owner and ACL are not read, so this attests only the identity and content of the file. A .cmd or .bat
- * shim also has the identity and content of the package bin script it starts (`script`): a shim that is unchanged
- * while its script is replaced would start new code. It does not show who may write the directories above it.
+ * shim also has the identity and content of the package bin file it starts (`bin`): a shim that is unchanged while its
+ * bin is replaced would start new code. It does not show who may write the directories above it.
  */
 export interface WindowsAttestedBinary extends WindowsFileIdentity {
   status: 'attested_identity';
   path: string;
-  script?: WindowsFileIdentity;
+  bin?: WindowsFileIdentity;
 }
 
 export type WorkerBinaryAttestation = AttestedBinary | WindowsAttestedBinary;
@@ -227,11 +227,10 @@ function attestWindowsBinary(binaryPath: string): WindowsAttestedBinary {
   const identity = windowsFileIdentity(binaryPath);
   const attestation: WindowsAttestedBinary = { status: 'attested_identity', path: binaryPath, ...identity };
   if (!COMMAND_FILE.test(identity.realpath)) return attestation;
-  // npm writes a .cmd shim for every package bin. A shim that names no package bin script is refused: nothing else
-  // is known to start.
-  const script = binScriptOf(identity.realpath);
-  if (script === null) refuse('shim_unrecognized');
-  return { ...attestation, script: windowsFileIdentity(script) };
+  // npm writes a .cmd shim for every package bin. A shim that names no package bin is refused: nothing else is known to start.
+  const bin = packageBinOf(identity.realpath);
+  if (bin === null) refuse('shim_unrecognized');
+  return { ...attestation, bin: windowsFileIdentity(bin) };
 }
 
 function windowsFileIdentity(path: string): WindowsFileIdentity {
@@ -283,7 +282,7 @@ export function verifyAttestation(attestation: WorkerBinaryAttestation): void {
 
   if (attestation.status === 'attested_identity') {
     if (fresh.status !== 'attested_identity') refuse('binary_replaced');
-    if (!sameWindowsFile(fresh, attestation) || !sameWindowsFile(fresh.script, attestation.script)) {
+    if (!sameWindowsFile(fresh, attestation) || !sameWindowsFile(fresh.bin, attestation.bin)) {
       refuse('binary_replaced');
     }
     return;
@@ -321,7 +320,7 @@ export function isWorkerBinaryAttestation(value: unknown): value is WorkerBinary
   if (record.status === 'attested_identity') {
     return typeof record.path === 'string'
       && isWindowsFileIdentity(record)
-      && (record.script === undefined || isWindowsFileIdentity(record.script));
+      && (record.bin === undefined || isWindowsFileIdentity(record.bin));
   }
   return record.status === 'attested'
     && typeof record.path === 'string'
