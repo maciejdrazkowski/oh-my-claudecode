@@ -1149,16 +1149,25 @@ describe('model-contract', () => {
       expect(validated.binary_attestation).toEqual(attestation);
     });
 
-    it('preserves a skipped_platform attestation through validation', () => {
+    it('preserves a Windows attested_identity attestation through validation', () => {
+      const windowsAttestation = {
+        status: 'attested_identity' as const,
+        path: 'C:\\tools\\codex.exe',
+        realpath: 'C:\\tools\\codex.exe',
+        dev: '1',
+        ino: '2',
+        size: '16',
+        sha256: 'ab',
+      };
       const validated = validateWorkerLaunchDescriptor({
         schema_version: 1,
         provider: 'codex',
         model: null,
         binary: 'C:\\bin\\codex.exe',
         args: [],
-        binary_attestation: { status: 'skipped_platform' },
+        binary_attestation: windowsAttestation,
       });
-      expect(validated.binary_attestation).toEqual({ status: 'skipped_platform' });
+      expect(validated.binary_attestation).toEqual(windowsAttestation);
     });
 
     it('rejects a malformed attestation', () => {

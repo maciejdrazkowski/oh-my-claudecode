@@ -2979,18 +2979,27 @@ describe('worker launch acknowledgement', () => {
       SystemRoot: 'C:\\Windows',
       USERPROFILE: 'C:\\Users\\provider',
     };
+    const windowsAttestation = {
+      status: 'attested_identity' as const,
+      path: 'C:\\tools\\codex.exe',
+      realpath: 'C:\\tools\\codex.exe',
+      dev: '1',
+      ino: '2',
+      size: '16',
+      sha256: 'ab',
+    };
     const materialized = await materializeWorkerLaunchTransport({
       attempt: launchAttempt,
       providerArgv: ['codex'],
       cwd,
       platform: 'win32',
-      binaryAttestation: { status: 'skipped_platform' },
+      binaryAttestation: windowsAttestation,
     });
     const consumed = await readAndConsumeWorkerLaunchDescriptor(materialized.bootstrapDescriptorPath, 'win32') as WorkerLaunchBootstrapSpec;
     const invocation = buildWindowsSupervisorInvocation(consumed, baselineEnv);
     if (!invocation.stdinPayload) throw new Error('worker_launch_test_supervisor_payload_missing');
     const payload = JSON.parse(invocation.stdinPayload) as { canonical_json: string; authority_digest: string };
-    expect(JSON.parse(payload.canonical_json)).toMatchObject({ binary_attestation: { status: 'skipped_platform' } });
+    expect(JSON.parse(payload.canonical_json)).toMatchObject({ binary_attestation: windowsAttestation });
     expect(createHash('sha256').update(payload.canonical_json, 'utf8').digest('hex')).toBe(payload.authority_digest);
     await expect(cleanupWorkerLaunchTransport(launchAttempt, 'windows_attested_descriptor_round_trip')).resolves.toBe(true);
   });

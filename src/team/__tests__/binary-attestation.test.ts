@@ -1,6 +1,7 @@
-import { describe, it, expect, afterEach } from 'vitest';
-import { chmodSync, chownSync, linkSync, mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'fs';
-import { tmpdir } from 'os';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { createHash } from 'crypto';
+import { chmodSync, chownSync, linkSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'fs';
+import { tmpdir, userInfo } from 'os';
 import { join } from 'path';
 import {
   assertWorkerBinaryAttested,
@@ -13,6 +14,17 @@ import {
   verifyAttestation,
   type WorkerBinaryAttestation,
 } from '../binary-attestation.js';
+
+// The group member lists are read from the host; a fixed list makes the shared-group cases decide the same way everywhere.
+const groupOverride = vi.hoisted(() => ({ fixed: false, members: null as string[] | null }));
+
+vi.mock('../unix-group-members.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../unix-group-members.js')>();
+  return {
+    ...actual,
+    unixGroupMemberNames: (gid: bigint) => (groupOverride.fixed ? groupOverride.members : actual.unixGroupMemberNames(gid)),
+  };
+});
 
 const roots: string[] = [];
 
@@ -45,6 +57,8 @@ function refusalCode(run: () => unknown): string | undefined {
 }
 
 afterEach(() => {
+  groupOverride.fixed = false;
+  groupOverride.members = null;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -253,10 +267,30 @@ describe.skipIf(process.platform === 'win32')('attestBinary', () => {
     expect(refusalCode(() => attestBinary(binary))).toBe('file_writable_by_others');
   });
 
-  it.skipIf(canChownToSharedGroup === undefined)('refuses a 0775 ancestor owned by the user whose group is not the user private group', () => {
+  it.skipIf(canChownToSharedGroup === undefined)('refuses a 0775 ancestor whose group has another member', () => {
     const { dir, binary } = fixture();
     chownSync(dir, -1, canChownToSharedGroup as number);
     chmodSync(dir, 0o775);
+    groupOverride.fixed = true;
+    groupOverride.members = [userInfo().username, 'someone-else'];
+    expect(refusalCode(() => attestBinary(binary))).toBe('ancestor_writable');
+  });
+
+  it.skipIf(canChownToSharedGroup === undefined)('accepts a 0775 ancestor whose group holds only the current user and root', () => {
+    const { dir, binary } = fixture();
+    chownSync(dir, -1, canChownToSharedGroup as number);
+    chmodSync(dir, 0o775);
+    groupOverride.fixed = true;
+    groupOverride.members = [userInfo().username, 'root'];
+    expect(refusalCode(() => attestBinary(binary))).toBeUndefined();
+  });
+
+  it.skipIf(canChownToSharedGroup === undefined)('refuses a 0775 ancestor whose group members cannot be read', () => {
+    const { dir, binary } = fixture();
+    chownSync(dir, -1, canChownToSharedGroup as number);
+    chmodSync(dir, 0o775);
+    groupOverride.fixed = true;
+    groupOverride.members = null;
     expect(refusalCode(() => attestBinary(binary))).toBe('ancestor_writable');
   });
 
@@ -274,7 +308,10 @@ describe.skipIf(process.platform === 'win32')('attestBinary', () => {
   });
 
   it('validates stored attestation payloads', () => {
-    expect(isWorkerBinaryAttestation({ status: 'skipped_platform' })).toBe(true);
+    expect(isWorkerBinaryAttestation({ status: 'attested_identity', path: 'C:\\x\\codex.exe', realpath: 'C:\\x\\codex.exe',
+      dev: '1', ino: '2', size: '3', sha256: 'ab' })).toBe(true);
+    expect(isWorkerBinaryAttestation({ status: 'attested_identity', path: '/x', realpath: '/x', dev: '1', ino: '2', size: '3' })).toBe(false);
+    expect(isWorkerBinaryAttestation({ status: 'skipped_platform' })).toBe(false);
     expect(isWorkerBinaryAttestation({ status: 'attested', path: '/x', realpath: '/x', dev: '1', ino: '2', uid: 1,
       mode: 493, size: '3', mtimeNs: '4', chain: [{ path: '/', dev: '1', ino: '2' }] })).toBe(true);
     expect(isWorkerBinaryAttestation({ status: 'attested', path: '/x' })).toBe(false);
@@ -315,12 +352,21 @@ describe('isWritableAncestor', () => {
     expect(isWritableAncestor({ mode: 0o41777n, gid: 50n }, uid)).toBe(false);
   });
 
+  it('accepts a 0775 directory whose group the predicate trusts, and refuses it when the predicate does not', () => {
+    expect(isWritableAncestor({ mode: 0o40775n, gid: 50n }, uid, () => true)).toBe(false);
+    expect(isWritableAncestor({ mode: 0o40775n, gid: 50n }, uid, () => false)).toBe(true);
+  });
+
+  it('does not consult the predicate for a world-writable directory', () => {
+    expect(isWritableAncestor({ mode: 0o40777n, gid: 50n }, uid, () => true)).toBe(true);
+  });
+
   it('accepts a 0755 directory', () => {
     expect(isWritableAncestor({ mode: 0o40755n, gid: 50n }, uid)).toBe(false);
   });
 });
 
-describe('Windows attestation skip', () => {
+describe('Windows attestation identity (platform faked)', () => {
   const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
   const previousSwitch = process.env.OMC_WORKER_BINARY_ATTEST;
   afterEach(() => {
@@ -332,18 +378,51 @@ describe('Windows attestation skip', () => {
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
   };
 
-  it('attests nothing on Windows and verifies a skipped attestation without reading the path', () => {
+  it('attests the realpath, dev:ino, size and SHA-256 of the file, and no owner or chain', () => {
+    const { binary } = fixture();
     asWindows();
-    const attestation = attestBinary(join(tmpdir(), 'omc-missing', 'codex.exe'));
-    expect(attestation).toEqual({ status: 'skipped_platform' });
+    const attestation = attestBinary(binary);
+    expect(attestation).toEqual({
+      status: 'attested_identity',
+      path: binary,
+      realpath: binary,
+      dev: expect.any(String),
+      ino: expect.any(String),
+      size: String(statSync(binary).size),
+      sha256: createHash('sha256').update(readFileSync(binary)).digest('hex'),
+    });
     expect(() => verifyAttestation(attestation)).not.toThrow();
   });
 
-  it('records and accepts a skipped attestation with the switch enabled', () => {
-    process.env.OMC_WORKER_BINARY_ATTEST = '1';
+  it('refuses a rewritten binary of the same size as binary_replaced', () => {
+    const { binary } = fixture();
     asWindows();
-    const attestation = attestWorkerBinary('codex', join(tmpdir(), 'omc-missing', 'codex.exe'));
-    expect(attestation).toEqual({ status: 'skipped_platform' });
+    const attestation = attestBinary(binary);
+    writeFileSync(binary, '#!/bin/sh\nexit 1\n');
+    expect(refusalCode(() => verifyAttestation(attestation))).toBe('binary_replaced');
+  });
+
+  it('refuses a binary whose file was removed as binary_replaced', () => {
+    const { binary } = fixture();
+    asWindows();
+    const attestation = attestBinary(binary);
+    rmSync(binary);
+    expect(refusalCode(() => verifyAttestation(attestation))).toBe('binary_replaced');
+  });
+
+  it.skipIf(process.platform === 'win32')('refuses a Unix attestation read on Windows as binary_replaced', () => {
+    const { binary } = fixture();
+    const unixAttestation = attestBinary(binary);
+    asWindows();
+    expect(refusalCode(() => verifyAttestation(unixAttestation))).toBe('binary_replaced');
+  });
+
+  it('records and accepts a Windows attestation with the switch enabled', () => {
+    process.env.OMC_WORKER_BINARY_ATTEST = '1';
+    const { binary } = fixture();
+    asWindows();
+    const attestation = attestWorkerBinary('codex', binary);
+    expect(attestation?.status).toBe('attested_identity');
     expect(() => assertWorkerBinaryAttested('codex', attestation)).not.toThrow();
   });
 });

@@ -167,6 +167,7 @@ jobs:
           src/__tests__/omc-doctor-
           src/installer/__tests__/claude-md-transaction.test.ts
           src/team/__tests__/cli-detection.windows.integration.test.ts
+          src/team/__tests__/binary-attestation-win32.test.ts
           src/team/__tests__/worker-launch-windows-supervisor.test.ts
           src/tools/lsp/__tests__/devcontainer.test.ts
           src/tools/lsp/__tests__/client-devcontainer.test.ts

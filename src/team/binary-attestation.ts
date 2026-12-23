@@ -1,5 +1,8 @@
-import { lstatSync, readlinkSync, statSync, type BigIntStats } from 'fs';
+import { createHash } from 'crypto';
+import { closeSync, lstatSync, openSync, readlinkSync, readSync, realpathSync, statSync, type BigIntStats } from 'fs';
+import { userInfo } from 'os';
 import { dirname, isAbsolute, resolve, sep } from 'path';
+import { unixGroupMemberNames } from './unix-group-members.js';
 
 /**
  * Identity attestation for a resolved worker CLI binary.
@@ -7,8 +10,9 @@ import { dirname, isAbsolute, resolve, sep } from 'path';
  * Path checks in model-contract.ts only prove where a binary was found. This
  * module records what the file is (dev:ino, size, mtime), which directories and
  * links the launch path passes through, and who can change each of them, then
- * re-checks that identity before each worker spawn. Gated by
- * OMC_WORKER_BINARY_ATTEST=1.
+ * re-checks that identity before each worker spawn. On Windows, where owners and
+ * modes are not read, it records the realpath, dev:ino and SHA-256 instead.
+ * Gated by OMC_WORKER_BINARY_ATTEST=1.
  */
 
 export type BinaryAttestationRefusal =
@@ -41,7 +45,21 @@ export interface AttestedBinary {
   chain: BinaryAttestationChainEntry[];
 }
 
-export type WorkerBinaryAttestation = AttestedBinary | { status: 'skipped_platform' };
+/**
+ * Windows: the owner and ACL are not read, so this attests only what the file is (realpath, volume serial and file
+ * index as dev:ino) and what it holds (SHA-256). It does not show who may write the directories above it.
+ */
+export interface WindowsAttestedBinary {
+  status: 'attested_identity';
+  path: string;
+  realpath: string;
+  dev: string;
+  ino: string;
+  size: string;
+  sha256: string;
+}
+
+export type WorkerBinaryAttestation = AttestedBinary | WindowsAttestedBinary;
 
 export class BinaryAttestationRefusedError extends Error {
   constructor(readonly code: BinaryAttestationCode) {
@@ -70,12 +88,36 @@ function isUserPrivateGroup(gid: bigint, uid: number | undefined): boolean {
 
 /**
  * Whether a directory above the binary can be changed by someone else: writable by others, or writable by its group
- * when that group is not the user's private group. A sticky directory is never refused.
+ * when that group is neither the user's private group nor one that `groupWritersTrusted` accepts. A sticky directory is
+ * never refused.
  */
-export function isWritableAncestor(stat: Pick<BigIntStats, 'mode' | 'gid'>, uid: number | undefined): boolean {
+export function isWritableAncestor(
+  stat: Pick<BigIntStats, 'mode' | 'gid'>,
+  uid: number | undefined,
+  groupWritersTrusted: (gid: bigint) => boolean = () => false,
+): boolean {
   if ((stat.mode & 0o1000n) !== 0n) return false;
   if ((stat.mode & 0o002n) !== 0n) return true;
-  return (stat.mode & 0o020n) !== 0n && !isUserPrivateGroup(stat.gid, uid);
+  return (stat.mode & 0o020n) !== 0n && !isUserPrivateGroup(stat.gid, uid) && !groupWritersTrusted(stat.gid);
+}
+
+/**
+ * A shared group may write a directory above the binary when every one of its members is the current user or root:
+ * a single-user machine's admin or staff group passes. Another member, or a member list that cannot be read, refuses.
+ */
+function onlyTrustedGroupWriters(gid: bigint): boolean {
+  const members = unixGroupMemberNames(gid);
+  if (members === null) return false;
+  const trusted = new Set<string | undefined>(['root', currentUserName()]);
+  return members.every((name) => trusted.has(name));
+}
+
+function currentUserName(): string | undefined {
+  try {
+    return userInfo().username;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The kernel's own limit (Linux MAXSYMLINKS); a longer chain is refused instead of followed. */
@@ -84,7 +126,8 @@ export const SYMLINK_HOP_LIMIT = 40;
 /**
  * Resolve `launchPath` one component at a time and check everything the resolution passes through. A real directory
  * must be owned by root or the current user, and unless it is sticky it must not be writable by others, nor by its
- * group unless that group is the user's private group (see isUserPrivateGroup). A symlink must be owned by root or the
+ * group unless that group is the user's private group or one whose members are all trusted (see isWritableAncestor).
+ * A symlink must be owned by root or the
  * current user: its owner can replace it even in a sticky directory. Each directory and link is recorded in the chain,
  * so verification sees a replaced one. A chain longer than SYMLINK_HOP_LIMIT is refused.
  */
@@ -103,7 +146,7 @@ function resolveAttestedPath(launchPath: string): {
   // The root is the first directory of every absolute path: check and record it like the ones the walk reaches.
   const root = lstatSync(sep, { bigint: true });
   assertTrustedOwner(root.uid);
-  if (isWritableAncestor(root, uid)) refuse('ancestor_writable');
+  if (isWritableAncestor(root, uid, onlyTrustedGroupWriters)) refuse('ancestor_writable');
   record(sep, root);
   const absolute = isAbsolute(launchPath) ? launchPath : resolve(launchPath);
   const queue = absolute.split(sep).filter((part) => part !== '' && part !== '.');
@@ -131,7 +174,7 @@ function resolveAttestedPath(launchPath: string): {
     // The last component is the binary itself: its own identity is checked by the caller.
     if (queue.length > 0) {
       assertTrustedOwner(stat.uid);
-      if (isWritableAncestor(stat, uid)) refuse('ancestor_writable');
+      if (isWritableAncestor(stat, uid, onlyTrustedGroupWriters)) refuse('ancestor_writable');
       record(next, stat);
     }
     current = next;
@@ -147,7 +190,7 @@ function resolveAttestedPath(launchPath: string): {
  * spawn would start an unchecked executable. Throws BinaryAttestationRefusedError with the refusal code.
  */
 export function attestBinary(binaryPath: string): WorkerBinaryAttestation {
-  if (process.platform === 'win32') return { status: 'skipped_platform' };
+  if (process.platform === 'win32') return attestWindowsBinary(binaryPath);
 
   const { realpath, chain } = resolveAttestedPath(binaryPath);
   const file = statSync(realpath, { bigint: true });
@@ -168,14 +211,42 @@ export function attestBinary(binaryPath: string): WorkerBinaryAttestation {
   };
 }
 
+function attestWindowsBinary(binaryPath: string): WindowsAttestedBinary {
+  const realpath = realpathSync.native(binaryPath);
+  const file = statSync(realpath, { bigint: true });
+  return {
+    status: 'attested_identity',
+    path: binaryPath,
+    realpath,
+    dev: file.dev.toString(),
+    ino: file.ino.toString(),
+    size: file.size.toString(),
+    sha256: sha256File(realpath),
+  };
+}
+
+function sha256File(path: string): string {
+  const hash = createHash('sha256');
+  const buffer = Buffer.alloc(1 << 20);
+  const fd = openSync(path, 'r');
+  try {
+    for (;;) {
+      const read = readSync(fd, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      hash.update(buffer.subarray(0, read));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
 /**
  * Re-attest the same path and compare with the stored identity. A refusal
  * found now is reported with its own code; any other mismatch or a vanished
  * file is `binary_replaced`.
  */
 export function verifyAttestation(attestation: WorkerBinaryAttestation): void {
-  if (attestation.status === 'skipped_platform') return;
-
   let fresh: WorkerBinaryAttestation;
   try {
     fresh = attestBinary(attestation.path);
@@ -183,8 +254,22 @@ export function verifyAttestation(attestation: WorkerBinaryAttestation): void {
     if (error instanceof BinaryAttestationRefusedError) throw error;
     refuse('binary_replaced');
   }
-  if (fresh.status === 'skipped_platform') refuse('binary_replaced');
 
+  if (attestation.status === 'attested_identity') {
+    if (fresh.status !== 'attested_identity') refuse('binary_replaced');
+    if (
+      fresh.realpath !== attestation.realpath ||
+      fresh.dev !== attestation.dev ||
+      fresh.ino !== attestation.ino ||
+      fresh.size !== attestation.size ||
+      fresh.sha256 !== attestation.sha256
+    ) {
+      refuse('binary_replaced');
+    }
+    return;
+  }
+
+  if (fresh.status !== 'attested') refuse('binary_replaced');
   const sameChain =
     fresh.chain.length === attestation.chain.length &&
     fresh.chain.every((entry, i) => {
@@ -213,7 +298,14 @@ export function verifyAttestation(attestation: WorkerBinaryAttestation): void {
 export function isWorkerBinaryAttestation(value: unknown): value is WorkerBinaryAttestation {
   if (!value || typeof value !== 'object') return false;
   const record = value as Record<string, unknown>;
-  if (record.status === 'skipped_platform') return true;
+  if (record.status === 'attested_identity') {
+    return typeof record.path === 'string'
+      && typeof record.realpath === 'string'
+      && typeof record.dev === 'string'
+      && typeof record.ino === 'string'
+      && typeof record.size === 'string'
+      && typeof record.sha256 === 'string';
+  }
   return record.status === 'attested'
     && typeof record.path === 'string'
     && typeof record.realpath === 'string'
