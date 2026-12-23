@@ -738,6 +738,7 @@ describe.skipIf(process.platform === 'win32')('provider proxy', () => {
     const granted = await call(c, { headers: { authorization: `Bearer ${token}` } });
     expect(granted.status).toBe(200);
     expect(fake.requests[0].headers.authorization).toBe(`Bearer ${PLACEHOLDER_KEY}`);
+    await waitFor(() => readFileSync(join(c.stateDir, 'proxy.log'), 'utf8').includes('status=200 attempts='));
     const pid = proxyPid(c);
     const texts = [readFileSync(`/proc/${pid}/cmdline`, 'utf8')];
     for (const name of ['proxy.log', 'counters.json', 'server.out']) texts.push(readFileSync(join(c.stateDir, name), 'utf8'));
@@ -858,6 +859,7 @@ describe.skipIf(process.platform === 'win32')('provider proxy', () => {
     expect((await start(wide, fake, ['--retry-max-attempts', '2'])).code).toBe(0);
     expect((await call(wide)).status).toBe(502);
     expect(fake.requests).toEqual([]);
+    await waitFor(() => readFileSync(join(wide.stateDir, 'proxy.log'), 'utf8').includes('attempts=1'));
     expect(readFileSync(join(wide.stateDir, 'proxy.log'), 'utf8')).toContain('attempts=1');
 
     const refused = newCase('t-refused-retry');
@@ -865,6 +867,7 @@ describe.skipIf(process.platform === 'win32')('provider proxy', () => {
     expect((await start(refused, gone, ['--retry-max-attempts', '2'])).code).toBe(0);
     await gone.close();
     expect((await call(refused)).status).toBe(502);
+    await waitFor(() => readFileSync(join(refused.stateDir, 'proxy.log'), 'utf8').includes('attempts=3'));
     expect(readFileSync(join(refused.stateDir, 'proxy.log'), 'utf8')).toContain('attempts=3');
   });
 
@@ -1029,6 +1032,7 @@ describe.skipIf(process.platform === 'win32')('provider proxy', () => {
     expect(statSync(recordFile).mode & 0o777).toBe(0o600);
     const cmdline = readFileSync(`/proc/${proxyPid(c)}/cmdline`, 'utf8');
     expect(cmdline).toContain(recordFile);
+    await waitFor(() => readFileSync(join(c.stateDir, 'proxy.log'), 'utf8').includes('GET /v1/models wait='));
     const texts = [cmdline, readFileSync(recordFile, 'utf8'), readFileSync(join(c.stateDir, 'proxy.log'), 'utf8')];
     for (const secret of [PLACEHOLDER_KEY, CLIENT_CREDENTIAL]) {
       for (const text of texts) expect(text).not.toContain(secret);
