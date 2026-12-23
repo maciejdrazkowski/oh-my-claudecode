@@ -5,7 +5,7 @@
  */
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
-import { join } from 'path';
+import { delimiter, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildAllTools } from '../../mcp/tool-registry.js';
 import { codegraphLaunch, codegraphTool, killActiveCodegraphChildren, runCodegraphCli } from '../codegraph-tools.js';
@@ -45,13 +45,17 @@ afterEach(() => {
 
 describe('codegraphLaunch', () => {
   const SCRIPT = ['@colbymchenry', 'codegraph', 'npm-shim.js'];
+  // npm's shim for the package bin, as npm writes it: it names the script relative to its own folder.
+  const SHIM = '@ECHO off\r\n"%dp0%\\node.exe"  "%dp0%\\node_modules\\@colbymchenry\\codegraph\\npm-shim.js" %*\r\n';
 
   /** A global npm folder: codegraph.cmd beside node_modules, which holds the package script when withScript is set. */
   function npmFolder(withScript: boolean): string {
     const folder = join(dir, 'npm');
-    mkdirSync(join(folder, 'node_modules', ...SCRIPT.slice(0, 2)), { recursive: true });
-    writeFileSync(join(folder, 'codegraph.cmd'), '@echo off\r\n');
-    if (withScript) writeFileSync(join(folder, 'node_modules', ...SCRIPT), '');
+    const pkg = join(folder, 'node_modules', ...SCRIPT.slice(0, 2));
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@colbymchenry/codegraph', bin: { codegraph: 'npm-shim.js' } }));
+    writeFileSync(join(folder, 'codegraph.cmd'), SHIM);
+    if (withScript) writeFileSync(join(pkg, 'npm-shim.js'), '');
     return folder;
   }
 
@@ -65,6 +69,27 @@ describe('codegraphLaunch', () => {
 
   it('keeps codegraph from PATH on Windows when the package script is missing', () => {
     expect(codegraphLaunch({ PATH: npmFolder(false) }, 'win32')).toEqual({ file: 'codegraph', prefix: [] });
+  });
+
+  it('takes a native codegraph.exe from an earlier PATH folder over codegraph.cmd in a later one', () => {
+    const native = join(dir, 'native');
+    mkdirSync(native);
+    writeFileSync(join(native, 'codegraph.exe'), '');
+    expect(codegraphLaunch({ PATH: [native, npmFolder(true)].join(delimiter) }, 'win32')).toEqual({
+      file: join(native, 'codegraph.exe'),
+      prefix: [],
+    });
+  });
+
+  it('skips a codegraph.cmd that names no package script, such as a pnpm shim, and uses the npm folder after it', () => {
+    const pnpm = join(dir, 'pnpm');
+    mkdirSync(pnpm);
+    writeFileSync(join(pnpm, 'codegraph.cmd'), '@ECHO off\r\nREM pnpm shim\r\n');
+    const folder = npmFolder(true);
+    expect(codegraphLaunch({ PATH: [pnpm, folder].join(delimiter) }, 'win32')).toEqual({
+      file: process.execPath,
+      prefix: [join(folder, 'node_modules', ...SCRIPT)],
+    });
   });
 
   it('keeps codegraph from PATH off Windows, where the CLI is an ordinary executable', () => {
@@ -229,7 +254,7 @@ describe('codegraph input checks run before the CLI', () => {
     try {
       const result = await run({ op: 'status' });
       expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain('native codegraph.exe');
+      expect(result.content[0].text).toContain('must be a native executable');
     } finally {
       Object.defineProperty(process, 'platform', platform!);
     }

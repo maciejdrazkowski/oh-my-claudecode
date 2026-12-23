@@ -10,7 +10,7 @@ import { isAbsolute, resolve } from 'path';
 import { z } from 'zod';
 import { getGitTopLevel, validateWorkingDirectory } from '../lib/worktree-paths.js';
 import { hardenWindowsExeSearch } from '../utils/windows-search.js';
-import { npmShimScript, windowsShimOf } from '../utils/windows-shim.js';
+import { windowsCommandOf } from '../../scripts/lib/windows-shim.mjs';
 import { capToolText, frameUntrusted } from './tool-output.js';
 
 const CODEGRAPH_TIMEOUT_MS = 60_000;
@@ -185,13 +185,10 @@ export interface CodegraphLaunch {
   prefix: string[];
 }
 
-/** The script that npm's `codegraph.cmd` shim runs, relative to the folder that holds the shim. */
-const CODEGRAPH_NPM_SHIM = ['@colbymchenry', 'codegraph', 'npm-shim.js'];
-
 /**
  * The CLI to run: OMC_CODEGRAPH_BIN when it is set (an absolute path to a file), otherwise `codegraph` from PATH. On Windows
- * npm installs codegraph.cmd, which Node does not start without cmd.exe, so there the package script runs under the node
- * that runs this server, with no shell.
+ * the PATH folders are searched in order for a native codegraph.exe or for the package script of npm's codegraph.cmd; that
+ * script runs under the node that runs this server, with no shell (Node does not start a .cmd without cmd.exe).
  */
 export function codegraphLaunch(
   env: NodeJS.ProcessEnv = process.env,
@@ -199,15 +196,17 @@ export function codegraphLaunch(
 ): CodegraphLaunch {
   const configured = env.OMC_CODEGRAPH_BIN?.trim();
   if (!configured) {
-    const shim = platform === 'win32' ? windowsShimOf('codegraph', env) : null;
-    const script = shim === null ? null : npmShimScript(shim, CODEGRAPH_NPM_SHIM);
-    return script === null ? { file: 'codegraph', prefix: [] } : { file: process.execPath, prefix: [script] };
+    const found = platform === 'win32' ? windowsCommandOf('codegraph', env) : null;
+    if (found === null) return { file: 'codegraph', prefix: [] };
+    return found.script === null ? { file: found.file, prefix: [] } : { file: process.execPath, prefix: [found.script] };
   }
   if (!isAbsolute(configured) || !statSync(configured, { throwIfNoEntry: false })?.isFile()) {
     throw new Error('OMC_CODEGRAPH_BIN must be the absolute path of an existing codegraph executable file.');
   }
   if (platform === 'win32' && /\.(cmd|bat)$/i.test(configured)) {
-    throw new Error('OMC_CODEGRAPH_BIN must be a native codegraph.exe: a .cmd or .bat shim cannot be started without a shell.');
+    throw new Error(
+      'OMC_CODEGRAPH_BIN must be a native executable such as codegraph.exe: a .cmd or .bat shim cannot be started without a shell. Unset OMC_CODEGRAPH_BIN and put the npm global folder on PATH, or point it at a native executable.',
+    );
   }
   return { file: configured, prefix: [] };
 }

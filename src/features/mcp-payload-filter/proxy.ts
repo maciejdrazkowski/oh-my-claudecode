@@ -1,7 +1,9 @@
-import { spawn } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { constants as osConstants } from 'os';
 import { StringDecoder } from 'string_decoder';
-import { npxCliScript, windowsShimOf } from '../../utils/windows-shim.js';
+import { resolveNpx } from '../../../scripts/lib/browser-profiles.mjs';
+import { windowsShimOf } from '../../../scripts/lib/windows-shim.mjs';
+import { hardenWindowsExeSearch } from '../../utils/windows-search.js';
 import { decodeValue, encodeValue, type TermMatcher } from './codec.js';
 
 /**
@@ -117,8 +119,8 @@ function exitCodeOf(code: number | null, signal: NodeJS.Signals | null): number 
 
 /**
  * The command and arguments that start a server. On Windows `npx` is npx.cmd, which Node does not start without cmd.exe,
- * and a shell would let the arguments inject commands. So npm's npx-cli.js runs under the node that runs the proxy, as
- * resolveNpx does for the browser launcher. Without npx-cli.js beside that node the command is returned unchanged.
+ * and a shell would let the arguments inject commands. So resolveNpx, which the browser launcher uses too, runs npm's
+ * npx-cli.js under the node that runs the proxy. Without npx-cli.js beside that node the command is returned unchanged.
  */
 export function serverLaunch(
   command: string,
@@ -128,8 +130,8 @@ export function serverLaunch(
   const platform = options.platform ?? process.platform;
   const execPath = options.execPath ?? process.execPath;
   if (platform !== 'win32' || command !== 'npx') return { command, args };
-  const cli = npxCliScript(execPath, options.exists);
-  return cli === null ? { command, args } : { command: execPath, args: [cli, ...args] };
+  const npx = resolveNpx({ platform, execPath, exists: options.exists });
+  return npx === null ? { command, args } : { command: npx.command, args: [...npx.prefix, ...args] };
 }
 
 /**
@@ -151,6 +153,25 @@ export function startFailureNotice(
 }
 
 /**
+ * Signals the server behind the proxy. On Windows the child is the node that runs npx-cli.js, and the server is its
+ * descendant, so taskkill ends the whole tree; a signal sent to the child alone would leave the server running. If taskkill
+ * fails, the child itself is signalled.
+ */
+function signalServer(child: { pid?: number; kill(signal: NodeJS.Signals): boolean }, signal: NodeJS.Signals): void {
+  if (process.platform !== 'win32' || child.pid === undefined) {
+    child.kill(signal);
+    return;
+  }
+  hardenWindowsExeSearch();
+  const result = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+    stdio: 'ignore',
+    windowsHide: true,
+    timeout: 2_000,
+  });
+  if (result.error || result.status !== 0) child.kill(signal);
+}
+
+/**
  * Runs the server command behind the proxy and resolves with the exit code:
  * the server's own code, 128 + signal number when it died from a signal, 127 or
  * 126 when it could not be started.
@@ -162,7 +183,7 @@ export function runMcpPayloadFilterProxy(options: McpPayloadFilterProxyOptions):
     const child = spawn(launch.command, launch.args, { stdio: ['pipe', 'pipe', 'pipe'] });
     const forwarders = FORWARDED_SIGNALS.map((signal) => {
       const forward = (): void => {
-        child.kill(signal);
+        signalServer(child, signal);
       };
       process.on(signal, forward);
       return { signal, forward };

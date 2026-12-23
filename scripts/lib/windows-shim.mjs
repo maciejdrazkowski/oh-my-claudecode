@@ -6,7 +6,7 @@
 // any other kind runs as it is.
 import { Buffer } from 'node:buffer';
 import { closeSync, existsSync, readSync } from 'node:fs';
-import { dirname, extname, join, resolve } from 'node:path';
+import { delimiter, dirname, extname, join, resolve } from 'node:path';
 import { openRegularFile, readRegularFile } from './regular-file.mjs';
 
 const COMMAND_FILE = /\.(?:cmd|bat)$/i;
@@ -101,4 +101,45 @@ export function commandInvocation(program, args, { platform = process.platform, 
   if (script !== null) return { file: process.execPath, args: [script, ...args], windowsVerbatimArguments: false };
   const line = [program, ...args].map(quoteForCmd).join(' ');
   return { file: comspec, args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true };
+}
+
+// The PATH folders in order, empty entries dropped. The variable is found whatever the case of its name, as Windows does.
+function pathFolders(env) {
+  const pathValue = Object.entries(env).find(([key]) => key.toUpperCase() === 'PATH')?.[1] ?? '';
+  return pathValue.split(delimiter).filter((dir) => dir !== '');
+}
+
+/**
+ * The .cmd or .bat shim that a command resolves to on Windows, or null. A bare name is looked up in PATH; a command that
+ * already names a .cmd or .bat file is that shim when it exists.
+ */
+export function windowsShimOf(command, env = process.env) {
+  const named = COMMAND_FILE.test(command);
+  if (/[\\/]/.test(command)) return named && existsSync(command) ? command : null;
+  const names = named ? [command] : [`${command}.cmd`, `${command}.bat`];
+  for (const dir of pathFolders(env)) {
+    for (const name of names) {
+      const candidate = join(dir, name);
+      if (existsSync(candidate)) return candidate;
+    }
+  }
+  return null;
+}
+
+/**
+ * The program a bare command names on PATH, folder by folder in PATH order. In a folder the native `<name>.exe` wins; a
+ * `<name>.cmd` or `<name>.bat` counts only when binScriptOf finds its package script, so a shim that names no script (a
+ * pnpm or yarn one) is skipped and the search goes on. `script` is that package script, or null for an .exe.
+ */
+export function windowsCommandOf(name, env = process.env) {
+  for (const dir of pathFolders(env)) {
+    const native = join(dir, `${name}.exe`);
+    if (existsSync(native)) return { file: native, script: null };
+    for (const ext of ['cmd', 'bat']) {
+      const shim = join(dir, `${name}.${ext}`);
+      const script = existsSync(shim) ? binScriptOf(shim) : null;
+      if (script !== null) return { file: shim, script };
+    }
+  }
+  return null;
 }

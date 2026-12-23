@@ -1922,7 +1922,7 @@ stopomc
 | ----------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `codegraph` | ✅ Implemented (off by default) | Questions about the project's code graph through the local [CodeGraph](https://github.com/colbymchenry/codegraph) CLI: `explore` context, `search` symbols, `callers`, `callees`, `impact` of a symbol, and `status` of the index. Read-only; it never indexes. |
 
-> **Note**: `codegraph` is registered only when `OMC_ENABLE_TOOLS=codegraph` is set; `OMC_DISABLE_TOOLS=codegraph` hides it again. Install the CLI with `npm i -g @colbymchenry/codegraph` and run `codegraph init` in the project, On Windows the tool finds `codegraph.cmd` on PATH and runs its package script under node, with no shell. Or point `OMC_CODEGRAPH_BIN` at a native executable (a `.cmd` or `.bat` file there is refused). Operations, output and limits: [TOOLS.md](./TOOLS.md#codegraph).
+> **Note**: `codegraph` is registered only when `OMC_ENABLE_TOOLS=codegraph` is set; `OMC_DISABLE_TOOLS=codegraph` hides it again. Install the CLI with `npm i -g @colbymchenry/codegraph` and run `codegraph init` in the project. On Windows the tool searches PATH folder by folder for `codegraph.exe`, or for `codegraph.cmd` whose package script it runs under node, with no shell. Or point `OMC_CODEGRAPH_BIN` at a native executable (a `.cmd` or `.bat` file there is refused). Operations, output and limits: [TOOLS.md](./TOOLS.md#codegraph).
 
 ---
 
