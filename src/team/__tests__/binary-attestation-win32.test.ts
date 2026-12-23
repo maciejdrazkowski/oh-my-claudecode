@@ -45,7 +45,9 @@ function npmShimFixture(): { shim: string; script: string } {
   return { shim, script };
 }
 
-// The shape npm writes for a package whose bin is a native program: the .cmd shim starts the .exe beside it.
+// The shape npm writes for a package whose bin is a native program: the .cmd shim starts the .exe beside it. As cmd-shim writes a
+// native target (no interpreter), the program line follows CALL :find_dp0 with no endLocal line. Taken from the cmd-shim source, not
+// from a Windows host; the windows-2022 run checks it against a shim npm writes.
 function npmNativeShimFixture(): { shim: string; bin: string } {
   const root = tempRoot();
   const pkg = join(root, 'node_modules', '@anthropic-ai', 'claude-code');
@@ -68,7 +70,7 @@ function npmNativeShimText(): string {
     ':start',
     'SETLOCAL',
     'CALL :find_dp0',
-    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"  %*',
+    '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"   %*',
     '',
   ].join('\r\n');
 }

@@ -53,11 +53,20 @@ function darwinGroupMembers(gid: bigint): string[] {
   if (local.length !== 1 || !sameNames(local, search)) throw new Error('group id is not unique');
   const group = local[0]!;
   const listed = dsclGroupMembership(dscl('.', ['-read', `/Groups/${group}`]));
-  const listedOnSearch = dsclGroupMembership(dscl('/Search', ['-read', `/Groups/${group}`]));
+  const searchRecord = dscl('/Search', ['-read', `/Groups/${group}`]);
+  const listedOnSearch = dsclGroupMembership(searchRecord);
   const primary = namesWithValue(dscl('.', ['-list', '/Users', 'PrimaryGroupID']), id);
   const primaryOnSearch = namesWithValue(dscl('/Search', ['-list', '/Users', 'PrimaryGroupID']), id);
   if (!sameNames(listed, listedOnSearch) || !sameNames(primary, primaryOnSearch)) {
     throw new Error('local node and search path disagree');
+  }
+  // Every GeneratedUID in GroupMembers must belong to an account named in GroupMembership. An identifier that no name holds is
+  // a member the list does not show, so it is refused. A name without an identifier is a listed member, and it stays.
+  const accounts = new Set(
+    listedOnSearch.map((name) => dsclGeneratedUid(dscl('/Search', ['-read', `/Users/${name}`]))),
+  );
+  if (dsclGroupMemberIds(searchRecord).some((memberId) => !accounts.has(memberId))) {
+    throw new Error('group has a member without a name');
   }
   return [...listed, ...primary];
 }
@@ -159,17 +168,23 @@ function dsclAttributeValues(record: string, attribute: string): string[] {
 
 /**
  * The member names of a `dscl . -read /Groups/<name>` record. A record with NestedGroups is refused: its members are
- * groups, and they are not read. GroupMembers holds one GeneratedUID per member, so a record with more of those than
- * GroupMembership names has a member that has no name here, and it is refused. A record without GroupMembership has no
- * member names.
+ * groups, and they are not read. A record without GroupMembership has no member names.
  */
 export function dsclGroupMembership(record: string): string[] {
   if (/^NestedGroups:/m.test(record)) throw new Error('group has nested groups');
-  const names = dsclAttributeValues(record, 'GroupMembership');
-  if (dsclAttributeValues(record, 'GroupMembers').length > names.length) {
-    throw new Error('group has a member without a name');
-  }
-  return names;
+  return dsclAttributeValues(record, 'GroupMembership');
+}
+
+/** The GeneratedUIDs in a group record's GroupMembers, in upper case. */
+function dsclGroupMemberIds(record: string): string[] {
+  return dsclAttributeValues(record, 'GroupMembers').map((id) => id.toUpperCase());
+}
+
+/** The GeneratedUID of a `dscl -read /Users/<name>` record, in upper case. Throws when the record has none. */
+function dsclGeneratedUid(record: string): string {
+  const [id] = dsclAttributeValues(record, 'GeneratedUID');
+  if (id === undefined) throw new Error('account has no GeneratedUID');
+  return id.toUpperCase();
 }
 
 /**

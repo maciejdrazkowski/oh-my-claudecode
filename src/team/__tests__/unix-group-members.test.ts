@@ -89,7 +89,9 @@ function darwinAnswers(overrides: Record<string, string> = {}): Record<string, s
     '/Search -read /Groups/staff': DSCL_STAFF,
     '. -list /Users PrimaryGroupID': DSCL_USERS,
     '/Search -list /Users PrimaryGroupID': DSCL_USERS,
-    '-read / CSPSearchPath': 'CSPSearchPath: /Local/Default\n /BSD/local\n',
+    '/Search -read / CSPSearchPath': 'CSPSearchPath: /Local/Default\n /BSD/local\n',
+    '/Search -read /Users/alice': 'RecordName: alice\nGeneratedUID: 6A1B9C2E-0000-0000-0000-000000000101\n',
+    '/Search -read /Users/bob': 'RecordName: bob\nGeneratedUID: 6A1B9C2E-0000-0000-0000-000000000102\n',
     ...overrides,
   };
 }
@@ -171,13 +173,6 @@ describe('dscl parsers on saved output', () => {
 
   it('refuses a record with NestedGroups, since its members are groups', () => {
     expect(() => dsclGroupMembership(`NestedGroups: 6A1B9C2E\n${DSCL_STAFF}`)).toThrow('group has nested groups');
-  });
-
-  it('refuses a GeneratedUID in GroupMembers that has no name in GroupMembership', () => {
-    expect(() => dsclGroupMembership(DSCL_STAFF.replace('\tbob\n', ''))).toThrow('group has a member without a name');
-    expect(() => dsclGroupMembership('GroupMembers: 6A1B9C2E-0000-0000-0000-000000000101\n')).toThrow(
-      'group has a member without a name',
-    );
   });
 
   it('reads the search path, and accepts only the local nodes', () => {
@@ -287,17 +282,31 @@ describe('unixGroupMemberNames on macOS, from the saved output', () => {
     expect(unixGroupMemberNames(20n)).toBeNull();
   });
 
+  it('refuses a GeneratedUID in GroupMembers that no name in GroupMembership holds', () => {
+    onPlatform('darwin');
+    const record = DSCL_STAFF.replace(' 6A1B9C2E-0000-0000-0000-000000000102', ' 6A1B9C2E-0000-0000-0000-000000000999');
+    fake.run = answering(darwinAnswers({ '. -read /Groups/staff': record, '/Search -read /Groups/staff': record }));
+    expect(unixGroupMemberNames(20n)).toBeNull();
+  });
+
+  it('accepts a name in GroupMembership that has no GeneratedUID, since the name is listed', () => {
+    onPlatform('darwin');
+    const record = DSCL_STAFF.replace(' 6A1B9C2E-0000-0000-0000-000000000102', '');
+    fake.run = answering(darwinAnswers({ '. -read /Groups/staff': record, '/Search -read /Groups/staff': record }));
+    expect(unixGroupMemberNames(20n)).toEqual(['alice', 'bob', 'dave']);
+  });
+
   it('refuses a search path that holds a directory node, since its accounts are not listed locally', () => {
     onPlatform('darwin');
     fake.run = answering(
-      darwinAnswers({ '-read / CSPSearchPath': 'CSPSearchPath: /Local/Default\n /BSD/local\n /Active Directory/CORP\n' }),
+      darwinAnswers({ '/Search -read / CSPSearchPath': 'CSPSearchPath: /Local/Default\n /BSD/local\n /Active Directory/CORP\n' }),
     );
     expect(unixGroupMemberNames(20n)).toBeNull();
   });
 
   it('refuses a search path that does not name its nodes', () => {
     onPlatform('darwin');
-    fake.run = answering(darwinAnswers({ '-read / CSPSearchPath': '' }));
+    fake.run = answering(darwinAnswers({ '/Search -read / CSPSearchPath': '' }));
     expect(unixGroupMemberNames(20n)).toBeNull();
   });
 
