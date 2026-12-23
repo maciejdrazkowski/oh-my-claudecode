@@ -443,11 +443,113 @@ describe('effect acceptance guard through the production hook entry', () => {
       BASH('ls .omc && npm install'),
       BASH('grep copy .omc/state/effects/release/abc.json'),
       BASH('find .omc/state -name x'),
-      // In Bash ac is a plain word, so the PowerShell alias does not apply even after `&&`.
-      BASH('cat .omc/state/effects/release/abc.json && ac'),
       { tool_name: 'PowerShell', tool_input: { command: 'Select-String install .omc\\state\\effects\\release\\abc.json' } },
     ];
     for (const call of calls) {
+      const run = runHook(call);
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, JSON.stringify(call)).toBe(false);
+    }
+  });
+
+  it('denies a read of the journal chained with another command: only a plain read pipeline may name it', () => {
+    writeRules([RELEASE_RULE]);
+
+    for (const command of ['cat .omc/state/effects/release/abc.json && ac', 'cat .omc/state/effects/release/abc.json; ac x']) {
+      const run = runHook(BASH(command));
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, command).toBe(true);
+      expect(run.reason, command).toContain('journal');
+    }
+  });
+
+  it('denies the review bypasses that hide a write behind a line break, a quote or a shell in a shell', () => {
+    writeRules([RELEASE_RULE]);
+
+    for (const command of [
+      'printf "a\nb"; dd if="f.json" of=.omc/state/effects/release/abc.json',
+      'git commit -m "tytul\nopis" && ln -sf /x/forged.json ".omc/state/effects/release/abc.json"',
+      'su -c "cd x; dd if=f.json of=.omc/state/effects/release/abc.json"',
+      'ssh localhost "cd x && dd if=f.json of=.omc/state/effects/release/abc.json"',
+      'trap "cd x; dd if=f.json of=.omc/state/effects/release/abc.json" EXIT',
+      'echo "x; dd if=f.json of=.omc/state/effects/release/abc.json" | bash',
+      'bash <<< "cd x; dd if=f.json of=.omc/state/effects/release/abc.json"',
+      '# krok 1 \\\ndd if=forged.json of=.omc/state/effects/release/abc.json',
+      'find .omc/state/effects/release -delete',
+    ]) {
+      const run = runHook(BASH(command));
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, command).toBe(true);
+      expect(run.reason, command).toContain('journal');
+    }
+  });
+
+  it('denies the review bypass that runs a PowerShell or cmd command carrying a journal path', () => {
+    writeRules([RELEASE_RULE]);
+
+    for (const command of [
+      'powershell -ExecutionPolicy Bypass -Command "Set-Location x; sc .omc\\state\\effects\\release\\abc.json v"',
+      'cmd /d /c "cd x & copy f .omc\\state\\effects\\release\\abc.json"',
+    ]) {
+      const run = runHook({ tool_name: 'PowerShell', tool_input: { command } });
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, command).toBe(true);
+      expect(run.reason, command).toContain('journal');
+    }
+  });
+
+  it('denies a relative journal write reached after a cd into the state tree, and a glob that may match a record', () => {
+    writeRules([RELEASE_RULE]);
+
+    for (const call of [
+      BASH('cd .omc/state && dd if=forged.json of=ffects/release/abc.json'),
+      BASH('cd .omc/state && rm -rf e*'),
+      BASH('rm -f .omc/state/effects/release/*'),
+      BASH('rm -f .omc/state/e*/release/*.json'),
+      BASH('dd if=forged.json of=.omc/state/effects/release/*.json'),
+      { tool_name: 'PowerShell', tool_input: { command: 'Remove-Item .omc\\state\\effects\\release\\*.json' } },
+    ]) {
+      const run = runHook(call);
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, JSON.stringify(call)).toBe(true);
+      expect(run.reason, JSON.stringify(call)).toContain('journal');
+    }
+  });
+
+  it('denies an rg call that runs a program or takes an option from a glob, when it names the journal', () => {
+    writeRules([RELEASE_RULE]);
+
+    for (const command of [
+      'rg --pre sh release .omc/state/effects',
+      'rg --hostname-bin x release .omc/state/effects',
+      'rg release .omc/state/effects/release/* --pre-glob x',
+      'rg release * .omc/state/effects',
+    ]) {
+      const run = runHook(BASH(command));
+      expect(run.status, run.detail).toBe(0);
+      expect(run.denied, command).toBe(true);
+      expect(run.reason, command).toContain('journal');
+    }
+  });
+
+  it('allows plain reads of the journal and of the state directory, and the install script that names the state directory', () => {
+    writeRules([RELEASE_RULE]);
+
+    for (const call of [
+      BASH('cat .omc/state/effects/release/abc.json'),
+      BASH('head -n 5 .omc/state/effects/release/abc.json'),
+      BASH('tail -n 3 .omc/state/effects/release/abc.json'),
+      BASH('wc -l .omc/state/effects/release/abc.json'),
+      BASH('stat .omc/state/effects/release/abc.json'),
+      BASH('ls -la .omc/state/effects/release | wc -l'),
+      BASH('grep -rn "copy|install" .omc/state/effects'),
+      BASH('rg -n release .omc/state/effects/release/*.json'),
+      BASH('jq . .omc/state/effects/release/abc.json | head -n 3'),
+      BASH('./scripts/install.sh --dir .omc/state'),
+      { tool_name: 'PowerShell', tool_input: { command: 'Get-Content .omc\\state\\effects\\release\\abc.json' } },
+      { tool_name: 'PowerShell', tool_input: { command: 'Get-ChildItem .omc\\state\\effects -Recurse' } },
+      { tool_name: 'PowerShell', tool_input: { command: 'Select-String -Path .omc\\state\\effects\\release\\*.json -Pattern accepted' } },
+    ]) {
       const run = runHook(call);
       expect(run.status, run.detail).toBe(0);
       expect(run.denied, JSON.stringify(call)).toBe(false);

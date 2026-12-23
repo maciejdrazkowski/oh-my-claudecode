@@ -18,165 +18,146 @@ const MUTATING_TOOL = /(write|edit|replace|patch|delete|remove|move|rename|apply
  */
 const WRITE_OR_REMOVE =
   /(\b(?:rm|rmdir|unlink|mv|move|ren|rename|del|erase|rd|truncate|set-content|out-file|new-item|clean|remove-item|tee|cp|touch|sed|perl|python|node|open|write|copy-item|add-content|clear-content|move-item|rename-item|tee-object)\b|>>?)/i;
-/** Marks a command position in the command view (see commandView). */
-const MARK = '\u0001';
-/** Marks a group, a substitution or a backtick in the command view: a command position that does not end a command. */
-const GROUP = '\u0002';
 /**
- * The start of a command in the command view: a MARK, then optional quotes and whitespace, then the words that run the
- * next word as a command: wrappers (sudo, env, then, do, time, nohup, command, xargs), options and `NAME=value`.
+ * The start of a command: the beginning, after an operator, after a PowerShell `$name =`, then an optional quote and any
+ * `sudo` or `env` wrapper with its options.
  */
-/** Words that run the next word as a command: wrappers. */
-const WRAPPER_WORDS =
-  'sudo|env|then|do|else|if|elif|while|until|!|time|nohup|command(?!\\s+-[vV]\\b)|xargs|exec|builtin|coproc|nice|ionice|setsid|stdbuf|doas|busybox';
-/** Write verbs: an option argument must not swallow one, so `xargs -n 1 install` keeps `install` as the command. */
-const VERB_WORDS = 'copy|install|ln|dd|rsync|find|cpi|ac|sc|ni|mi|ri|clc|rni';
-const COMMAND_START = `[${MARK}${GROUP}]['"\\s${MARK}${GROUP}]*(?:(?:${WRAPPER_WORDS}|timeout\\s+\\d[\\w.]*|\\w+=\\S*|-\\S+|-[ILnPdEsaugCrtTUDhpS]\\s+(?!-|\\w+=|(?:${WRAPPER_WORDS}|${VERB_WORDS})(?![\\w-]))\\S+)\\s+)*`;
+const COMMAND_START = /(?:^|[;|&(){}\r\n]|\$[\w:]+\s*=)\s*['"]?(?:(?:sudo|env)(?:\s+-\S+|\s+\w+=\S+)*\s+)*/.source;
 /**
  * Write verbs that are also ordinary words (copy, install, ln, dd, rsync): they count only in command position, so
  * `ls -ln .omc` or `grep install .omc/` is not a write.
  */
-const COMMAND_WRITE_WORD = new RegExp(`${COMMAND_START}['"]?(?:[^\\s${MARK}${GROUP}]*\\/)?(?:copy|install|ln|dd|rsync)(?![\\w-])`, 'i');
+const COMMAND_WRITE_WORD = new RegExp(`${COMMAND_START}(?:copy|install|ln|dd|rsync)(?![\\w-])`, 'i');
 /**
  * `find` with `-delete` removes what it matches, so it is a write when its command names the journal. Like the words above, it
  * counts only in command position: `find .omc/state -name x` without `-delete` is a read.
  */
-const FIND_DELETE = new RegExp(`${COMMAND_START}find\\b[^${MARK}]*\\s-delete(?![\\w-])`, 'i');
+const FIND_DELETE = new RegExp(`${COMMAND_START}find\\b[^;|&\\r\\n]*\\s-delete(?![\\w-])`, 'i');
 /**
  * The short PowerShell write aliases. They count only in command position, so a bare word `ac` or `sc` in a PowerShell
  * argument or in a Bash command is not a write.
  */
 const POWERSHELL_WRITE_ALIAS = new RegExp(`${COMMAND_START}(?:cpi|ac|sc|ni|mi|ri|clc|rni)\\b`, 'i');
 
-/** A shell or PowerShell call, or `eval`, whose argument is a command: a MARK goes in front of that argument. */
-const SHELL_COMMAND_ARG =
-  /\b(?:eval|(?:sh|bash|zsh|dash|ksh|cmd(?:\.exe)?|pwsh|powershell(?:\.exe)?)(?:\s+-\S+)*\s+(?:-(?:[a-z]*c|command)|\/c))\s+/gi;
-/** A PowerShell variable assignment target: a command follows its `=`. */
-const POWERSHELL_ASSIGN = /\$[\w:]+\s*$/;
-/** Characters that end a command outside quotes. */
-const OPERATORS = new Set([';', '|', '&', '\r', '\n']);
-/** Characters that open or close a group, a substitution or a backtick. */
-const GROUPS = new Set(['(', ')', '{', '}', '`']);
-/** Characters that are not plain text inside quotes. */
-const SPECIAL = new Set([...OPERATORS, ...GROUPS, MARK, GROUP]);
-
 /**
- * The command with a MARK at each command position, for the write-verb patterns. Operators inside single quotes, and inside
- * double quotes except `$(` and (in Bash) backticks, are plain text: `grep -rnE "copy|install" .omc/` has no command
- * position. A quote opened at a command position keeps its contents as a command (`"dd" ...`, `& 'ac'`, `sh -c "dd ..."`).
- * An escape character (`\` in Bash, a backtick in PowerShell) makes the next character plain. One pass: linear in length.
- * @param {string} command
- * @param {boolean} powershell
- * @returns {string}
+ * The read commands. A pipeline of them with plain words cannot write, so a call that names the effect journal may run only
+ * when every stage is one of these: a redirection, a substitution, a variable, a separator or a group makes it not a read.
  */
-function commandView(command, powershell) {
-  const text = command.replace(SHELL_COMMAND_ARG, (match) => `${match}${MARK}`);
-  const escape = powershell ? '`' : '\\';
-  // Open frames, innermost last: a quote, a script (a quote at a command position, read as commands), a backtick, or
-  // `$(` with its parenthesis depth.
-  const frames = [];
-  let out = MARK;
-  let atStart = true;
-  let dollar = false; // the previous character was an unescaped `$`
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    const top = frames[frames.length - 1];
-    const afterDollar = dollar;
-    dollar = false;
-    if (top?.kind === 'script' && c === top.end) {
-      frames.pop();
-      out += c;
-      atStart = false;
-    } else if (c === escape && top?.kind !== "'") {
-      const next = text[i + 1] ?? '';
-      i++;
-      // A line continuation joins the lines. An escaped character is plain text, so `\dd` is not a command.
-      out += next === '\n' || next === '\r' ? ' ' : SPECIAL.has(next) ? '_' : next;
-      atStart = false;
-    } else if (top?.kind === '"') {
-      if (c === '"') {
-        frames.pop();
-        out += c;
-        atStart = false;
-      } else if (c === '`' && !powershell) {
-        frames.push({ kind: '`' });
-        out += GROUP;
-        atStart = true;
-      } else if (c === '(' && afterDollar) {
-        frames.push({ kind: '$(', depth: 1 });
-        out += GROUP;
-        atStart = true;
-      } else {
-        dollar = c === '$';
-        out += SPECIAL.has(c) ? '_' : c;
-      }
-    } else if (top?.kind === "'") {
-      if (c === "'") {
-        frames.pop();
-        out += c;
-        atStart = false;
-      } else {
-        out += SPECIAL.has(c) ? '_' : c;
-      }
-    } else if (c === '"' || c === "'") {
-      // A quote without its closing quote on the same line is plain text: a comment, or a here-document.
-      const close = text.indexOf(c, i + 1);
-      const lineEnd = text.indexOf('\n', i + 1);
-      if (close === -1 || (lineEnd !== -1 && close > lineEnd)) {
-        out += c;
-        atStart = false;
-      } else if (atStart) {
-        frames.push({ kind: 'script', end: c });
-        out += c + MARK;
-        atStart = true;
-      } else {
-        frames.push({ kind: c });
-        out += c;
-        atStart = false;
-      }
-    } else if (c === '`' && !powershell) {
-      if (top?.kind === '`') frames.pop();
-      else frames.push({ kind: '`' });
-      out += GROUP;
-      atStart = true;
-    } else if (c === '(' && top?.kind === '$(') {
-      top.depth++;
-      out += GROUP;
-      atStart = true;
-    } else if (c === '(' && afterDollar) {
-      frames.push({ kind: '$(', depth: 1 });
-      out += GROUP;
-      atStart = true;
-    } else if (c === ')' && top?.kind === '$(') {
-      top.depth--;
-      if (top.depth === 0) frames.pop();
-      out += frames[frames.length - 1]?.kind === '"' ? '_' : GROUP;
-      atStart = true;
-    } else if (GROUPS.has(c)) {
-      out += GROUP;
-      atStart = true;
-    } else if (OPERATORS.has(c) || c === MARK) {
-      out += MARK;
-      atStart = true;
-    } else if (c === '=' && POWERSHELL_ASSIGN.test(out.slice(-80))) {
-      out += MARK;
-      atStart = true;
-    } else {
-      dollar = c === '$';
-      out += c;
-      if (!/\s/.test(c)) atStart = false;
-    }
-  }
-  return out;
+const POSIX_READS = new Set(['cat', 'ls', 'head', 'tail', 'wc', 'grep', 'rg', 'jq', 'stat']);
+/** The PowerShell read cmdlets. Their names are case-insensitive. */
+const POWERSHELL_READS = new Set(['get-content', 'get-childitem', 'select-string']);
+const READ_LIST = 'cat, ls, head, tail, wc, grep, rg, jq, stat, Get-Content, Get-ChildItem, Select-String';
+/** The characters that make a call not a plain read, outside single quotes (a backtick and `$` also in double quotes). */
+const NOT_PLAIN = new Map([
+  ['$', 'a variable'],
+  ['`', 'a substitution'],
+  [';', 'a separator'],
+  ['&', 'a separator'],
+  ['<', 'a redirection'],
+  ['>', 'a redirection'],
+  ['(', 'a group'],
+  [')', 'a group'],
+  ['{', 'a group'],
+  ['}', 'a group'],
+  ['@', 'a splat'],
+  ['\\', 'a backslash escape'],
+]);
+/** PowerShell reads U+2018 to U+201F as quotes, so a shell cannot tell where a word ends: such a call is not plain. */
+const TYPOGRAPHIC_QUOTE = /[\u2018-\u201f]/;
+/** A glob character: the word may expand to any name the pattern matches. */
+const GLOB = /[*?[]/;
+/** Words that change the working directory, after which a relative word names another place. */
+const CHANGE_DIRECTORY = new Set(['cd', 'chdir', 'pushd', 'popd', 'set-location', 'push-location', 'pop-location', 'sl']);
+/** The journal directory name, as a path segment: `effects/release/...` after a `cd` into the state directory. */
+const JOURNAL_SEGMENT = /(?:^effects\/|\/effects(?:\/|$))/i;
+
+/** Whether a word names a read command, for the shell (case-sensitive) or PowerShell (case-insensitive). */
+function isReadName(name, powershell) {
+  if (POSIX_READS.has(name)) return true;
+  if (!powershell) return false;
+  const lower = name.toLowerCase();
+  return POSIX_READS.has(lower) || POWERSHELL_READS.has(lower);
 }
 
-/** Whether a shell command has a write verb: the shared names anywhere, the others only in command position. */
-function hasWriteVerb(toolName, command) {
-  if (WRITE_OR_REMOVE.test(command)) return true;
-  const powershell = toolName === 'PowerShell';
-  const view = commandView(command, powershell);
-  if (COMMAND_WRITE_WORD.test(view) || FIND_DELETE.test(view)) return true;
-  return powershell && POWERSHELL_WRITE_ALIAS.test(view);
+/**
+ * The denial reason for an `rg` call that could run a program or take an option from a glob, or undefined. `--pre` and
+ * `--hostname-bin` run a program. A glob whose literal part is empty or starts with `-` may expand to a file named like an
+ * option (a model can create such a file), so it is not read as a path.
+ * @param {{ text: string }[]} args
+ * @returns {string | undefined}
+ */
+function rgOptionReason(args) {
+  for (const { text } of args) {
+    if (/^--(?:pre|hostname-bin)/.test(text)) return `rg ${text} runs a program`;
+    if (GLOB.test(text)) {
+      const literal = text.slice(0, text.search(GLOB));
+      if (literal === '' || literal.startsWith('-')) return 'rg takes a glob that may expand to an option';
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Why a shell call is not a plain read, or undefined when it is one: a pipeline of read commands whose words are plain.
+ * Quotes are read as the shell reads them: single quotes hold anything; double quotes hold no variable, substitution or
+ * (Bash) backslash. A quoted command name, an unclosed quote, a line break, a typographic quote, `||` and an empty stage
+ * are not plain. A PowerShell path keeps its backslashes; a Bash backslash is an escape and is not plain.
+ * @param {string} command
+ * @param {boolean} powershell
+ * @returns {string | undefined}
+ */
+function plainReadReason(command, powershell) {
+  if (/[\r\n]/.test(command)) return 'it spans several lines';
+  if (TYPOGRAPHIC_QUOTE.test(command)) return 'it has a typographic quote';
+  const stages = [];
+  let stage = [];
+  let word = null;
+  let quote = '';
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i];
+    if (quote) {
+      if (c === quote) {
+        quote = '';
+      } else if (quote === '"' && (c === '$' || c === '`' || (!powershell && c === '\\'))) {
+        return `it has ${NOT_PLAIN.get(c)} in double quotes`;
+      } else {
+        word.text += c;
+      }
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      quote = c;
+      word ??= { text: '', quoted: false };
+      word.quoted = true;
+    } else if (c === ' ' || c === '\t') {
+      if (word) stage.push(word);
+      word = null;
+    } else if (c === '|') {
+      if (command[i + 1] === '|') return 'it has a separator, ||';
+      if (word) stage.push(word);
+      word = null;
+      if (stage.length === 0) return 'a pipeline stage is empty';
+      stages.push(stage);
+      stage = [];
+    } else if (NOT_PLAIN.has(c) && (c !== '\\' || !powershell)) {
+      return `it has ${NOT_PLAIN.get(c)}`;
+    } else {
+      word ??= { text: '', quoted: false };
+      word.text += c;
+    }
+  }
+  if (quote) return 'a quote is not closed';
+  if (word) stage.push(word);
+  if (stage.length === 0) return 'a pipeline stage is empty';
+  stages.push(stage);
+  for (const [name, ...args] of stages) {
+    if (name.quoted || !isReadName(name.text, powershell)) return `"${name.text}" is not a read command`;
+    if (name.text.toLowerCase() === 'rg') {
+      const reason = rgOptionReason(args);
+      if (reason) return reason;
+    }
+  }
+  return undefined;
 }
 
 /** The real path when it exists, following links; undefined for a missing path or a broken link. */
@@ -258,6 +239,45 @@ function mentionsJournal(command, effectsDir, baseDir) {
   return false;
 }
 
+/**
+ * Whether a shell command names the effect journal, and so may run only as a plain read. It names the journal when a word is
+ * the journal directory or lies under it, when a glob's directory is related to it (it can match a record or hold the
+ * journal), or when a word has a journal path segment. A `cd` into the state tree, or a `cd` with a variable, can make a
+ * later relative word the journal, so it names the journal too. The state directory alone does not: `install.sh --dir
+ * .omc/state` is not a journal call.
+ * @param {string} command
+ * @param {string} effectsDir
+ * @param {string} baseDir
+ * @returns {boolean}
+ */
+function namesJournal(command, effectsDir, baseDir) {
+  const effects = resolve(effectsDir);
+  const omcRoot = dirname(dirname(effects));
+  const base = resolve(baseDir);
+  let changesDirectory = false;
+  let reachesOmc = false;
+  let dynamic = false;
+  for (const raw of shellTokens(command)) {
+    const token = raw.replace(OPERAND_PREFIX, '');
+    if (CHANGE_DIRECTORY.has(token.toLowerCase())) changesDirectory = true;
+    if (token.includes('$')) dynamic = true;
+    if (JOURNAL_SEGMENT.test(token)) return true;
+    if (GLOB.test(token)) {
+      const literal = token.slice(0, token.search(GLOB));
+      const dir = literal.includes('/') ? literal.slice(0, literal.lastIndexOf('/')) : '';
+      if (dir !== '') {
+        const real = resolve(baseDir, dir);
+        if (real !== base && (real === effects || isWithin(real, effects) || isWithin(effects, real))) return true;
+      }
+      continue;
+    }
+    const target = resolve(baseDir, token);
+    if (target === effects || isWithin(effects, target)) return true;
+    if (target === omcRoot || isWithin(omcRoot, target)) reachesOmc = true;
+  }
+  return changesDirectory && (reachesOmc || dynamic);
+}
+
 /** Whether a call can rewrite a path; a dry-run preview cannot. */
 function isMutating(toolName, input) {
   if (WRITE_TOOLS.has(toolName)) return true;
@@ -309,11 +329,28 @@ function journalWriteReason(toolName, toolInput, effectsDir, baseDir) {
     return undefined;
   }
   if (SHELL_TOOLS.has(toolName) && typeof input.command === 'string') {
-    if (mentionsJournal(input.command, effectsDir, baseDir) && hasWriteVerb(toolName, input.command)) {
+    const command = input.command;
+    const powershell = toolName === 'PowerShell';
+    // Undefined when the call is a plain read pipeline: such a call cannot write, whatever path it names.
+    const notRead = plainReadReason(command, powershell);
+    if (namesJournal(command, effectsDir, baseDir)) {
+      if (notRead === undefined) return undefined;
+      return (
+        `[EFFECT GUARD] this ${toolName} call names the effect journal under ${effectsDir} and is not a plain read (${notRead}). ` +
+        `Only a pipeline of read commands (${READ_LIST}) with plain words may name the journal. Only effect_commit writes the journal.`
+      );
+    }
+    if (notRead !== undefined && mentionsJournal(command, effectsDir, baseDir) && hasWriteVerb(toolName, command)) {
       return `[EFFECT GUARD] this ${toolName} call can replace or remove an effect journal record under ${effectsDir}. Only effect_commit writes the journal.`;
     }
   }
   return undefined;
+}
+
+/** Whether a shell command has a write verb: the shared names anywhere, the others only in command position. */
+function hasWriteVerb(toolName, command) {
+  if (WRITE_OR_REMOVE.test(command) || COMMAND_WRITE_WORD.test(command) || FIND_DELETE.test(command)) return true;
+  return toolName === 'PowerShell' && POWERSHELL_WRITE_ALIAS.test(command);
 }
 
 /**
