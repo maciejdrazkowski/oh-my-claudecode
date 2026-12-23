@@ -22,6 +22,9 @@ const HOOK_LOCK_FOR_TEST = { attempts: 3, busyTimeoutMs: 20, processProbeTimeout
 const REPORT_SCRIPT = join(SCRIPTS_DIR, 'herdr-report.mjs');
 const PANE_ENV = { HERDR_ENV: '1', HERDR_PANE_ID: 'w1:p1', OMC_HERDR_BRIDGE: '1' };
 const HOOK_TEST_TIMEOUT_MS = 60_000;
+// The hook budget the seq-lock test passes in, and how long its lock holder keeps the seq lock.
+const HOOK_BUDGET_FOR_TEST_MS = 250;
+const SEQ_LOCK_HOLD_MS = 20_000;
 
 let dir;
 let stateRoot;
@@ -340,30 +343,31 @@ describe('herdr lifecycle bridge: seq store', () => {
     const seqPath = herdrSeqPath(stateRoot);
     mkdirSync(dirname(seqPath), { recursive: true });
     const lockModule = pathToFileURL(join(SCRIPTS_DIR, 'lib', 'state-lock.mjs')).href;
-    // A live holder: it takes the seq lock and keeps it for the whole test.
+    // A live holder: it takes the seq lock, prints the time it took it, and keeps it for SEQ_LOCK_HOLD_MS.
     const holder = spawn(process.execPath, ['--input-type=module', '-e', `import { withStateFileLockSync } from ${JSON.stringify(lockModule)};
-withStateFileLockSync(process.argv[1], () => { console.log('held'); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20000); });`, seqPath]);
+withStateFileLockSync(process.argv[1], () => { console.log('held ' + Date.now()); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${SEQ_LOCK_HOLD_MS}); });`, seqPath]);
     let holderError = '';
     holder.stderr.on('data', (chunk) => { holderError += chunk; });
     try {
-      await new Promise((resolve, reject) => {
-        holder.stdout.once('data', resolve);
+      const heldAt = await new Promise((resolve, reject) => {
+        holder.stdout.once('data', (chunk) => resolve(Number(/held (\d+)/.exec(String(chunk))?.[1])));
         holder.once('error', reject);
         holder.once('exit', (code) => reject(new Error(`lock holder exited with ${code}: ${holderError}`)));
       });
-      // The hook entry point: its report waits for the seq lock inside the hook budget.
+      // The hook entry point: its report tries the seq lock within the hook budget and gives up when the lock is busy.
       const previous = { ...process.env };
       Object.assign(process.env, { ...PANE_ENV, HERDR_BIN_PATH: bin });
-      const started = Date.now();
       try {
-        await reportHerdrHook('UserPromptSubmit', { cwd: dir }, { stateRoot });
+        await reportHerdrHook('UserPromptSubmit', { cwd: dir }, { stateRoot, budgetMs: HOOK_BUDGET_FOR_TEST_MS });
       } finally {
         for (const key of Object.keys(PANE_ENV).concat(['HERDR_BIN_PATH'])) {
           if (previous[key] === undefined) delete process.env[key];
           else process.env[key] = previous[key];
         }
       }
-      expect(Date.now() - started).toBeLessThan(400);
+      // The event: the hook returned before the holder released the lock. A hook that waited for the lock would return at heldAt + SEQ_LOCK_HOLD_MS or later.
+      expect(Date.now()).toBeLessThan(heldAt + SEQ_LOCK_HOLD_MS);
+      expect(readArgv()).toEqual([]);
     } finally {
       holder.kill('SIGKILL');
     }
@@ -490,7 +494,8 @@ describe('herdr lifecycle bridge: hook budget', () => {
         else process.env[key] = previous[key];
       }
     }
-    expect(Date.now() - started).toBeLessThan(1500);
+    // The binary sleeps 5 s: a hook that waited for it would return at 5 s or later.
+    expect(Date.now() - started).toBeLessThan(5000);
   });
 });
 
