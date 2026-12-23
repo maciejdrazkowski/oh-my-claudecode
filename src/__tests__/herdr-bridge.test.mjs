@@ -100,6 +100,60 @@ async function holdLockInAnotherProcess(filePath) {
   };
 }
 
+// The detached session-end worker runs at most 10 s and writes into the state directory until it exits.
+const SESSION_END_WORKER_CEILING_MS = 12_000;
+
+// Runs a hook script that can start the detached session-end worker, then waits until that worker has exited, so afterEach can
+// remove the state directory without racing the worker's writes. The worker's pid is recorded in the job manifest only while the
+// worker owns the job, and the owner is cleared on release just before the process exits, so the manifest is sampled while the
+// hook runs and afterwards. The wait ends once the hook has exited and the job is complete (or the ceiling has passed), then each
+// sampled pid is awaited; a pid still alive after 5 s is killed, as the keep-awake holder tests do.
+async function runSessionEndHook(script, payload, options) {
+  const sessionId = payload.session_id;
+  const pids = new Set();
+  let hookExited = false;
+  const hook = runHookScript(script, payload, options);
+  hook.then(() => { hookExited = true; }, () => { hookExited = true; });
+  const deadline = Date.now() + SESSION_END_WORKER_CEILING_MS;
+  for (;;) {
+    const manifest = readSessionEndManifest(sessionId);
+    if (manifest?.owner?.pid) pids.add(manifest.owner.pid);
+    const jobComplete = manifest?.phase === 'complete' && manifest.owner === null;
+    if (hookExited && (jobComplete || Date.now() >= deadline)) break;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const result = await hook;
+  for (const pid of pids) {
+    if (await pollUntil(() => !workerAlive(pid), 5000)) continue;
+    if (workerAlive(pid)) process.kill(pid, 'SIGKILL');
+    await pollUntil(() => !workerAlive(pid), 2000);
+  }
+  return result;
+}
+
+function readSessionEndManifest(sessionId) {
+  try {
+    return JSON.parse(readFileSync(join(dir, 'omc-state', 'non-git', 'state', 'session-end-jobs', `${sessionId}.json`), 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function workerAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+async function pollUntil(check, timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  while (!check() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+  return check();
+}
+
 function readSeqs() {
   return readRawArgv().map((line) => Number(/--seq (\d+)/.exec(line)?.[1]));
 }
@@ -912,7 +966,7 @@ describe('herdr lifecycle bridge: call sites in the real hook scripts (switch on
   it('no hook script does any bridge work with the switch unset', async () => {
     const payload = { hook_event_name: 'PostToolUse', session_id: 's1', tool_name: 'Bash', tool_input: { command: 'echo ok' }, tool_response: { stdout: 'ok', stderr: '', interrupted: false, isImage: false } };
     for (const script of ['keyword-detector.mjs', 'post-tool-verifier.mjs', 'session-start.mjs', 'session-end.mjs', 'persistent-mode.mjs', 'permission-handler.mjs', 'herdr-report.mjs']) {
-      await runHookScript(script, payload, { switchOn: false });
+      await (script === 'session-end.mjs' ? runSessionEndHook(script, payload, { switchOn: false }) : runHookScript(script, payload, { switchOn: false }));
       expect(existsSync(argvLog), script).toBe(false);
     }
     expect(herdrStateDirs(dir)).toEqual([]);
@@ -926,7 +980,7 @@ describe('herdr lifecycle bridge: call sites in the real hook scripts (switch on
   });
 
   it('session-end releases the pane on SessionEnd when no workflow is active', async () => {
-    await runHookScript('session-end.mjs', { hook_event_name: 'SessionEnd', session_id: 's1', reason: 'other' });
+    await runSessionEndHook('session-end.mjs', { hook_event_name: 'SessionEnd', session_id: 's1', reason: 'other' });
     expect(readArgv()).toEqual(['pane release-agent w1:p1 --source omc:runtime --seq N']);
   }, HOOK_TEST_TIMEOUT_MS);
 
