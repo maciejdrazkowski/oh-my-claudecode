@@ -147,14 +147,15 @@ beforeEach(() => {
 
 afterEach(async () => {
   const pid = holderPid();
-  // Removing the leases lets the holder end on its next poll; a holder that does not end is killed.
-  rmSync(leaseDir(), { recursive: true, force: true });
+  // Removing the leases lets the holder end on its next poll; a holder that does not end is killed. The ending holder still takes its
+  // state lock in the directory (a SQLite file and its journal), so the removal is retried until that is over.
+  rmSync(leaseDir(), { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   if (!(await until(() => !alive(pid), 5000)) && alive(pid)) process.kill(pid, 'SIGKILL');
   for (const key of Object.keys(process.env)) {
     if (!(key in ORIGINAL_ENV)) delete process.env[key];
   }
   Object.assign(process.env, ORIGINAL_ENV);
-  rmSync(base, { recursive: true, force: true });
+  rmSync(base, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 });
 
 describe('inhibitorCommand', () => {
