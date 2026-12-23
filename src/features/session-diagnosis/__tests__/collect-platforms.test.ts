@@ -478,9 +478,10 @@ describe('session stuck: Windows Get-CimInstance', () => {
     const evidence = await collectProcessEvidence(4242, {
       procRoot: '/unused',
       platform: 'win32',
+      // NowMs is epoch milliseconds, so the two readings are 1500 ms apart (sampleMs), not 1_500_000 ms (1500 s).
       runner: windowsRunner([
-        windowsTable(1_000_000, 10, CHILDREN_OF_4242),
-        windowsTable(2_500_000, 11.5, CHILDREN_OF_4242),
+        windowsTable(3_997_000, 10, CHILDREN_OF_4242),
+        windowsTable(3_998_500, 11.5, CHILDREN_OF_4242),
         windowsTable(4_000_000, 11.5, CHILDREN_OF_4242),
       ]),
       sleep: noSleep,
