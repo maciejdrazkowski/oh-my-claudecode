@@ -121,8 +121,11 @@ const source = at >= 0 ? optionArgs[at + 1] : null;
 // A --settings value that is JSON text (after white space, as Claude Code reads it) is the settings itself, not a file: it gets no copy file name of its own.
 const inlineJson = source !== null && isInlineJson(source);
 const fileSource = source !== null && !inlineJson ? source : null;
+// The process transport checks every --settings value once, in startProcessResume (subscriptionSettingsRefusal); the checks here are those of the
+// gateway copy.
+const processTransport = resume.account !== null && profile.accountPool.transport === 'process';
 let settings = {};
-if (source) {
+if (source && !processTransport) {
   settings = inlineJson ? parseSettingsObject(source, 'the --settings JSON') : readSettingsObject(source, 'the --settings file');
   if (settings === null) fail(2, 'the --settings file does not exist; start aborted');
   if (settings.apiKeyHelper) fail(2, 'the --settings file has an apiKeyHelper, which turns the subscription login off; start aborted');
@@ -190,7 +193,7 @@ function startProcessResume(profile) {
   runChild(claude, ['--resume', resume.session, ...resume.rest], env, { unstarted: () => {}, ended: () => {} });
 }
 
-if (resume.account !== null && profile.accountPool.transport === 'process') {
+if (processTransport) {
   startProcessResume(profile);
   // The child runs on its own and ends the starter with its exit code; the gateway code below must not run for it.
   return;

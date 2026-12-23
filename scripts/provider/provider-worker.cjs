@@ -27,15 +27,15 @@
 // Real binary: OMC_PROVIDER_CLAUDE_BIN, then profile.claudeBinary, then the first `claude` on PATH outside the shim directories.
 // Exit codes: 1 integrity failure, 2 bad configuration, 3 no key, no slot or refused, 4 quota gate refusal, 5 role unknown, 6 local model service of the profile not ready (its last stderr lines follow the message),
 // 127 no binary or not startable, otherwise the exit code of `claude` (128 + signal number after a signal).
-const { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, writeFileSync } = require('node:fs');
+const { appendFileSync, chmodSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, unlinkSync, writeFileSync } = require('node:fs');
 const { spawn, spawnSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { homedir } = require('node:os');
 const SIGNAL_NUMBERS = require('node:os').constants.signals;
-const { dirname, join } = require('node:path');
+const { dirname, join, resolve } = require('node:path');
 const { ProfileError, accountsOf, loadProfile, stateDirOf, statePath, subscriptionNeedsGateway } = require('./lib/profile.cjs');
 const { advisorControls, claudeConfigDirEnvOf, configDirOf, executorEnv, isAccountPoolGateway, isForeignProvider, stripProviderEnv, withoutGatewayEnv, withoutVariables } = require('./lib/env.cjs');
-const { subscriptionSettingsRefusal } = require('./lib/subscription-settings.cjs');
+const { isInlineJson, subscriptionSettingsRefusal } = require('./lib/subscription-settings.cjs');
 const accountsLib = require('./lib/accounts.cjs');
 const { keySourcesOf, obtainKey } = require('./lib/key-source.cjs');
 const { mask } = require('./lib/redact.cjs');
@@ -43,7 +43,7 @@ const settingsLib = require('./lib/settings.cjs');
 const instructionsLib = require('./lib/instructions.cjs');
 const { acquireSlot, releaseSlot } = require('./lib/slots.cjs');
 const { gate } = require('./lib/quota.cjs');
-const { resolveEndpoint } = require('./lib/proxy-state.cjs');
+const { proxyDir, resolveEndpoint } = require('./lib/proxy-state.cjs');
 const localService = require('./lib/local-service.cjs');
 const { failureClass } = require('./lib/failure-class.cjs');
 const { baselineFile, compareDigest, gitDigest, markBaselineChecked, sweepBaselines, writeBaseline } = require('./lib/git-integrity.cjs');
@@ -103,6 +103,21 @@ const startDirect = () => {
 };
 // --settings goes at the end (before `--` when present): the last value of a repeated option wins, so our settings win over the caller's.
 const withSettings = (args, file) => { const k = args.indexOf('--'); return k < 0 ? [...args, '--settings', file] : [...args.slice(0, k), '--settings', file, ...args.slice(k)]; };
+// The --settings values of an argument list and the list without them; the options and the `--` terminator are read as the subscription check reads them.
+const takeSettings = (args) => {
+  const end = args.indexOf('--');
+  const head = end < 0 ? args : args.slice(0, end);
+  const values = [];
+  const rest = [];
+  for (let i = 0; i < head.length; i += 1) {
+    if (head[i] === '--settings') {
+      if (i + 1 < head.length) values.push(head[i + 1]);
+      i += 1;
+    } else if (head[i].startsWith('--settings=')) values.push(head[i].slice('--settings='.length));
+    else rest.push(head[i]);
+  }
+  return { values, rest: end < 0 ? rest : [...rest, ...args.slice(end)] };
+};
 const withFlag = (args, name, value) => { const k = args.indexOf('--'); return k < 0 ? [...args, name, value] : [...args.slice(0, k), name, value, ...args.slice(k)]; };
 
 // Mode 1: a nested claude inside a provider process (env of the session inherited, including ANTHROPIC_AUTH_TOKEN with the provider key).
@@ -483,6 +498,9 @@ if (!direct && !env.OMC_TEAM_WORKER) {
   const accountsStateDir = poolWorker ? statePath(profile, env, 'accounts') : null;
   const accountsWorkerId = randomUUID();
   let accountLease = null; // { owner, account } from the lease until its release
+  // The settings copy of this start (the guard hook and the caller's own --settings): removed when a refusal ends the start and after the last child has ended.
+  let settingsCopy = null;
+  const removeSettingsCopy = () => { if (!settingsCopy) return; try { unlinkSync(settingsCopy); } catch { /* already gone */ } settingsCopy = null; };
   const poolEnv = {};
   const releaseAccount = () => {
     if (!accountLease) return;
@@ -516,6 +534,7 @@ if (!direct && !env.OMC_TEAM_WORKER) {
   };
   if (poolWorker) {
     const refuse = (message, result, code) => {
+      removeSettingsCopy();
       record({ ...baseRow, session_id: null, result, reason: message });
       fail(code, `${message}; worker start aborted`);
     };
@@ -530,6 +549,29 @@ if (!direct && !env.OMC_TEAM_WORKER) {
       const refusal = subscriptionSettingsRefusal({ configDir, projectDir: gitCwd, settingsArgs: finalArgs });
       if (refusal) refuse(refusal, RESULT.ABORTED_BAD_CONFIG, 2);
     }
+    // The guard hook of this worker, in a copy of its settings (the account marker sits in the hook command only). The caller's own --settings
+    // stays in the copy: claude keeps the last --settings, so the copy replaces every one of the arguments and carries their last value.
+    const caller = takeSettings(finalArgs);
+    let callerSettings = {};
+    if (caller.values.length > 0) {
+      const value = caller.values[caller.values.length - 1];
+      try {
+        // A byte order mark and a file without text are read as the subscription check reads them.
+        const text = (isInlineJson(value) ? value : readFileSync(resolve(gitCwd, value), 'utf8')).replace(/^\uFEFF/, '');
+        if (text.trim() !== '') callerSettings = JSON.parse(text);
+      } catch (e) {
+        refuse(`the --settings of the arguments cannot be read for the account guard (${(e && e.code) || 'invalid JSON'})`, RESULT.ABORTED_BAD_CONFIG, 2);
+      }
+    }
+    const copyDir = statePath(profile, env, 'worker-settings');
+    const copyFile = join(copyDir, `worker-account-${Date.now()}-${randomUUID().slice(0, 8)}.json`);
+    const copyInTree = settingsLib.unignoredInWorkTree([copyFile], gitCwd);
+    if (copyInTree) refuse(`the state directory ${copyDir} lies inside the work tree ${copyInTree} and git does not ignore it there, so the settings copy could be committed; keep the state directory outside the work tree or ignored by git`, RESULT.ABORTED_BAD_CONFIG, 2);
+    mkdirSync(copyDir, { recursive: true, mode: 0o700 });
+    settingsLib.sweepCopies(copyDir);
+    settingsLib.writeSettingsCopy(copyFile, settingsLib.accountWorkerSettings(callerSettings, { guardPath: join(__dirname, 'provider-bash-guard.cjs'), profile, accountsDir: accountsStateDir, proxyDir: proxyDir(profile, env) }));
+    settingsCopy = copyFile;
+    finalArgs = withSettings(caller.rest, copyFile);
     const taken = takeAccount();
     if (!taken.ok) refuse(taken.message, taken.result, 3);
     poolEnv.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB = '1';
@@ -592,6 +634,7 @@ if (!direct && !env.OMC_TEAM_WORKER) {
     if (slot) releaseSlot(slot.file);
     releaseAccount();
     if (leased) localService.release(profile, env);
+    removeSettingsCopy();
     fail(signalCode(interrupted), `interrupted by ${interrupted} before claude started`);
   }
   // The child claude is run with spawn and awaited (result in the shape of spawnSync: { status, signal, error }); signals of the wrapper go to it.
@@ -762,6 +805,7 @@ if (!direct && !env.OMC_TEAM_WORKER) {
     if (slot) releaseSlot(slot.file);
     releaseAccount();
     if (leased) localService.release(profile, env);
+    removeSettingsCopy();
   }
   // After the child ends the signal handlers are removed (default action): classifying a failure (the quota read up to 15 s, the transcript, the .git digest) no longer swallows SIGTERM/SIGINT/SIGHUP.
   for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.removeAllListeners(signal);

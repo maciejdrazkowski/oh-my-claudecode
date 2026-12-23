@@ -38,6 +38,7 @@ const FAKE_CLAUDE = [
   `#!${process.execPath}`,
   "const fs = require('node:fs');",
   'const home = process.env.HOME;',
+  "const i = process.argv.lastIndexOf('--settings'); if (i >= 0) { const v = process.argv[i + 1]; if (v.trimStart().startsWith('{')) fs.writeFileSync(home + '/fake.settings.json', v); else fs.copyFileSync(v, home + '/fake.settings.json'); }",
   'const seen = { argv: process.argv.slice(2), path: process.env.PATH || \'\', env: {}, hookConfigDir: null };',
   `for (const n of ${JSON.stringify(SEEN_NAMES)}) seen.env[n] = process.env[n] ?? null;`,
   `const secrets = {}; for (const n of ${JSON.stringify(SECRET_NAMES)}) secrets[n] = process.env[n] ?? null;`,
@@ -84,7 +85,7 @@ describe.skipIf(process.platform === 'win32')('provider worker of a Claude role 
     const leasesOnDisk = () => JSON.parse(readFileSync(join(state, 'state.json'), 'utf8')).leases;
     const workers = () => (existsSync(join(dir, 'cfg', 'state', 'workers.jsonl')) ? readFileSync(join(dir, 'cfg', 'state', 'workers.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line)) : []);
     const run = (extraEnv = {}, args = ['--model', 'opus']) => {
-      for (const name of ['fake.seen.json', 'fake.secrets.json']) rmSync(join(home, name), { force: true });
+      for (const name of ['fake.seen.json', 'fake.secrets.json', 'fake.settings.json']) rmSync(join(home, name), { force: true });
       const result = spawnSync(process.execPath, [WORKER_SCRIPT, ...args], {
         encoding: 'utf8',
         cwd: join(dir, 'work'),
@@ -104,6 +105,38 @@ describe.skipIf(process.platform === 'win32')('provider worker of a Claude role 
   };
   const keyFile = (value) => fakeKeyFile(join(tmp.dir, `keys-${++counter}`), value);
 
+  it('the guard hook of the worker copy refuses cat of its key file and env, lets echo through, and the copy is removed when the child has ended', () => {
+    const key = keyFile('FAKE-KEY-HOOK-0123456789');
+    const f = fixture([account('a', { file: key })]);
+    const lead = { ...LEAD_GATEWAY, OMC_ACCOUNTS_STATE_DIR: f.state, ANTHROPIC_CUSTOM_HEADERS: 'x-omc-accounts-token: client-token-0123' };
+    const r = f.run(lead, ['--model', 'opus']);
+    expect(r.status, r.stderr).toBe(0);
+    const seen = f.seen();
+    expect(existsSync(seen.argv[seen.argv.indexOf('--settings') + 1]), 'the settings copy is removed after the last child').toBe(false);
+    // The copy the child received (the fake claude keeps it in its home directory); its hook runs here as the child runs it.
+    const copy = JSON.parse(readFileSync(join(f.home, 'fake.settings.json'), 'utf8'));
+    const hook = copy.hooks.PreToolUse.find((entry) => entry.hooks[0].command.includes('provider-bash-guard')).hooks[0].command;
+    const hookAnswer = (command) => spawnSync(hook, { shell: true, encoding: 'utf8', input: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }), env: { PATH: process.env.PATH, HOME: f.home } });
+    for (const command of [`cat ${key}`, 'env']) expect(hookAnswer(command).stdout, command).toContain('"permissionDecision":"deny"');
+    const allowed = hookAnswer('echo ok');
+    expect(allowed.status).toBe(0);
+    expect(allowed.stdout).not.toContain('"permissionDecision":"deny"');
+  });
+
+  it('keeps the own --settings of the caller in the account guard copy and passes one --settings', () => {
+    const f = fixture([account('a', { file: keyFile('FAKE-KEY-A-0123456789') })]);
+    const lead = { ...LEAD_GATEWAY, OMC_ACCOUNTS_STATE_DIR: f.state, ANTHROPIC_CUSTOM_HEADERS: 'x-omc-accounts-token: client-token-0123' };
+    const own = { permissions: { deny: ['Bash(rm -rf /)'] } };
+    const r = f.run(lead, ['--model', 'opus', '--settings', JSON.stringify(own)]);
+    expect(r.status, r.stderr).toBe(0);
+    const seen = f.seen();
+    expect(seen.argv.filter((arg) => arg === '--settings')).toHaveLength(1);
+    const copy = JSON.parse(readFileSync(join(f.home, 'fake.settings.json'), 'utf8'));
+    expect(copy.permissions).toEqual(own.permissions);
+    expect(copy.hooks.PreToolUse).toHaveLength(1);
+    expect(copy.hooks.PreToolUse[0].hooks[0].command).toContain('OMC_ACCOUNT_POOL=anthropic');
+  });
+
   it('takes the lease of the account with the fewest leases, passes the lead gateway keys, gives no provider restrictions, and releases the lease at the end', () => {
     const f = fixture([account('a', { file: keyFile('FAKE-KEY-A-0123456789') }), account('b', { file: keyFile('FAKE-KEY-B-0123456789') })]);
     // Another worker holds account a.
@@ -114,7 +147,17 @@ describe.skipIf(process.platform === 'win32')('provider worker of a Claude role 
     expect(r.called).toBe(true);
     const seen = f.seen();
     // No provider role: no provider settings, no provider marker, no shim directory in PATH.
-    expect(seen.argv).not.toContain('--settings');
+    // The one --settings is the copy of the account guard: its hook carries the account marker and the accounts directory, and no address or token.
+    expect(seen.argv.filter((arg) => arg === '--settings')).toHaveLength(1);
+    const guardCopy = readFileSync(join(f.home, 'fake.settings.json'), 'utf8');
+    const copy = JSON.parse(guardCopy);
+    expect(copy.env).toBeUndefined();
+    expect(copy.apiKeyHelper).toBeUndefined();
+    expect(copy.hooks.PreToolUse).toHaveLength(1);
+    expect(copy.hooks.PreToolUse[0].hooks[0].command).toContain('OMC_ACCOUNT_POOL=anthropic');
+    expect(copy.hooks.PreToolUse[0].hooks[0].command).toContain('OMC_ACCOUNTS_STATE_DIR=');
+    expect(guardCopy).not.toContain(lead.ANTHROPIC_BASE_URL);
+    expect(guardCopy).not.toContain('client-token-0123');
     expect(seen.env.OMC_PROVIDER).toBeNull();
     expect(seen.path.startsWith(join(f.dir, 'cfg', 'state', 'shims-worker'))).toBe(false);
     // The gateway keys of the lead arrive unchanged; the child holds no account token and the scrub switch is on.
