@@ -140,7 +140,8 @@ describe('getent parsers on saved output', () => {
 
   it('reads the names of the passwd entries whose primary group is the gid', () => {
     expect(getentPrimaryUsers(GETENT_PASSWD, '20')).toEqual(['alice', 'bob']);
-    expect(getentPrimaryUsers(GETENT_PASSWD, '1001')).toEqual([]);
+    expect(getentPrimaryUsers(GETENT_PASSWD, '1001')).toEqual(['carol']);
+    expect(getentPrimaryUsers(GETENT_PASSWD, '30')).toEqual([]);
   });
 
   it('accepts only nsswitch sources that are local files or systemd', () => {

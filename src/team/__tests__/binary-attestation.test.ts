@@ -385,7 +385,8 @@ describe('Windows attestation identity (platform faked)', () => {
     expect(attestation).toEqual({
       status: 'attested_identity',
       path: binary,
-      realpath: binary,
+      // The native realpath expands 8.3 names (RUNNER~1 becomes runneradmin on Windows); the fixture path may hold one.
+      realpath: realpathSync.native(binary),
       dev: expect.any(String),
       ino: expect.any(String),
       size: String(statSync(binary).size),
