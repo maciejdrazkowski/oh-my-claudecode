@@ -100,7 +100,7 @@ describe('session stuck: classification', () => {
     const fx = makeProcRoot([{ pid: 4242, state: 'D', cpuPercent: 0 }]);
     const { runner, calls } = fakeRunner(LISTING_EMPTY);
 
-    const evidence = await collectProcessEvidence(4242, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const evidence = await collectProcessEvidence(4242, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
 
     expect(evidence).not.toBeNull();
     expect(classifyProcess(evidence!).classes).toContain('uninterruptible');
@@ -115,8 +115,8 @@ describe('session stuck: classification', () => {
     ]);
     const { runner } = fakeRunner(LISTING_EMPTY);
 
-    const stopped = await collectProcessEvidence(100, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
-    const zombie = await collectProcessEvidence(101, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const stopped = await collectProcessEvidence(100, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const zombie = await collectProcessEvidence(101, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
 
     expect(classifyProcess(stopped!).classes).toContain('stopped');
     expect(classifyProcess(zombie!).classes).toContain('zombie');
@@ -127,7 +127,7 @@ describe('session stuck: classification', () => {
     const fx = makeProcRoot([{ pid: 103, state: 't' }]);
     const { runner } = fakeRunner(LISTING_EMPTY);
 
-    const evidence = await collectProcessEvidence(103, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const evidence = await collectProcessEvidence(103, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
 
     expect(classifyProcess(evidence!).classes).toContain('stopped');
     fx.cleanup();
@@ -140,8 +140,8 @@ describe('session stuck: classification', () => {
     ]);
     const { runner } = fakeRunner(LISTING_EMPTY);
 
-    const big = await collectProcessEvidence(200, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
-    const small = await collectProcessEvidence(201, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const big = await collectProcessEvidence(200, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const small = await collectProcessEvidence(201, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
 
     expect(classifyProcess(big!).classes).toContain('high-rss');
     expect(classifyProcess(small!).classes).not.toContain('high-rss');
@@ -158,8 +158,8 @@ describe('session stuck: classification', () => {
       ss: { status: 0, stdout: 'ESTAB 0 0 10.0.0.1:1 10.0.0.2:443 users:(("claude",pid=300,fd=7))\n' },
     });
 
-    const idle = await collectProcessEvidence(300, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
-    const busy = await collectProcessEvidence(301, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const idle = await collectProcessEvidence(300, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const busy = await collectProcessEvidence(301, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
 
     expect(classifyProcess(idle!).classes).toContain('network-wait-suspect');
     expect(classifyProcess(busy!).classes).toContain('cpu-loop');
@@ -170,7 +170,7 @@ describe('session stuck: classification', () => {
     const fx = makeProcRoot([{ pid: 310, state: 'S', cpuPercent: 0 }]);
     const { runner } = fakeRunner(LISTING_EMPTY);
 
-    const evidence = await collectProcessEvidence(310, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const evidence = await collectProcessEvidence(310, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
 
     expect(evidence!.connections).toBe(0);
     expect(classifyProcess(evidence!).classes).not.toContain('network-wait-suspect');
@@ -184,7 +184,7 @@ describe('session stuck: classification', () => {
       ss: { status: 0, stdout: 'ESTAB 0 0 10.0.0.1:1 10.0.0.2:443 users:(("claude",pid=500,fd=3))\n' },
     });
 
-    const evidence = await collectProcessEvidence(500, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const evidence = await collectProcessEvidence(500, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
 
     expect(evidence!.connections).toBeNull();
     expect(calls.map((call) => call.cmd)).not.toContain('ss');
@@ -208,8 +208,8 @@ describe('session stuck: classification', () => {
       },
     });
 
-    const small = await collectProcessEvidence(12, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
-    const big = await collectProcessEvidence(1234, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const small = await collectProcessEvidence(12, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const big = await collectProcessEvidence(1234, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
 
     expect(small!.connections).toBe(1);
     expect(big!.connections).toBe(2);
@@ -228,7 +228,7 @@ describe('session stuck: classification', () => {
     );
     const { runner } = fakeRunner(LISTING_EMPTY);
 
-    const evidence = await collectProcessEvidence(400, { procRoot: fx.root, runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
+    const evidence = await collectProcessEvidence(400, { procRoot: fx.root, platform: 'linux', runner, sleep: fx.sleep, sampleMs: SAMPLE_MS });
 
     expect(evidence!.children.map((child) => child.pid).sort()).toEqual([401, 402]);
     expect(evidence!.children.find((child) => child.pid === 401)!.ageSeconds).toBe(100_000);
@@ -329,6 +329,7 @@ describe('session stuck: command', () => {
     writeDebugLog(fx.root, 'sess1', `${'a'.repeat(300 * 1024)}\nLAST LINE\n`);
     const evidence = await collectProcessEvidence(4242, {
       procRoot: fx.root,
+      platform: 'linux',
       runner: fakeRunner(LISTING_EMPTY).runner,
       sleep: fx.sleep,
       sampleMs: SAMPLE_MS,
@@ -345,6 +346,7 @@ describe('session stuck: command', () => {
     writeFileSync(join(fx.root, '.claude', 'x.txt'), 'secret line\n');
     const evidence = await collectProcessEvidence(4242, {
       procRoot: fx.root,
+      platform: 'linux',
       runner: fakeRunner(LISTING_EMPTY).runner,
       sleep: fx.sleep,
       sampleMs: SAMPLE_MS,
@@ -538,6 +540,7 @@ describe('session stuck: command', () => {
     writeDebugLog(fx.root, 'sess1', ['API_TOKEN:', 'zq8Lw2Pn7Rt4', ...filler].join('\n') + '\n');
     const evidence = await collectProcessEvidence(4242, {
       procRoot: fx.root,
+      platform: 'linux',
       runner: fakeRunner(LISTING_EMPTY).runner,
       sleep: fx.sleep,
       sampleMs: SAMPLE_MS,
@@ -554,6 +557,7 @@ describe('session stuck: command', () => {
     writeDebugLog(fx.root, 'sess1', 'q'.repeat(300 * 1024));
     const evidence = await collectProcessEvidence(4242, {
       procRoot: fx.root,
+      platform: 'linux',
       runner: fakeRunner(LISTING_EMPTY).runner,
       sleep: fx.sleep,
       sampleMs: SAMPLE_MS,
@@ -610,6 +614,7 @@ describe('session stuck: command', () => {
     writeDebugLog(fx.root, 'sess1', head + fragment + rest + pad);
     const evidence = await collectProcessEvidence(4242, {
       procRoot: fx.root,
+      platform: 'linux',
       runner: fakeRunner(LISTING_EMPTY).runner,
       sleep: fx.sleep,
       sampleMs: SAMPLE_MS,
@@ -660,8 +665,8 @@ describe('session stuck: command', () => {
     }
   });
 
-  it('refuses platforms without Linux /proc with exit 2', async () => {
-    for (const platform of ['win32', 'darwin'] as const) {
+  it('refuses a platform with no evidence reader, with exit 2', async () => {
+    for (const platform of ['freebsd', 'openbsd'] as const) {
       const lines: string[] = [];
       const code = await sessionStuckCommand('4242', { platform, write: (line) => lines.push(line) });
       expect(code).toBe(2);

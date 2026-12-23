@@ -5,12 +5,14 @@
  * - Any other text is a description of the symptom. It is printed, never passed to a command.
  * - With no target every session that `claude agents --json` lists is diagnosed.
  *
- * The command never sends a signal. It reads /proc, so it runs on Linux only.
+ * The command never sends a signal. It reads /proc on Linux, runs ps and lsof on macOS, and runs PowerShell's
+ * Get-CimInstance on Windows. Evidence a platform cannot supply is printed as unavailable, with its reason.
  */
 
 import {
   collectProcessEvidence,
   defaultSessionRunner,
+  EvidenceUnavailableError,
   listSessions,
   type ListedSession,
   type ProcessEvidence,
@@ -30,6 +32,8 @@ export interface SessionStuckDeps {
 }
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['linux', 'darwin', 'win32'];
 
 // A space inside one argument is read as this mark in the joined text, so a value that holds spaces stays one value.
 const ARG_SPACE = '\u2423';
@@ -54,12 +58,14 @@ function formatEvidence(evidence: ProcessEvidence): string[] {
   const [first, second] = evidence.samples;
   const diagnosis: Diagnosis = classifyProcess(evidence);
   const lines = [
-    `pid ${evidence.pid} (parent ${evidence.ppid}): state ${first.state} then ${second.state}`,
+    `pid ${evidence.pid} (parent ${evidence.ppid}): state ${first.state ?? 'unavailable'} then ${second.state ?? 'unavailable'}`,
     `  cpu: ${first.cpuPercent.toFixed(1)}% then ${second.cpuPercent.toFixed(1)}%; rss: ${second.rssKb} KB`,
     `  classes: ${diagnosis.classes.join(', ') || 'none'}`,
     ...diagnosis.proposals.map((proposal) => `  proposal: ${proposal}`),
   ];
   if (evidence.connections !== null) lines.push(`  connections: ${evidence.connections}`);
+  if (evidence.openFiles !== null) lines.push(`  open files: ${evidence.openFiles}`);
+  for (const entry of evidence.unavailable) lines.push(`  unavailable: ${entry.item} (${entry.reason})`);
   lines.push(`  command: ${printable(maskArgv(evidence.argv))}`);
   lines.push(`  children: ${evidence.children.length}`);
   for (const child of evidence.children) {
@@ -72,12 +78,15 @@ function formatEvidence(evidence: ProcessEvidence): string[] {
   return lines;
 }
 
-/** Resolves to the process exit code: 0 done, 1 the target is missing or unreadable, 2 unsupported platform. */
+/**
+ * Resolves to the process exit code: 0 done, 1 the PID does not exist, the session list cannot be read, or some evidence
+ * cannot be read, 2 unsupported platform.
+ */
 export async function sessionStuckCommand(target: string | undefined, deps: SessionStuckDeps = {}): Promise<number> {
   const write = deps.write ?? ((line: string) => console.log(line));
   const platform = deps.platform ?? process.platform;
-  if (platform !== 'linux') {
-    write('omc session stuck: unsupported platform (needs Linux /proc)');
+  if (!SUPPORTED_PLATFORMS.includes(platform)) {
+    write('omc session stuck: unsupported platform (needs Linux /proc, macOS ps, or Windows PowerShell)');
     return 2;
   }
   const procRoot = deps.procRoot ?? '/proc';
@@ -95,7 +104,14 @@ export async function sessionStuckCommand(target: string | undefined, deps: Sess
       return 1;
     }
     const sessionId = listed.find((session) => session.pid === pid)?.sessionId;
-    const evidence = await collectProcessEvidence(pid, { procRoot, runner, sleep, configDir, sessionId });
+    let evidence: ProcessEvidence | null;
+    try {
+      evidence = await collectProcessEvidence(pid, { procRoot, platform, runner, sleep, configDir, sessionId });
+    } catch (error) {
+      if (!(error instanceof EvidenceUnavailableError)) throw error;
+      write(`pid ${pid}: unavailable: ${error.message}`);
+      return 1;
+    }
     if (!evidence) {
       write(`no process with pid ${target}`);
       return 1;
@@ -113,13 +129,29 @@ export async function sessionStuckCommand(target: string | undefined, deps: Sess
     write('no sessions listed');
     return 0;
   }
+  let exitCode = 0;
   for (const session of listed) {
-    const evidence = await collectProcessEvidence(session.pid, { procRoot, runner, sleep, configDir, sessionId: session.sessionId });
+    let evidence: ProcessEvidence | null;
+    try {
+      evidence = await collectProcessEvidence(session.pid, {
+        procRoot,
+        platform,
+        runner,
+        sleep,
+        configDir,
+        sessionId: session.sessionId,
+      });
+    } catch (error) {
+      if (!(error instanceof EvidenceUnavailableError)) throw error;
+      write(`pid ${session.pid}: unavailable: ${error.message}`);
+      exitCode = 1;
+      continue;
+    }
     if (!evidence) {
       write(`pid ${session.pid}: gone`);
       continue;
     }
     for (const line of formatEvidence(evidence)) write(line);
   }
-  return 0;
+  return exitCode;
 }
