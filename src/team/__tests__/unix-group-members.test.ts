@@ -90,8 +90,8 @@ function darwinAnswers(overrides: Record<string, string> = {}): Record<string, s
     '. -list /Users PrimaryGroupID': DSCL_USERS,
     '/Search -list /Users PrimaryGroupID': DSCL_USERS,
     '/Search -read / CSPSearchPath': 'CSPSearchPath: /Local/Default\n /BSD/local\n',
-    '/Search -read /Users/alice': 'RecordName: alice\nGeneratedUID: 6A1B9C2E-0000-0000-0000-000000000101\n',
-    '/Search -read /Users/bob': 'RecordName: bob\nGeneratedUID: 6A1B9C2E-0000-0000-0000-000000000102\n',
+    '/Search -read /Users/alice GeneratedUID': 'GeneratedUID: 6A1B9C2E-0000-0000-0000-000000000101\n',
+    '/Search -read /Users/bob GeneratedUID': 'GeneratedUID: 6A1B9C2E-0000-0000-0000-000000000102\n',
     ...overrides,
   };
 }

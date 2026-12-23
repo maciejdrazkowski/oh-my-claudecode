@@ -5,6 +5,8 @@ import { readFileSync } from 'fs';
 const GETENT = '/usr/bin/getent';
 const DSCL = '/usr/bin/dscl';
 const NSSWITCH = '/etc/nsswitch.conf';
+// A whole account database or a group record can exceed the 1 MiB default of execFileSync. Past this cap the call throws, and the list is refused.
+const MAX_OUTPUT_BYTES = 16 * 1024 * 1024;
 
 /**
  * Who can write through a Unix group: the names in its member list and the users whose primary group it is. Neither
@@ -23,7 +25,7 @@ export function unixGroupMemberNames(gid: bigint): string[] | null {
 }
 
 function run(command: string, args: string[]): string {
-  return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000 });
+  return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5_000, maxBuffer: MAX_OUTPUT_BYTES });
 }
 
 /**
@@ -63,7 +65,7 @@ function darwinGroupMembers(gid: bigint): string[] {
   // Every GeneratedUID in GroupMembers must belong to an account named in GroupMembership. An identifier that no name holds is
   // a member the list does not show, so it is refused. A name without an identifier is a listed member, and it stays.
   const accounts = new Set(
-    listedOnSearch.map((name) => dsclGeneratedUid(dscl('/Search', ['-read', `/Users/${name}`]))),
+    listedOnSearch.map((name) => dsclGeneratedUid(dscl('/Search', ['-read', `/Users/${name}`, 'GeneratedUID']))),
   );
   if (dsclGroupMemberIds(searchRecord).some((memberId) => !accounts.has(memberId))) {
     throw new Error('group has a member without a name');
