@@ -1,20 +1,67 @@
 import { createHash } from 'crypto';
-import { mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { attestBinary, verifyAttestation, type WorkerBinaryAttestation } from '../binary-attestation.js';
+import {
+  attestBinary,
+  BinaryAttestationRefusedError,
+  verifyAttestation,
+  type WorkerBinaryAttestation,
+} from '../binary-attestation.js';
 
 // Runs on the Windows runner of ci.yml (test-windows): real realpath, NTFS file index and file content.
 const roots: string[] = [];
 const CONTENT = 'MZ-fixture-one';
+// Same length as the first content, so a rewrite keeps the size and only the hash can show it.
+const SCRIPT_CONTENT = 'console.log("one");\n';
+const SCRIPT_REWRITTEN = 'console.log("two");\n';
 
-function fixture(): string {
+function tempRoot(): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-binary-attest-win-')));
   roots.push(root);
-  const binary = join(root, 'codex.exe');
+  return root;
+}
+
+function fixture(): string {
+  const binary = join(tempRoot(), 'codex.exe');
   writeFileSync(binary, CONTENT);
   return binary;
+}
+
+// The shape npm writes for a package bin: a .cmd shim that runs the bin script through node, with %dp0% for its own directory.
+function npmShimFixture(): { shim: string; script: string } {
+  const root = tempRoot();
+  const pkg = join(root, 'node_modules', '@openai', 'codex');
+  mkdirSync(join(pkg, 'bin'), { recursive: true });
+  writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@openai/codex', bin: { codex: 'bin/codex.js' } }));
+  const script = join(pkg, 'bin', 'codex.js');
+  writeFileSync(script, SCRIPT_CONTENT);
+  // npm also writes an extensionless POSIX shim beside the .cmd; the attestation does not read it.
+  writeFileSync(join(root, 'codex'), '#!/bin/sh\nexit 0\n');
+  const shim = join(root, 'codex.cmd');
+  writeFileSync(shim, npmShimText());
+  return { shim, script };
+}
+
+function npmShimText(): string {
+  return [
+    '@ECHO off',
+    'GOTO start',
+    ':find_dp0',
+    'SET dp0=%~dp0',
+    'EXIT /b',
+    ':start',
+    'SETLOCAL',
+    'CALL :find_dp0',
+    'IF EXIST "%dp0%\\node.exe" (',
+    '  SET "_prog=%dp0%\\node.exe"',
+    ') ELSE (',
+    '  SET "_prog=node"',
+    ')',
+    'endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*',
+    '',
+  ].join('\r\n');
 }
 
 function refusalCode(attestation: WorkerBinaryAttestation): string | undefined {
@@ -73,5 +120,48 @@ describe.skipIf(process.platform !== 'win32')('Windows binary attestation on a r
     const attestation = attestBinary(binary);
     rmSync(binary);
     expect(refusalCode(attestation)).toBe('binary_replaced');
+  });
+
+  it('attests a npm .cmd shim with the identity and content of the package bin script it starts', () => {
+    const { shim, script } = npmShimFixture();
+    const attestation = attestBinary(shim);
+    expect(attestation).toEqual({
+      status: 'attested_identity',
+      path: shim,
+      realpath: realpathSync.native(shim),
+      dev: expect.any(String),
+      ino: expect.any(String),
+      size: String(Buffer.byteLength(npmShimText())),
+      sha256: createHash('sha256').update(npmShimText()).digest('hex'),
+      script: {
+        realpath: realpathSync.native(script),
+        dev: expect.any(String),
+        ino: expect.any(String),
+        size: String(Buffer.byteLength(SCRIPT_CONTENT)),
+        sha256: createHash('sha256').update(SCRIPT_CONTENT).digest('hex'),
+      },
+    });
+    expect(refusalCode(attestation)).toBeUndefined();
+  });
+
+  it('refuses a package bin script rewritten to the same size as binary_replaced', () => {
+    const { shim, script } = npmShimFixture();
+    const attestation = attestBinary(shim);
+    writeFileSync(script, SCRIPT_REWRITTEN);
+    expect(refusalCode(attestation)).toBe('binary_replaced');
+  });
+
+  it('refuses a shim rewritten as binary_replaced even when its script is unchanged', () => {
+    const { shim } = npmShimFixture();
+    const attestation = attestBinary(shim);
+    writeFileSync(shim, `${npmShimText()}REM changed\r\n`);
+    expect(refusalCode(attestation)).toBe('binary_replaced');
+  });
+
+  it('refuses a .cmd that names no package bin script as shim_unrecognized', () => {
+    const cmd = join(tempRoot(), 'tool.cmd');
+    writeFileSync(cmd, '@echo off\r\necho hello\r\n');
+    expect(() => attestBinary(cmd)).toThrow(BinaryAttestationRefusedError);
+    expect(() => attestBinary(cmd)).toThrow('shim_unrecognized');
   });
 });

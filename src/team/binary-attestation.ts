@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import { closeSync, lstatSync, openSync, readlinkSync, readSync, realpathSync, statSync, type BigIntStats } from 'fs';
 import { userInfo } from 'os';
 import { dirname, isAbsolute, resolve, sep } from 'path';
+import { binScriptOf } from '../../scripts/lib/windows-shim.mjs';
 import { unixGroupMemberNames } from './unix-group-members.js';
 
 /**
@@ -11,15 +12,19 @@ import { unixGroupMemberNames } from './unix-group-members.js';
  * module records what the file is (dev:ino, size, mtime), which directories and
  * links the launch path passes through, and who can change each of them, then
  * re-checks that identity before each worker spawn. On Windows, where owners and
- * modes are not read, it records the realpath, dev:ino and SHA-256 instead.
+ * modes are not read, it records the realpath, dev:ino and SHA-256 instead, and
+ * for a .cmd or .bat shim also the package bin script the shim starts.
  * Gated by OMC_WORKER_BINARY_ATTEST=1.
  */
+
+const COMMAND_FILE = /\.(?:cmd|bat)$/i;
 
 export type BinaryAttestationRefusal =
   | 'owner_untrusted'
   | 'file_writable_by_others'
   | 'ancestor_writable'
-  | 'symlink_limit';
+  | 'symlink_limit'
+  | 'shim_unrecognized';
 
 export type BinaryAttestationCode =
   | BinaryAttestationRefusal
@@ -45,18 +50,24 @@ export interface AttestedBinary {
   chain: BinaryAttestationChainEntry[];
 }
 
-/**
- * Windows: the owner and ACL are not read, so this attests only what the file is (realpath, volume serial and file
- * index as dev:ino) and what it holds (SHA-256). It does not show who may write the directories above it.
- */
-export interface WindowsAttestedBinary {
-  status: 'attested_identity';
-  path: string;
+/** What a Windows file is (realpath, volume serial and file index as dev:ino) and what it holds (SHA-256). */
+export interface WindowsFileIdentity {
   realpath: string;
   dev: string;
   ino: string;
   size: string;
   sha256: string;
+}
+
+/**
+ * Windows: the owner and ACL are not read, so this attests only the identity and content of the file. A .cmd or .bat
+ * shim also has the identity and content of the package bin script it starts (`script`): a shim that is unchanged
+ * while its script is replaced would start new code. It does not show who may write the directories above it.
+ */
+export interface WindowsAttestedBinary extends WindowsFileIdentity {
+  status: 'attested_identity';
+  path: string;
+  script?: WindowsFileIdentity;
 }
 
 export type WorkerBinaryAttestation = AttestedBinary | WindowsAttestedBinary;
@@ -103,11 +114,12 @@ export function isWritableAncestor(
 
 /**
  * A shared group may write a directory above the binary when every one of its members is the current user or root:
- * a single-user machine's admin or staff group passes. Another member, or a member list that cannot be read, refuses.
+ * a single-user machine's admin or staff group passes. Another member, or a member list that is not known to be
+ * complete (unixGroupMemberNames returns null), refuses.
  */
 function onlyTrustedGroupWriters(gid: bigint): boolean {
   const members = unixGroupMemberNames(gid);
-  if (members === null) return false;
+  if (members === null || members.length === 0) return false;
   const trusted = new Set<string | undefined>(['root', currentUserName()]);
   return members.every((name) => trusted.has(name));
 }
@@ -212,17 +224,31 @@ export function attestBinary(binaryPath: string): WorkerBinaryAttestation {
 }
 
 function attestWindowsBinary(binaryPath: string): WindowsAttestedBinary {
-  const realpath = realpathSync.native(binaryPath);
+  const identity = windowsFileIdentity(binaryPath);
+  const attestation: WindowsAttestedBinary = { status: 'attested_identity', path: binaryPath, ...identity };
+  if (!COMMAND_FILE.test(identity.realpath)) return attestation;
+  // npm writes a .cmd shim for every package bin. A shim that names no package bin script is refused: nothing else
+  // is known to start.
+  const script = binScriptOf(identity.realpath);
+  if (script === null) refuse('shim_unrecognized');
+  return { ...attestation, script: windowsFileIdentity(script) };
+}
+
+function windowsFileIdentity(path: string): WindowsFileIdentity {
+  const realpath = realpathSync.native(path);
   const file = statSync(realpath, { bigint: true });
   return {
-    status: 'attested_identity',
-    path: binaryPath,
     realpath,
     dev: file.dev.toString(),
     ino: file.ino.toString(),
     size: file.size.toString(),
     sha256: sha256File(realpath),
   };
+}
+
+function sameWindowsFile(a: WindowsFileIdentity | undefined, b: WindowsFileIdentity | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return a.realpath === b.realpath && a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.sha256 === b.sha256;
 }
 
 function sha256File(path: string): string {
@@ -257,13 +283,7 @@ export function verifyAttestation(attestation: WorkerBinaryAttestation): void {
 
   if (attestation.status === 'attested_identity') {
     if (fresh.status !== 'attested_identity') refuse('binary_replaced');
-    if (
-      fresh.realpath !== attestation.realpath ||
-      fresh.dev !== attestation.dev ||
-      fresh.ino !== attestation.ino ||
-      fresh.size !== attestation.size ||
-      fresh.sha256 !== attestation.sha256
-    ) {
+    if (!sameWindowsFile(fresh, attestation) || !sameWindowsFile(fresh.script, attestation.script)) {
       refuse('binary_replaced');
     }
     return;
@@ -300,11 +320,8 @@ export function isWorkerBinaryAttestation(value: unknown): value is WorkerBinary
   const record = value as Record<string, unknown>;
   if (record.status === 'attested_identity') {
     return typeof record.path === 'string'
-      && typeof record.realpath === 'string'
-      && typeof record.dev === 'string'
-      && typeof record.ino === 'string'
-      && typeof record.size === 'string'
-      && typeof record.sha256 === 'string';
+      && isWindowsFileIdentity(record)
+      && (record.script === undefined || isWindowsFileIdentity(record.script));
   }
   return record.status === 'attested'
     && typeof record.path === 'string'
@@ -320,6 +337,16 @@ export function isWorkerBinaryAttestation(value: unknown): value is WorkerBinary
       const link = entry as Record<string, unknown> | null;
       return !!link && typeof link.path === 'string' && typeof link.dev === 'string' && typeof link.ino === 'string';
     });
+}
+
+function isWindowsFileIdentity(value: unknown): value is WindowsFileIdentity {
+  const record = value as Record<string, unknown> | null;
+  return !!record
+    && typeof record.realpath === 'string'
+    && typeof record.dev === 'string'
+    && typeof record.ino === 'string'
+    && typeof record.size === 'string'
+    && typeof record.sha256 === 'string';
 }
 
 export function isWorkerBinaryAttestEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
