@@ -190,6 +190,36 @@ function processAlive(pid: number): boolean {
   }
 }
 
+describe.skipIf(!POSIX)('codegraph handler on Windows', () => {
+  it('runs the package script of codegraph.cmd under node, with the CLI arguments, and frames the answer', async () => {
+    const argvFile = join(dir, 'argv.json');
+    const folder = join(dir, 'npm');
+    const pkg = join(folder, 'node_modules', '@colbymchenry', 'codegraph');
+    mkdirSync(pkg, { recursive: true });
+    writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name: '@colbymchenry/codegraph', bin: { codegraph: 'npm-shim.js' } }));
+    writeFileSync(
+      join(folder, 'codegraph.cmd'),
+      '@ECHO off\r\n"%dp0%\\node.exe"  "%dp0%\\node_modules\\@colbymchenry\\codegraph\\npm-shim.js" %*\r\n',
+    );
+    const answer = JSON.stringify({ symbol: 'foo', callers: [{ name: 'bar', kind: 'function', file: 'a.ts', line: 3 }] });
+    writeFileSync(
+      join(pkg, 'npm-shim.js'),
+      `require('fs').writeFileSync(${JSON.stringify(argvFile)}, JSON.stringify(process.argv.slice(2)));\nprocess.stdout.write(${JSON.stringify(answer)});\n`,
+    );
+    process.env.PATH = [folder, savedPath ?? ''].join(delimiter);
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      const result = await run({ op: 'callers', target: 'foo' });
+      expect(result.isError).toBeUndefined();
+      expect(result.content[0].text).toContain('caller(s) of');
+    } finally {
+      Object.defineProperty(process, 'platform', platform!);
+    }
+    expect(calledWith(argvFile)).toEqual(['callers', 'foo', '--json', '--path', projectRoot]);
+  });
+});
+
 describe('codegraph tool registration', () => {
   it('is read-only', () => {
     expect(codegraphTool.annotations).toEqual({ readOnlyHint: true });
