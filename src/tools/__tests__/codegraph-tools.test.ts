@@ -81,12 +81,12 @@ describe('codegraphLaunch', () => {
     });
   });
 
-  it('skips a codegraph.cmd that names no package script, such as a pnpm shim, and uses the npm folder after it', () => {
-    const pnpm = join(dir, 'pnpm');
-    mkdirSync(pnpm);
-    writeFileSync(join(pnpm, 'codegraph.cmd'), '@ECHO off\r\nREM pnpm shim\r\n');
+  it('skips a codegraph.cmd that names no package script and uses the npm folder after it', () => {
+    const plain = join(dir, 'plain');
+    mkdirSync(plain);
+    writeFileSync(join(plain, 'codegraph.cmd'), '@ECHO off\r\nREM a shim that names no script\r\n');
     const folder = npmFolder(true);
-    expect(codegraphLaunch({ PATH: [pnpm, folder].join(delimiter) }, 'win32')).toEqual({
+    expect(codegraphLaunch({ PATH: [plain, folder].join(delimiter) }, 'win32')).toEqual({
       file: process.execPath,
       prefix: [join(folder, 'node_modules', ...SCRIPT)],
     });
@@ -190,7 +190,7 @@ function processAlive(pid: number): boolean {
   }
 }
 
-describe.skipIf(!POSIX)('codegraph handler on Windows', () => {
+describe('codegraph handler on Windows', () => {
   it('runs the package script of codegraph.cmd under node, with the CLI arguments, and frames the answer', async () => {
     const argvFile = join(dir, 'argv.json');
     const folder = join(dir, 'npm');

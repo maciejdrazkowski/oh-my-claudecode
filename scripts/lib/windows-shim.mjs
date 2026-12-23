@@ -130,8 +130,8 @@ export function windowsShimOf(command, env = process.env) {
 
 /**
  * The program a bare command names on PATH, folder by folder in PATH order. In a folder the native `<name>.exe` wins; a
- * `<name>.cmd` or `<name>.bat` counts only when binScriptOf finds its package script, so a shim that names no script (a
- * pnpm or yarn one) is skipped and the search goes on. `script` is that package script, or null for an .exe.
+ * `<name>.cmd` or `<name>.bat` counts only when binScriptOf finds its package script, so a shim that names no package script
+ * is skipped and the search goes on. `script` is that package script, or null for an .exe.
  */
 export function windowsCommandOf(name, env = process.env) {
   for (const dir of pathFolders(env)) {

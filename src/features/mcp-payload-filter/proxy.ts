@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'child_process';
+import { spawn, spawnSync, type ChildProcess } from 'child_process';
 import { constants as osConstants } from 'os';
 import { StringDecoder } from 'string_decoder';
 import { resolveNpx } from '../../../scripts/lib/browser-profiles.mjs';
@@ -153,14 +153,16 @@ export function startFailureNotice(
 }
 
 /**
- * Signals the server behind the proxy. On Windows the child is the node that runs npx-cli.js, and the server is its
- * descendant, so taskkill ends the whole tree; a signal sent to the child alone would leave the server running. If taskkill
- * fails, the child itself is signalled.
+ * Signals the server behind the proxy, and returns true when taskkill ended its whole tree. On Windows the child is the node
+ * that runs npx-cli.js, and the server is its descendant, so taskkill ends the whole tree; a signal sent to the child alone
+ * would leave the server running. If taskkill fails, the child itself is signalled. A child that has already exited is not
+ * signalled: its process number may belong to another process by now.
  */
-function signalServer(child: { pid?: number; kill(signal: NodeJS.Signals): boolean }, signal: NodeJS.Signals): void {
+function signalServer(child: ChildProcess, signal: NodeJS.Signals): boolean {
+  if (child.exitCode !== null || child.signalCode !== null) return false;
   if (process.platform !== 'win32' || child.pid === undefined) {
     child.kill(signal);
-    return;
+    return false;
   }
   hardenWindowsExeSearch();
   const result = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
@@ -168,7 +170,9 @@ function signalServer(child: { pid?: number; kill(signal: NodeJS.Signals): boole
     windowsHide: true,
     timeout: 2_000,
   });
-  if (result.error || result.status !== 0) child.kill(signal);
+  if (!result.error && result.status === 0) return true;
+  child.kill(signal);
+  return false;
 }
 
 /**
@@ -181,9 +185,12 @@ export function runMcpPayloadFilterProxy(options: McpPayloadFilterProxyOptions):
   return new Promise((resolve) => {
     const launch = serverLaunch(options.command, options.args);
     const child = spawn(launch.command, launch.args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    // The signal that taskkill delivered to the tree. taskkill ends the child with its own exit code, so the close below reports
+    // this signal instead, as a POSIX child killed by that signal would be reported.
+    let treeSignal: NodeJS.Signals | null = null;
     const forwarders = FORWARDED_SIGNALS.map((signal) => {
       const forward = (): void => {
-        signalServer(child, signal);
+        if (signalServer(child, signal) && treeSignal === null) treeSignal = signal;
       };
       process.on(signal, forward);
       return { signal, forward };
@@ -229,6 +236,6 @@ export function runMcpPayloadFilterProxy(options: McpPayloadFilterProxyOptions):
       options.errorOutput.write(`${startFailureNotice(options.command, error, process.platform)}\n`);
       finish(error.code === 'ENOENT' ? 127 : 126);
     });
-    child.on('close', (code, signal) => finish(exitCodeOf(code, signal)));
+    child.on('close', (code, signal) => finish(treeSignal === null ? exitCodeOf(code, signal) : exitCodeOf(null, treeSignal)));
   });
 }

@@ -300,6 +300,27 @@ describe('runMcpPayloadFilterProxy process handling', () => {
     expect(code).toBe(127);
     expect(errors.join('')).toContain('cannot start');
   });
+
+  it.skipIf(process.platform !== 'win32')(
+    'starts the real npx through the proxy on Windows and passes its version through',
+    async () => {
+      const input = new PassThrough();
+      const output: string[] = [];
+      const run = runMcpPayloadFilterProxy({
+        command: 'npx',
+        args: ['--version'],
+        matcher: null,
+        input,
+        output: collector(output),
+        errorOutput: collector([]),
+      });
+      input.end();
+
+      expect(await run).toBe(0);
+      expect(output.join('')).toMatch(/^\d+\.\d+\.\d+/m);
+    },
+    60_000,
+  );
 });
 
 describe('serverLaunch', () => {
