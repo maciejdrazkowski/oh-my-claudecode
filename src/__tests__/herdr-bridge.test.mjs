@@ -200,7 +200,8 @@ afterEach(() => {
     if (savedAmbient[key] === undefined) delete process.env[key];
     else process.env[key] = savedAmbient[key];
   }
-  rmSync(dir, { recursive: true, force: true });
+  // Hooks started here may leave a detached child that has no pid in the test, so removal retries until it stops writing.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe('herdr lifecycle bridge: CLI transport', () => {

@@ -26,7 +26,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true });
+  // The PostToolUse hook starts a detached writer that the test has no pid for, so removal retries until it stops writing.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 interface HookRun {
