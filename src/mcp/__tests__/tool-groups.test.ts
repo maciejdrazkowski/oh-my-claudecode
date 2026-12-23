@@ -46,21 +46,57 @@ describe('isToolGroupEnabled', () => {
 });
 
 describe('group names', () => {
+<<<<<<< ours
   it('has twenty-one opt-in groups, each a category of the registry', () => {
     // The eleven earlier opt-in groups, plus path, geoip, acp, binary, memory-directives, sandbox, effect, artifact, mem and channels.
     expect(OPT_IN_GROUPS).toHaveLength(21);
+||||||| base
+<<<<<<<<< Temporary merge branch 1
+<<<<<<<<< Temporary merge branch 1
+<<<<<<<<< Temporary merge branch 1
+  it('has fourteen opt-in groups, each a category of the registry', () => {
+    // The eleven earlier opt-in groups, plus sandbox, effect and artifact.
+    expect(OPT_IN_GROUPS).toHaveLength(14);
+=========
+  it('has thirteen opt-in groups, each a category of the registry', () => {
+    // The eleven earlier opt-in groups, plus binary and artifact.
+    expect(OPT_IN_GROUPS).toHaveLength(13);
+>>>>>>>>> Temporary merge branch 2
+=========
+  it('has sixteen opt-in groups, each a category of the registry', () => {
+    // The eleven earlier opt-in groups, plus path, geoip, acp, binary and artifact.
+    expect(OPT_IN_GROUPS).toHaveLength(16);
+=========
+  it('has seventeen opt-in groups, each a category of the registry', () => {
+    // The eleven earlier opt-in groups, plus path, geoip, acp, binary, artifact and memory-directives.
+    expect(OPT_IN_GROUPS).toHaveLength(17);
+>>>>>>>>> Temporary merge branch 2
+=======
+  it('has twenty-one opt-in groups, each a category of the registry', () => {
+    // The eleven earlier opt-in groups, plus path, geoip, acp, binary, artifact and sandbox, effect, memory-directives, patch, encoding.
+    expect(OPT_IN_GROUPS).toHaveLength(21);
+>>>>>>> theirs
     expect(OPT_IN_GROUPS).toContain('path');
     expect(OPT_IN_GROUPS).toContain('geoip');
+    expect(OPT_IN_GROUPS).toContain('sandbox');
+    expect(OPT_IN_GROUPS).toContain('effect');
     expect(OPT_IN_GROUPS).toContain('memory-directives');
     expect(OPT_IN_GROUPS).toContain('sandbox');
     expect(OPT_IN_GROUPS).toContain('effect');
     expect(OPT_IN_GROUPS).toContain('acp');
     expect(OPT_IN_GROUPS).toContain('binary');
+<<<<<<< ours
     expect(OPT_IN_GROUPS).toContain('memory-directives');
     expect(OPT_IN_GROUPS).toContain('mem');
     expect(OPT_IN_GROUPS).toContain('sandbox');
     expect(OPT_IN_GROUPS).toContain('effect');
     expect(OPT_IN_GROUPS).toContain('channels');
+||||||| base
+>>>>>>>>> Temporary merge branch 2
+=======
+    expect(OPT_IN_GROUPS).toContain('sandbox');
+    expect(OPT_IN_GROUPS).toContain('effect');
+>>>>>>> theirs
     for (const group of OPT_IN_GROUPS) {
       expect(Object.values(TOOL_CATEGORIES)).toContain(group);
       expect(SHARED_GROUP_MAP[group], group).toBe(group);

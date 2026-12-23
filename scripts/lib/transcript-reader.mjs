@@ -1,13 +1,17 @@
 // Reader of Claude Code session transcripts (JSONL). Shared by the session audit bundle (scripts/session-audit-bundle.mjs)
-// and the omc session commands (src/features/session-history-search/transcript.ts).
+// and the session history commands and autonomous memory that come after it.
 //
 // The file is streamed line by line. A line that is not a JSON object is counted in `skipped` and left out.
 // Each record gives one entry per content block:
-//   { ts, role, model, kind, tool, toolUseId, target, input, isError, text, chars, usage, messageId, isSidechain, agent, line }
+//   { ts, role, model, kind, tool, toolUseId, target, targetKey, input, isError, text, chars, usage, messageId, isSidechain, agent, line }
+// A tool_result entry also has `isError`: the is_error flag of its block (a failed tool call).
 // kind: 'user' (text the user typed), 'meta' (user-role text that the transcript marks as not typed by the user: isMeta,
 // such as command caveats and injected context, or isCompactSummary, the summary written by /compact; the summary is
-// written by the assistant), 'text' (assistant text), 'thinking', 'tool_use', 'tool_result', 'image', 'compaction'.
+// written by the assistant), 'notification' (native task-notification envelopes in user-role text), 'text' (assistant
+// text), 'thinking', 'tool_use', 'tool_result', 'image', 'compaction'.
 // `input` is the input object of a tool call and `isError` the is_error flag of a tool result; both are null on other kinds.
+// `target` of a tool_use entry is the first target field of its input, and `targetKey` names that field (file_path, path,
+// notebook_path, command, pattern, url or description); both are null for other entries.
 // `usage` is set on the first entry of a record only, so a sum over entries counts a record once.
 // `line` numbers the records of one file from 1 (lines that are not JSON objects are not numbered), so the entries
 // of one record share it. `agent` is the subagent file name (agent-<id>) for entries read from a subagent transcript.
@@ -20,8 +24,6 @@
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
-import { resolve } from 'node:path';
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -30,12 +32,23 @@ const TARGET_KEYS = ['file_path', 'path', 'notebook_path', 'command', 'pattern',
 
 function targetOf(input) {
   if (!isObject(input)) return null;
-  for (const key of TARGET_KEYS) if (typeof input[key] === 'string') return input[key];
+  for (const key of TARGET_KEYS) if (typeof input[key] === 'string') return { key, value: input[key] };
   return null;
 }
 
 // Tools whose target is a file the session changed.
 const WRITE_TOOLS = new Set(['Write', 'Edit']);
+
+// Native background-task notification envelopes arrive as user-role text without isMeta; they are evidence, not user requests.
+function isTaskNotificationText(text) {
+  const trimmed = text.trim();
+  if (/^<task-notification(?:\s[^>]*)?>[\s\S]*<\/task-notification>$/.test(trimmed)) return true;
+  if (/^<(?:task[-_]id)>[^<]+<\/(?:task[-_]id)>[\s\S]*<status>/i.test(trimmed)) return true;
+  const nativeAt = trimmed.indexOf('<task-notification');
+  return nativeAt > 0 && nativeAt <= 100
+    && /^\[(?:SYSTEM NOTIFICATION|Background task)/i.test(trimmed)
+    && /<\/task-notification>\s*$/.test(trimmed);
+}
 
 // Text of a tool result: a plain string, or the text blocks of a content array.
 function resultText(content) {
@@ -52,11 +65,10 @@ export function entriesOf(record, agent = null) {
   const ts = typeof record.timestamp === 'string' ? record.timestamp : null;
   const isSidechain = record.isSidechain === true;
   if (record.type === 'system' && record.subtype === 'compact_boundary') {
-    return [{ ts, role: 'system', model: null, kind: 'compaction', tool: null, toolUseId: null, target: null, text: null, chars: 0, usage: null, messageId: null, isSidechain, agent }];
+    return [{ ts, role: 'system', kind: 'compaction', tool: null, toolUseId: null, target: null, text: null, chars: 0, usage: null, messageId: null, isSidechain, agent }];
   }
   const message = isObject(record.message) ? record.message : {};
   const role = typeof message.role === 'string' ? message.role : (typeof record.type === 'string' ? record.type : null);
-  const model = typeof message.model === 'string' ? message.model : null;
   const messageId = typeof message.id === 'string' ? message.id : null;
   const usage = isObject(message.usage) ? message.usage : null;
   const meta = record.isMeta === true || record.isCompactSummary === true;
@@ -66,14 +78,16 @@ export function entriesOf(record, agent = null) {
   const entries = [];
   for (const block of blocks) {
     if (!isObject(block)) continue;
-    const base = { ts, role, model, tool: null, toolUseId: null, target: null, input: null, isError: null, text: null, chars: 0, messageId, isSidechain, agent };
+    const base = { ts, role, model, tool: null, toolUseId: null, target: null, targetKey: null, input: null, isError: null, text: null, chars: 0, messageId, isSidechain, agent };
     if (block.type === 'text' && typeof block.text === 'string') {
-      entries.push({ ...base, kind: role === 'user' ? (meta ? 'meta' : 'user') : 'text', text: block.text, chars: block.text.length });
+      const kind = role === 'user' ? (meta ? 'meta' : isTaskNotificationText(block.text) ? 'notification' : 'user') : 'text';
+      entries.push({ ...base, kind, text: block.text, chars: block.text.length });
     } else if (block.type === 'thinking' || block.type === 'redacted_thinking') {
       entries.push({ ...base, kind: 'thinking' });
     } else if (block.type === 'tool_use') {
       const serialized = JSON.stringify(block.input ?? null) ?? '';
-      entries.push({ ...base, kind: 'tool_use', tool: typeof block.name === 'string' ? block.name : null, toolUseId: typeof block.id === 'string' ? block.id : null, target: targetOf(block.input), input: isObject(block.input) ? block.input : null, chars: serialized.length });
+      const named = targetOf(block.input);
+      entries.push({ ...base, kind: 'tool_use', tool: typeof block.name === 'string' ? block.name : null, toolUseId: typeof block.id === 'string' ? block.id : null, target: named?.value ?? null, targetKey: named?.key ?? null, input: isObject(block.input) ? block.input : null, chars: serialized.length });
     } else if (block.type === 'tool_result') {
       const text = resultText(block.content);
       entries.push({ ...base, kind: 'tool_result', toolUseId: typeof block.tool_use_id === 'string' ? block.tool_use_id : null, isError: block.is_error === true, text, chars: text.length });
@@ -108,7 +122,6 @@ export async function readTranscript(file, { agent = null } = {}) {
   await stat(file);
   const entries = [];
   let skipped = 0;
-  let records = 0;
   const lines = createInterface({ input: createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
   for await (const raw of lines) {
     if (!raw.trim()) continue;

@@ -123,6 +123,21 @@ function plainRepo(cwd: string): Repo {
   return { cwd, env: process.env, shadow: false };
 }
 
+/**
+ * The environment for every git call that takes a path or a pathspec. Each inherited pathspec
+ * variable changes how git reads those names: GIT_LITERAL_PATHSPECS turns the `:(exclude)` magic into plain text,
+ * GIT_ICASE_PATHSPECS matches case variants that no magic overrides, and GIT_GLOB_PATHSPECS and GIT_NOGLOB_PATHSPECS
+ * make `check-ignore` refuse the path. All four are dropped; the names are passed as they are.
+ */
+function pathspecFreeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const scoped = { ...env };
+  delete scoped.GIT_LITERAL_PATHSPECS;
+  delete scoped.GIT_GLOB_PATHSPECS;
+  delete scoped.GIT_NOGLOB_PATHSPECS;
+  delete scoped.GIT_ICASE_PATHSPECS;
+  return scoped;
+}
+
 /** Whether the repository uses a sparse checkout, whose cone refuses a staged path outside it. */
 function isSparseCheckout(repo: Repo): boolean {
   try {
@@ -192,7 +207,13 @@ function nulRecords(output: Buffer): Buffer[] {
 /** Whether the ignore rules already cover `path`, so staging skips it without an exclude pathspec. */
 function isIgnored(repo: Repo, path: string): boolean {
   try {
+<<<<<<< ours
     git(repo, ["check-ignore", "--quiet", "--", path]);
+||||||| base
+    git(["check-ignore", "--quiet", "--", path], { cwd: toplevel });
+=======
+    git(["check-ignore", "--quiet", "--", path], { cwd: toplevel, env: pathspecFreeEnv(process.env) });
+>>>>>>> theirs
     return true;
   } catch {
     return false;
@@ -270,16 +291,43 @@ function snapshotTree(repo: Repo, exclude: readonly string[] = []): string {
     const sparse = isSparseCheckout(repo);
     // An exclude pathspec makes a matching path explicit to `git add`, which then refuses one the ignore rules cover; only
     // the excludes the ignore rules do not already cover need it, and only those can be visited and trip the staging.
+<<<<<<< ours
     const exclusions = exclude.filter((path) => !isIgnored(repo, path)).map((path) => `:(exclude)${path}`);
     git(repo, ["add", "-A", ...(sparse ? ["--sparse"] : []), "--", ".", OMC_STATE_EXCLUDE, ...exclusions], {
       env: tmpIndexEnv,
+||||||| base
+    const exclusions = (exclude ?? [])
+      .filter((path) => !isIgnored(toplevel, path))
+      .map((path) => `:(exclude)${path}`);
+    git(["add", "-A", ...(sparse ? ["--sparse"] : []), "--", ...(exclusions.length > 0 ? [".", ...exclusions] : [])], {
+      cwd: toplevel,
+      env: tmpIndexEnv,
+=======
+    const exclusions = (exclude ?? [])
+      .filter((path) => !isIgnored(toplevel, path))
+      .map((path) => `:(exclude,literal)${path}`);
+    git(["add", "-A", ...(sparse ? ["--sparse"] : []), "--", ...(exclusions.length > 0 ? [".", ...exclusions] : [])], {
+      cwd: toplevel,
+      env: pathspecFreeEnv(tmpIndexEnv),
+>>>>>>> theirs
     });
     if (sparse) restoreSkippedEntries(repo, tmpIndexEnv);
     // Drop the excluded paths from the temporary index only. An exclude pathspec would refuse a path the ignore rules
     // match, and `git rm --cached` is limited to the sparse cone, so the entries are listed from the index and removed
     // by name.
+<<<<<<< ours
     if (exclude.length > 0) {
       const excluded = gitBytes(repo, ["ls-files", "-z", "--", ...exclude], { env: tmpIndexEnv });
+||||||| base
+    if (exclude && exclude.length > 0) {
+      const excluded = gitBytes(["ls-files", "-z", "--", ...exclude], { cwd: toplevel, env: tmpIndexEnv });
+=======
+    if (exclude && exclude.length > 0) {
+      const excluded = gitBytes(["ls-files", "-z", "--", ...exclude.map((path) => `:(literal)${path}`)], {
+        cwd: toplevel,
+        env: pathspecFreeEnv(tmpIndexEnv),
+      });
+>>>>>>> theirs
       if (excluded.length > 0) {
         gitBytes(repo, ["update-index", "--force-remove", "-z", "--stdin"], { env: tmpIndexEnv, input: excluded });
       }
@@ -494,6 +542,7 @@ export function rollbackToCheckpoint(
     );
   }
 
+<<<<<<< ours
   snapshotCommit(repo, `pre-rollback ${checkpointId}`);
 
   if (paths.length > 0) {
@@ -540,4 +589,15 @@ export function autoCheckpointLimits(env: NodeJS.ProcessEnv = process.env): { ke
     keep: Number.isFinite(keep) && keep >= 0 ? keep : AUTO_KEEP_DEFAULT,
     maxAgeMs: (Number.isFinite(days) && days >= 0 ? days : AUTO_DAYS_DEFAULT) * 24 * 60 * 60 * 1000,
   };
+||||||| base
+  git(["restore", "--source", full, "--staged", "--worktree", ":/"], { cwd: toplevel });
+  git(["clean", "-fd"], { cwd: toplevel });
+=======
+  // `:/` is a pathspec: GIT_LITERAL_PATHSPECS would read it as a literal file name and the restore would match nothing.
+  git(["restore", "--source", full, "--staged", "--worktree", ":/"], {
+    cwd: toplevel,
+    env: pathspecFreeEnv(process.env),
+  });
+  git(["clean", "-fd"], { cwd: toplevel });
+>>>>>>> theirs
 }
