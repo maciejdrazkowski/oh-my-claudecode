@@ -119,14 +119,17 @@ describe('team leader hand-over through the plugin hooks', () => {
       `session-end.mjs stdout:\n${endHook.stdout}\nsession-end.mjs stderr:\n${endHook.stderr}`,
     ).toBe(true);
 
-    runPluginHook('session-start.mjs', {
+    const startHook = runPluginHook('session-start.mjs', {
       session_id: NEW_SESSION,
       transcript_path: transcriptPath,
       cwd: dir,
       hook_event_name: 'SessionStart',
       source: 'clear',
     });
-    expect(readConfig().leader_session_id).toBe(NEW_SESSION);
+    expect(
+      readConfig().leader_session_id,
+      `session-start.mjs stdout:\n${startHook.stdout}\nsession-start.mjs stderr:\n${startHook.stderr}\nmarker still present: ${fs.existsSync(markerPath())}`,
+    ).toBe(NEW_SESSION);
     expect(fs.existsSync(markerPath())).toBe(false);
   });
 });
