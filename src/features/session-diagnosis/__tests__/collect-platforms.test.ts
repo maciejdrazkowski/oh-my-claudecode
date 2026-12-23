@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
+
 import { classifyProcess } from '../classify.js';
 import {
   collectProcessEvidence,
   commandEnv,
+  defaultSessionRunner,
   EvidenceUnavailableError,
   parseCpuTime,
   parseDarwinProcessRows,
@@ -14,7 +19,7 @@ import {
   type SessionRunner,
   type SessionRunnerResult,
 } from '../collect.js';
-import { sessionStuckCommand } from '../../../cli/commands/session-stuck.js';
+import { maskArgv, sessionStuckCommand } from '../../../cli/commands/session-stuck.js';
 
 const noSleep = async () => {};
 
@@ -218,11 +223,59 @@ describe('session stuck: macOS ps and lsof', () => {
   });
 });
 
+describe('session stuck: masking by platform and command environment', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('cuts the rest of a macOS or Windows line after a quoted secret flag, a -u password, sshpass -p and mysql -p', () => {
+    const cases: Array<[string, NodeJS.Platform, string]> = [
+      ['tool.exe "--password" "correct horse battery"', 'win32', 'tool.exe "--password" ***'],
+      ['curl -u alice:correct horse battery https://x.example', 'darwin', 'curl -u alice:***'],
+      ['sshpass -p correct horse battery ssh h', 'darwin', 'sshpass -p ***'],
+      ['mysql -u root -psecret123 db', 'darwin', 'mysql -u root -p***'],
+    ];
+    for (const [line, platform, expected] of cases) {
+      const masked = maskArgv([line], platform);
+      expect(masked).toContain(expected);
+      expect(masked).not.toMatch(/horse|battery|secret123/);
+    }
+  });
+
+  it('keeps the words after a secret flag on Linux, where the value is only the next argument', () => {
+    const masked = maskArgv(['bash', '-c', 'tool --password hunter2 run'], 'linux');
+    expect(masked).toContain(' run');
+    expect(masked).not.toContain('hunter2');
+  });
+
+  it.skipIf(process.platform !== 'linux')('runs other commands on Linux with the environment unchanged', () => {
+    vi.stubEnv('LC_ALL', 'C.UTF-8');
+    vi.stubEnv('LC_TIME', 'pl_PL.UTF-8');
+    const result = defaultSessionRunner(process.execPath, [
+      '-e',
+      'process.stdout.write(JSON.stringify([process.env.LC_ALL, process.env.LC_TIME]))',
+    ]);
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual(['C.UTF-8', 'pl_PL.UTF-8']);
+  });
+
+  it.skipIf(process.platform !== 'win32')('finds claude.cmd on PATH and runs it through the shared starter', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omc-claude-'));
+    try {
+      writeFileSync(join(dir, 'claude.cmd'), '@echo off\r\necho {"marker": "from-path"}\r\n');
+      vi.stubEnv('PATH', `${dir};${process.env.PATH ?? ''}`);
+      const result = defaultSessionRunner('claude', ['agents', '--json']);
+      expect(result.status).toBe(0);
+      expect(result.stdout).toContain('from-path');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('session stuck: how commands start and what is masked', () => {
   beforeEach(() => vi.stubEnv('SystemRoot', 'C:\\Windows'));
   afterEach(() => vi.unstubAllEnvs());
 
-  it('runs every command in C time with LC_ALL dropped, so ps prints the English lstart form', () => {
+  it('runs ps in C time with LC_ALL dropped, so ps prints the English lstart form', () => {
     expect(commandEnv({ LC_ALL: 'pl_PL.UTF-8', LANG: 'pl_PL.UTF-8', PATH: '/usr/bin' })).toEqual({
       LANG: 'pl_PL.UTF-8',
       PATH: '/usr/bin',

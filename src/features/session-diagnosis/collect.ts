@@ -40,7 +40,7 @@ export interface SessionRunnerResult {
 
 export type SessionRunner = (cmd: string, args: string[]) => SessionRunnerResult;
 
-/** The environment a command runs with: LC_ALL is dropped and LC_TIME is C, so ps prints lstart in the English form parseLstart reads. */
+/** The environment macOS ps runs with: LC_ALL is dropped and LC_TIME is C, so ps prints lstart in the English form parseLstart reads. */
 export function commandEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const next: NodeJS.ProcessEnv = { ...env, LC_TIME: 'C' };
   delete next.LC_ALL;
@@ -99,7 +99,7 @@ export const defaultSessionRunner: SessionRunner = (cmd, args) => {
     maxBuffer: SESSION_OUTPUT_MAX_BYTES,
     windowsHide: true,
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    env: commandEnv(process.env),
+    env: process.platform === 'darwin' ? commandEnv(process.env) : undefined,
   });
   if (result.error) {
     const code = (result.error as NodeJS.ErrnoException).code;

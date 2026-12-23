@@ -38,18 +38,26 @@ const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['linux', 'darwin', 'win
 // A space inside one argument is read as this mark in the joined text, so a value that holds spaces stays one value.
 const ARG_SPACE = '\u2423';
 
+// On macOS and Windows a command line is one entry, and ps drops the quotes around its arguments, so a value with spaces cannot be
+// told from the words after it. Each rule takes the rest of the line after a flag that carries a secret, and masks that rest whole.
+// The flags are those of jev-mask.mjs, plus -u user:password, sshpass -p and mysql -p. Linux keeps argument-level masking.
+const SECRET_REST_RULES: ReadonlyArray<readonly [RegExp, string]> = [
+  [/((?:^|\s)["']?--(?:password|passwd|pass|token|secret|api-key|apikey|access-token|auth-token|client-secret)["']?(?:\s+|=))[\s\S]*$/i, '$1***'],
+  [/((?:^|\s)(?:-u\s+|--user[\s=]+)[^\s:=]+:)[\s\S]*$/i, '$1***'],
+  [/((?:^|\s)sshpass\s+-p\s+)[\s\S]*$/, '$1***'],
+  [/((?:^|\s)mysql\b[\s\S]*?\s-p)[\s\S]*$/, '$1***'],
+];
+
 /**
  * The argument list masked as text. Each argument is masked alone first, with its own spaces, so a rule that needs a space
  * before a flag still reads an argument such as `bash -c 'curl -u user:pass URL'`. The joined text is then masked with the
  * spaces inside each argument marked, so a value that is a separate argument and holds spaces stays one value.
+ * On macOS and Windows the rest of the line after a secret flag is cut first; on Linux only the value is masked.
  */
-// A secret flag takes the rest of its command line as its value. macOS ps drops the quotes, and Windows lines are not split here, so a
-// value with spaces cannot be told from the words after it: after such a flag the rest is masked whole. The flags are those of jev-mask.mjs.
-const SECRET_FLAG_REST =
-  /((?:^|\s)--(?:password|passwd|pass|token|secret|api-key|apikey|access-token|auth-token|client-secret)(?:\s+|=))[\s\S]*$/i;
-
-function maskArgv(argv: string[]): string {
-  const alone = argv.map((arg) => maskSecrets(arg.replace(SECRET_FLAG_REST, '$1***')).split(' ').join(ARG_SPACE));
+export function maskArgv(argv: string[], platform: NodeJS.Platform): string {
+  const rules: ReadonlyArray<readonly [RegExp, string]> = platform === 'darwin' || platform === 'win32' ? SECRET_REST_RULES : [];
+  const cut = (text: string) => rules.reduce((kept, [pattern, replacement]) => kept.replace(pattern, replacement), text);
+  const alone = argv.map((arg) => maskSecrets(cut(arg)).split(' ').join(ARG_SPACE));
   return maskSecrets(alone.join(' ')).split(ARG_SPACE).join(' ');
 }
 
@@ -59,7 +67,7 @@ function printable(text: string): string {
 }
 
 /** Command lines and log text are printed only after masking, with control characters removed: a token never reaches output. */
-function formatEvidence(evidence: ProcessEvidence): string[] {
+function formatEvidence(evidence: ProcessEvidence, platform: NodeJS.Platform): string[] {
   const [first, second] = evidence.samples;
   const diagnosis: Diagnosis = classifyProcess(evidence);
   const lines = [
@@ -71,10 +79,10 @@ function formatEvidence(evidence: ProcessEvidence): string[] {
   if (evidence.connections !== null) lines.push(`  connections: ${evidence.connections}`);
   if (evidence.openFiles !== null) lines.push(`  open files: ${evidence.openFiles}`);
   for (const entry of evidence.unavailable) lines.push(`  unavailable: ${entry.item} (${entry.reason})`);
-  lines.push(`  command: ${printable(maskArgv(evidence.argv))}`);
+  lines.push(`  command: ${printable(maskArgv(evidence.argv, platform))}`);
   lines.push(`  children: ${evidence.children.length}`);
   for (const child of evidence.children) {
-    lines.push(`    pid ${child.pid}, age ${child.ageSeconds} s: ${printable(maskArgv(child.argv))}`);
+    lines.push(`    pid ${child.pid}, age ${child.ageSeconds} s: ${printable(maskArgv(child.argv, platform))}`);
   }
   if (evidence.logTail !== null) {
     lines.push(`  debug log, last ${evidence.logTail.length} lines:`);
@@ -122,7 +130,7 @@ export async function sessionStuckCommand(target: string | undefined, deps: Sess
       write(`no process with pid ${target}`);
       return 1;
     }
-    for (const line of formatEvidence(evidence)) write(line);
+    for (const line of formatEvidence(evidence, platform)) write(line);
     return 0;
   }
 
@@ -157,7 +165,7 @@ export async function sessionStuckCommand(target: string | undefined, deps: Sess
       write(`pid ${session.pid}: gone`);
       continue;
     }
-    for (const line of formatEvidence(evidence)) write(line);
+    for (const line of formatEvidence(evidence, platform)) write(line);
   }
   return exitCode;
 }
