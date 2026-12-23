@@ -188,12 +188,14 @@ export function markTempRewrite({ stateDir, sessionId, toolName, toolInput, tool
   const path = rewrittenTempPath(toolName, toolInput);
   const tag = rewriteTagOf(toolUseId, sessionId);
   if (path === null || !tag) return;
+  // The temp root rewrittenTempPath uses; dropReason re-classifies the row against it, so it must not be undefined.
+  const root = realpathOr(tmpdir());
   for (const file of listSessionFiles(stateDir)) {
     const data = readTempTracked(file);
     let changed = false;
     for (const entry of data.entries) {
       if (entry.path !== path) continue;
-      if (dropReason(entry) === null) entry.rewriteTag = tag;
+      if (dropReason(entry, root) === null) entry.rewriteTag = tag;
       else delete entry.rewriteTag;
       changed = true;
     }

@@ -19,6 +19,7 @@ import type { TempEntry } from '../../scripts/lib/temp-tracker.mjs';
 import {
   classifyTempFile,
   forgetTempPath,
+  markTempRewrite,
   readTempTracked,
   sweepTempCleanup,
   TEMP_CLEANUP_LOG,
@@ -385,6 +386,26 @@ describe('trackTempFile', () => {
   it('refuses a session id that could escape the state directory', () => {
     expect(trackTempFile({ stateDir, sessionId: '../escape', filePath: makeFile('test_a.py') })).toBe(false);
     expect(existsSync(join(stateDir, 'escape'))).toBe(false);
+  });
+});
+
+describe('markTempRewrite', () => {
+  it('neither throws nor marks a tracked file that no longer qualifies, and still marks one that does', () => {
+    const kept = makeFile('test_kept.py');
+    const gone = makeFile('test_gone.py', join(root, 'repo', 'src'));
+    trackTempFile({ stateDir, sessionId: 'sA', filePath: kept });
+    trackTempFile({ stateDir, sessionId: 'sA', filePath: gone });
+    // A git tree appears around the tracked file, so the file is no longer one the tracker would track.
+    mkdirSync(join(root, 'repo', '.git'), { recursive: true });
+
+    expect(() =>
+      markTempRewrite({ stateDir, sessionId: 'sA', toolName: 'Write', toolInput: { file_path: gone }, toolUseId: 'u1' }),
+    ).not.toThrow();
+    markTempRewrite({ stateDir, sessionId: 'sA', toolName: 'Write', toolInput: { file_path: kept }, toolUseId: 'u2' });
+
+    const rows = entriesOf('sA');
+    expect(rows.find((entry) => entry.path === realpathSync(gone))).not.toHaveProperty('rewriteTag');
+    expect(rows.find((entry) => entry.path === realpathSync(kept))?.rewriteTag).toBe('u2');
   });
 });
 
