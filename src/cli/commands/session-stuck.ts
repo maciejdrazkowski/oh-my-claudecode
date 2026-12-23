@@ -43,8 +43,13 @@ const ARG_SPACE = '\u2423';
  * before a flag still reads an argument such as `bash -c 'curl -u user:pass URL'`. The joined text is then masked with the
  * spaces inside each argument marked, so a value that is a separate argument and holds spaces stays one value.
  */
+// A secret flag takes the rest of its command line as its value. macOS ps drops the quotes, and Windows lines are not split here, so a
+// value with spaces cannot be told from the words after it: after such a flag the rest is masked whole. The flags are those of jev-mask.mjs.
+const SECRET_FLAG_REST =
+  /((?:^|\s)--(?:password|passwd|pass|token|secret|api-key|apikey|access-token|auth-token|client-secret)(?:\s+|=))[\s\S]*$/i;
+
 function maskArgv(argv: string[]): string {
-  const alone = argv.map((arg) => maskSecrets(arg).split(' ').join(ARG_SPACE));
+  const alone = argv.map((arg) => maskSecrets(arg.replace(SECRET_FLAG_REST, '$1***')).split(' ').join(ARG_SPACE));
   return maskSecrets(alone.join(' ')).split(ARG_SPACE).join(' ');
 }
 
@@ -79,8 +84,9 @@ function formatEvidence(evidence: ProcessEvidence): string[] {
 }
 
 /**
- * Resolves to the process exit code: 0 done, 1 the PID does not exist, the session list cannot be read, or some evidence
- * cannot be read, 2 unsupported platform.
+ * Resolves to the process exit code: 0 done, 1 the PID does not exist, the session list cannot be read, or the process's own
+ * readings cannot be taken (ps or PowerShell fails), 2 unsupported platform. An item that is unavailable (children, sockets, open
+ * files) is printed as unavailable and leaves the exit code 0.
  */
 export async function sessionStuckCommand(target: string | undefined, deps: SessionStuckDeps = {}): Promise<number> {
   const write = deps.write ?? ((line: string) => console.log(line));

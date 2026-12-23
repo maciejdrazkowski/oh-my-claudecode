@@ -1,13 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { classifyProcess } from '../classify.js';
 import {
   collectProcessEvidence,
+  commandEnv,
   EvidenceUnavailableError,
   parseCpuTime,
   parseDarwinProcessRows,
   parseDarwinReading,
   parseWindowsTable,
+  powershellPath,
+  resolveWindowsProgram,
   type SessionRunner,
   type SessionRunnerResult,
 } from '../collect.js';
@@ -17,8 +20,8 @@ const noSleep = async () => {};
 
 // Recorded outputs, written in the formats the commands print: `ps -ww -o pid=,ppid=,stat=,rss=,time=,lstart=,command= -p`,
 // `ps -a -x -ww -o pid=,ppid=,lstart=,command=`, `lsof -nP -a -iTCP -p` and the Get-CimInstance JSON of WINDOWS_PROCESS_SCRIPT.
-const DARWIN_TARGET = (cpu: string, rssKb: number) =>
-  `  4242     1 S    ${rssKb} ${cpu} Wed Dec 23 09:10:11 2026 /usr/local/bin/claude --resume abc\n`;
+const DARWIN_TARGET = (cpu: string, rssKb: number, lstart = 'Wed Dec 23 09:10:11 2026') =>
+  `  4242     1 S    ${rssKb} ${cpu} ${lstart} /usr/local/bin/claude --resume abc\n`;
 const DARWIN_LIST = [
   '    1     0 Wed Dec 23 08:00:00 2026 /sbin/launchd',
   ' 4242     1 Wed Dec 23 09:10:11 2026 /usr/local/bin/claude --resume abc',
@@ -26,10 +29,10 @@ const DARWIN_LIST = [
   ' 4301  4242 Wed Dec 23 09:05:00 2026 node /usr/local/lib/claude/older.js',
   '',
 ].join('\n');
+// lsof -iTCP -sTCP:^LISTEN: the listening sockets are excluded by the query, so the listing holds the connection only.
 const LSOF_SOCKETS = [
   'COMMAND    PID USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME',
   'claude    4242 user   22u  IPv4 0x1234567890      0t0  TCP 10.0.0.2:52110->160.79.104.10:443 (ESTABLISHED)',
-  'claude    4242 user   23u  IPv6 0x1234567891      0t0  TCP [::1]:8080 (LISTEN)',
   '',
 ].join('\n');
 const LSOF_FILES = [
@@ -63,7 +66,7 @@ function darwinRunner(readings: string[], overrides: Partial<Record<'sockets' | 
 }
 
 /** One Get-CimInstance Win32_Process table, as the recorded JSON text. The first row is the System Idle Process (PID 0). */
-function windowsTable(nowMs: number, targetCpuSeconds: number, targetRows: Array<Record<string, unknown>> = []) {
+function windowsTable(nowMs: number, targetCpuSeconds: number, targetRows: Array<Record<string, unknown>> = [], targetStartMs: number | null = 940_000) {
   return JSON.stringify({
     NowMs: nowMs,
     Processes: [
@@ -72,7 +75,7 @@ function windowsTable(nowMs: number, targetCpuSeconds: number, targetRows: Array
       {
         ProcessId: 4242,
         ParentProcessId: 868,
-        CreatedMs: 940_000,
+        CreatedMs: targetStartMs,
         CpuSeconds: targetCpuSeconds,
         WorkingSetBytes: 52428800,
         CommandLine: '"C:\\Program Files\\nodejs\\node.exe" claude --resume abc',
@@ -153,7 +156,7 @@ describe('session stuck: macOS ps and lsof', () => {
       ['S', 0, 48300],
     ]);
     expect(found.children.map((child) => child.pid)).toEqual([4300]);
-    expect(found.connections).toBe(2);
+    expect(found.connections).toBe(1);
     expect(found.openFiles).toBe(5);
     expect(found.unavailable.map((entry) => entry.item)).toEqual(['children']);
     expect(found.unavailable[0].reason).toContain('1 process(es)');
@@ -208,14 +211,198 @@ describe('session stuck: macOS ps and lsof', () => {
     expect(code).toBe(0);
     const out = lines.join('\n');
     expect(out).toContain('pid 4242 (parent 1): state S then S');
-    expect(out).toContain('connections: 2');
+    expect(out).toContain('connections: 1');
     expect(out).toContain('open files: 5');
     expect(out).toContain('unavailable: children (1 process(es)');
     expect(out).toContain('network-wait-suspect');
   });
 });
 
+describe('session stuck: how commands start and what is masked', () => {
+  beforeEach(() => vi.stubEnv('SystemRoot', 'C:\\Windows'));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('runs every command in C time with LC_ALL dropped, so ps prints the English lstart form', () => {
+    expect(commandEnv({ LC_ALL: 'pl_PL.UTF-8', LANG: 'pl_PL.UTF-8', PATH: '/usr/bin' })).toEqual({
+      LANG: 'pl_PL.UTF-8',
+      PATH: '/usr/bin',
+      LC_TIME: 'C',
+    });
+  });
+
+  it('finds a bare program on PATH with a PATHEXT extension, and never looks in an empty, relative or other directory first', () => {
+    const seen: string[] = [];
+    const exists = (path: string) => {
+      seen.push(path);
+      return path === 'C:\\tools\\claude.CMD';
+    };
+    const env = { PATH: '.;;relative\\dir;C:\\tools', PATHEXT: '.COM;.EXE;.BAT;.CMD' };
+    expect(resolveWindowsProgram('claude', env, exists)).toBe('C:\\tools\\claude.CMD');
+    expect(seen.every((path) => path.startsWith('C:\\tools\\'))).toBe(true);
+  });
+
+  it('returns null rather than a bare name when no PATH entry holds the program, and keeps a name that has a directory', () => {
+    expect(resolveWindowsProgram('claude', { PATH: 'C:\\tools' }, () => false)).toBeNull();
+    expect(resolveWindowsProgram('C:\\Windows\\System32\\x.exe', {}, () => false)).toBe('C:\\Windows\\System32\\x.exe');
+  });
+
+  it('names PowerShell by its full path under SystemRoot, and has no path when SystemRoot is not set', () => {
+    expect(powershellPath({ SystemRoot: 'C:\\Windows' })).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    expect(powershellPath({})).toBeNull();
+  });
+
+  it('runs PowerShell by that full path and never by the bare name', async () => {
+    const base = windowsRunner([windowsTable(1_000_000, 10), windowsTable(2_500_000, 10), windowsTable(4_000_000, 10)]);
+    const seen: string[] = [];
+    const runner: SessionRunner = (cmd, args) => {
+      seen.push(cmd);
+      return base(cmd, args);
+    };
+    await collectProcessEvidence(4242, { procRoot: '/unused', platform: 'win32', runner, sleep: noSleep, sampleMs: 1500 });
+    expect(seen).toContain('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
+    expect(seen).not.toContain('powershell.exe');
+  });
+
+  it('reports a missing SystemRoot as unavailable, not as a missing process', async () => {
+    vi.stubEnv('SystemRoot', undefined);
+    await expect(
+      collectProcessEvidence(4242, { procRoot: '/unused', platform: 'win32', runner: windowsRunner([]), sleep: noSleep, sampleMs: 1500 }),
+    ).rejects.toThrow('SystemRoot is not set');
+  });
+
+  it('refuses an empty Win32_Process list as unavailable, since every table holds the System Idle Process', () => {
+    expect(() => parseWindowsTable(JSON.stringify({ NowMs: 1, Processes: [] }))).toThrow('the process table is empty');
+  });
+
+  it('reads macOS idle state I as S, so a session asleep for a long time is classed like any other sleeper', () => {
+    expect(parseDarwinReading('  4242     1 I    48224 0:12.00 Wed Dec 23 09:10:11 2026 claude --resume abc\n')?.state).toBe('S');
+  });
+
+  it('counts zero open files as unavailable, and the sockets with them, never as zero', async () => {
+    const evidence = await collectProcessEvidence(4242, {
+      procRoot: '/unused',
+      platform: 'darwin',
+      runner: darwinRunner([DARWIN_TARGET('0:12.00', 1), DARWIN_TARGET('0:12.00', 1), DARWIN_TARGET('0:12.00', 1)], {
+        files: { status: 1, stdout: '' },
+      }),
+      sleep: noSleep,
+      sampleMs: 1500,
+    });
+    expect(evidence!.openFiles).toBeNull();
+    expect(evidence!.connections).toBeNull();
+    expect(evidence!.unavailable).toContainEqual({ item: 'open files', reason: 'no open files listed for the process' });
+    expect(evidence!.unavailable).toContainEqual({
+      item: 'connections',
+      reason: 'open files are unavailable, so lsof cannot be trusted to list this process',
+    });
+    expect(classifyProcess(evidence!).classes).not.toContain('network-wait-suspect');
+  });
+
+  it('counts zero sockets as zero when lsof lists the open files', async () => {
+    const evidence = await collectProcessEvidence(4242, {
+      procRoot: '/unused',
+      platform: 'darwin',
+      runner: darwinRunner([DARWIN_TARGET('0:12.00', 1), DARWIN_TARGET('0:12.00', 1), DARWIN_TARGET('0:12.00', 1)], {
+        sockets: { status: 1, stdout: '' },
+      }),
+      sleep: noSleep,
+      sampleMs: 1500,
+    });
+    expect(evidence!.connections).toBe(0);
+    expect(evidence!.unavailable.map((entry) => entry.item)).not.toContain('connections');
+  });
+
+  it('asks lsof for the sockets that are not listening', async () => {
+    const base = darwinRunner([DARWIN_TARGET('0:12.00', 1), DARWIN_TARGET('0:12.00', 1), DARWIN_TARGET('0:12.00', 1)]);
+    const calls: string[][] = [];
+    const runner: SessionRunner = (cmd, args) => {
+      if (cmd === 'lsof') calls.push(args);
+      return base(cmd, args);
+    };
+    await collectProcessEvidence(4242, { procRoot: '/unused', platform: 'darwin', runner, sleep: noSleep, sampleMs: 1500 });
+    expect(calls.find((args) => args.includes('-iTCP'))).toEqual(['-nP', '-a', '-iTCP', '-sTCP:^LISTEN', '-p', '4242']);
+  });
+
+  it('returns null on macOS when the PID names another process at a later reading', async () => {
+    const evidence = await collectProcessEvidence(4242, {
+      procRoot: '/unused',
+      platform: 'darwin',
+      runner: darwinRunner([
+        DARWIN_TARGET('0:12.00', 1),
+        DARWIN_TARGET('0:12.00', 1),
+        DARWIN_TARGET('0:12.00', 1, 'Wed Dec 23 09:12:00 2026'),
+      ]),
+      sleep: noSleep,
+      sampleMs: 1500,
+    });
+    expect(evidence).toBeNull();
+  });
+
+  it('returns null on Windows when the PID names another process at a later reading, so no rate spans two processes', async () => {
+    const evidence = await collectProcessEvidence(4242, {
+      procRoot: '/unused',
+      platform: 'win32',
+      runner: windowsRunner([windowsTable(1_000_000, 10), windowsTable(2_500_000, 11.5, [], 1_500_000), windowsTable(4_000_000, 11.5, [], 1_500_000)]),
+      sleep: noSleep,
+      sampleMs: 1500,
+    });
+    expect(evidence).toBeNull();
+  });
+
+  it('reports a Windows process whose start time is not given as unavailable', async () => {
+    await expect(
+      collectProcessEvidence(4242, {
+        procRoot: '/unused',
+        platform: 'win32',
+        runner: windowsRunner([windowsTable(1_000_000, 10, [], null), windowsTable(2_500_000, 10, [], null), windowsTable(4_000_000, 10, [], null)]),
+        sleep: noSleep,
+        sampleMs: 1500,
+      }),
+    ).rejects.toThrow('start time not given for the process');
+  });
+
+  it('masks a secret with spaces on macOS, where ps has dropped the quotes', async () => {
+    const reading = '  4242     1 S    48224 0:12.00 Wed Dec 23 09:10:11 2026 claude --password correct horse battery\n';
+    const lines: string[] = [];
+    const code = await sessionStuckCommand('4242', {
+      platform: 'darwin',
+      runner: darwinRunner([reading, reading, reading]),
+      sleep: noSleep,
+      write: (line) => lines.push(line),
+    });
+    const out = lines.join('\n');
+    expect(code).toBe(0);
+    expect(out).toContain('command: claude --password ***');
+    expect(out).not.toContain('horse');
+    expect(out).not.toContain('battery');
+  });
+
+  it('masks a secret with spaces on Windows, where the command line is one entry', async () => {
+    const line = 'C:\\Program Files\\nodejs\\node.exe claude --password "correct horse battery"';
+    const table = (nowMs: number) =>
+      JSON.stringify({
+        NowMs: nowMs,
+        Processes: [{ ProcessId: 4242, ParentProcessId: 868, CreatedMs: 940_000, CpuSeconds: 10, WorkingSetBytes: 1024, CommandLine: line }],
+      });
+    const lines: string[] = [];
+    const code = await sessionStuckCommand('4242', {
+      platform: 'win32',
+      runner: windowsRunner([table(1_000_000), table(2_500_000), table(4_000_000)]),
+      sleep: noSleep,
+      write: (text) => lines.push(text),
+    });
+    const out = lines.join('\n');
+    expect(code).toBe(0);
+    expect(out).toContain('command: C:\\Program Files\\nodejs\\node.exe claude --password ***');
+    expect(out).not.toContain('horse');
+    expect(out).not.toContain('battery');
+  });
+});
+
 describe('session stuck: Windows Get-CimInstance', () => {
+  beforeEach(() => vi.stubEnv('SystemRoot', 'C:\\Windows'));
+  afterEach(() => vi.unstubAllEnvs());
+
   it('parses the recorded table, with the PID 0 row and a row that has no start time', () => {
     const table = parseWindowsTable(windowsTable(4_000_000, 11.5));
     expect(table.nowMs).toBe(4_000_000);

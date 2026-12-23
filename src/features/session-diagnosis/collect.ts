@@ -7,9 +7,10 @@
  */
 
 import { spawnSync } from 'child_process';
-import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync } from 'fs';
-import { join } from 'path';
+import { closeSync, fstatSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'fs';
+import { join, win32 } from 'path';
 import { maskSecrets } from '../../../scripts/lib/jev-mask.mjs';
+import { commandInvocation } from '../../../scripts/lib/windows-shim.mjs';
 import { getClaudeConfigDir } from '../../utils/config-dir.js';
 
 // USER_HZ: clock ticks per second in /proc. It is 100 on every Linux architecture this runs on.
@@ -33,18 +34,77 @@ const KEY_TAIL_HIDDEN = '[log tail hidden: a key block has no END line]';
 export interface SessionRunnerResult {
   status: number | null;
   stdout: string;
-  /** Why no status was reported, when the command did not run to an exit: 'timed out' or 'not runnable'. */
+  /** Why no status was reported, when the command did not run to an exit: 'timed out', 'output too large' or 'not runnable'. */
   reason?: string;
 }
 
 export type SessionRunner = (cmd: string, args: string[]) => SessionRunnerResult;
 
-/** Real runner: a bounded spawn with no shell. A command that cannot start reports a null status. */
+/** The environment a command runs with: LC_ALL is dropped and LC_TIME is C, so ps prints lstart in the English form parseLstart reads. */
+export function commandEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const next: NodeJS.ProcessEnv = { ...env, LC_TIME: 'C' };
+  delete next.LC_ALL;
+  return next;
+}
+
+function isRegularFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+const PATHEXT_DEFAULT = '.COM;.EXE;.BAT;.CMD';
+
+/**
+ * The full path of a program named without a directory, searched on PATH the way Windows searches it: the entries in order, each
+ * with the PATHEXT extensions. Relative and empty entries are skipped, since they name the current directory. Null when no entry
+ * holds the program: a bare name would let the OS search the current directory first, so it is never passed on.
+ */
+export function resolveWindowsProgram(
+  name: string,
+  env: NodeJS.ProcessEnv = process.env,
+  exists: (path: string) => boolean = isRegularFile,
+): string | null {
+  if (/[\\/:]/.test(name)) return name;
+  const dirs = (env.PATH ?? env.Path ?? '')
+    .split(';')
+    .map((dir) => dir.replace(/"/g, ''))
+    .filter((dir) => win32.isAbsolute(dir));
+  const candidates =
+    win32.extname(name) === ''
+      ? (env.PATHEXT ?? PATHEXT_DEFAULT).split(';').filter((ext) => ext !== '').map((ext) => name + ext)
+      : [name];
+  for (const dir of dirs) {
+    for (const candidate of candidates) {
+      const path = win32.join(dir, candidate);
+      if (exists(path)) return path;
+    }
+  }
+  return null;
+}
+
+/**
+ * Real runner: a bounded spawn with no shell, except that a .cmd or .bat program goes through the shared Windows starter. On Windows
+ * a bare program name is resolved on PATH first. A command that cannot start reports a null status.
+ */
 export const defaultSessionRunner: SessionRunner = (cmd, args) => {
-  const result = spawnSync(cmd, args, { encoding: 'utf8', timeout: 10_000, maxBuffer: SESSION_OUTPUT_MAX_BYTES, windowsHide: true });
+  const program = process.platform === 'win32' ? resolveWindowsProgram(cmd) : cmd;
+  if (program === null) return { status: null, stdout: '', reason: 'not runnable' };
+  const invocation = commandInvocation(program, args);
+  const result = spawnSync(invocation.file, invocation.args, {
+    encoding: 'utf8',
+    timeout: 10_000,
+    maxBuffer: SESSION_OUTPUT_MAX_BYTES,
+    windowsHide: true,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+    env: commandEnv(process.env),
+  });
   if (result.error) {
     const code = (result.error as NodeJS.ErrnoException).code;
-    return { status: null, stdout: '', reason: code === 'ETIMEDOUT' ? 'timed out' : 'not runnable' };
+    const reason = code === 'ETIMEDOUT' ? 'timed out' : code === 'ENOBUFS' ? 'output too large' : 'not runnable';
+    return { status: null, stdout: '', reason };
   }
   return { status: result.status, stdout: result.stdout ?? '' };
 };
@@ -488,8 +548,10 @@ export function parseDarwinReading(line: string): (Reading & { startMs: number |
   if (!match) return null;
   const cpuSeconds = parseCpuTime(match[5]);
   if (cpuSeconds === null) return null;
+  // macOS shows I for a process asleep for about 20 seconds or more, where Linux shows S. The classifier reads S, so I is read as S.
+  const letter = match[3].charAt(0);
   return {
-    state: match[3].charAt(0),
+    state: letter === 'I' ? 'S' : letter,
     ppid: Number(match[2]),
     cpuSeconds,
     rssKb: Number(match[4]),
@@ -532,6 +594,13 @@ function lsofRows(runner: SessionRunner, args: string[]): number {
   return result.stdout.split('\n').filter((line) => line.trim() !== '' && !line.startsWith('COMMAND')).length;
 }
 
+/** Open files of a live process. lsof lists at least its cwd and txt entries, so zero rows means lsof could not read it: unavailable, not zero. */
+function lsofOpenFiles(runner: SessionRunner, pid: number): number {
+  const rows = lsofRows(runner, ['-nP', '-p', String(pid)]);
+  if (rows === 0) throw new EvidenceUnavailableError('lsof', 'no open files listed for the process');
+  return rows;
+}
+
 function listDarwinRows(runner: SessionRunner): ProcRow[] {
   const result = runTool(runner, 'ps', 'ps', ['-a', '-x', '-ww', '-o', 'pid=,ppid=,lstart=,command=']);
   if (result.status !== 0) throw new EvidenceUnavailableError('ps', `exit ${result.status}`);
@@ -548,6 +617,12 @@ async function collectDarwinEvidence(pid: number, options: CollectOptions): Prom
     if (!reading) return null;
     readings.push(reading);
   }
+  // A PID that names another process at a later reading is not this process any more: its start time differs, and no CPU rate
+  // can be taken across the two. A start time that is not known cannot show that, so it is unavailable.
+  const starts = readings.map((reading) => reading.startMs);
+  if (starts.some((start) => start === null)) throw new EvidenceUnavailableError('ps', 'start time unreadable');
+  if (starts.some((start) => start !== starts[0])) return null;
+
   // The interval is the requested one: ps reports no read time, and its own run adds only a few milliseconds.
   const interval = sampleMs / 1000;
   const samples = samplesFrom(readings, [interval, interval]);
@@ -559,14 +634,26 @@ async function collectDarwinEvidence(pid: number, options: CollectOptions): Prom
   if (tied.untied > 0) unavailable.push({ item: 'children', reason: untiedReason(tied.untied) });
 
   const idle = samples.every((sample) => sample.state === 'S' && sample.cpuPercent < IDLE_CPU_PERCENT);
+  const openFiles = optional('open files', unavailable, () => lsofOpenFiles(options.runner, pid));
+  let connections: number | null = null;
+  if (idle) {
+    // Zero sockets is a fact only when lsof lists the process's files. Without that list the count is unavailable, not zero.
+    if (openFiles === null) {
+      unavailable.push({ item: 'connections', reason: 'open files are unavailable, so lsof cannot be trusted to list this process' });
+    } else {
+      connections = optional('connections', unavailable, () =>
+        lsofRows(options.runner, ['-nP', '-a', '-iTCP', '-sTCP:^LISTEN', '-p', String(pid)]),
+      );
+    }
+  }
   return {
     pid,
     ppid: last.ppid,
     argv: last.argv,
     samples,
     children: tied.children,
-    connections: idle ? optional('connections', unavailable, () => lsofRows(options.runner, ['-nP', '-a', '-iTCP', '-p', String(pid)])) : null,
-    openFiles: optional('open files', unavailable, () => lsofRows(options.runner, ['-nP', '-p', String(pid)])),
+    connections,
+    openFiles,
     unavailable,
     logTail: options.sessionId === undefined ? null : readLogTail(options.configDir ?? getClaudeConfigDir(), options.sessionId),
   };
@@ -590,6 +677,8 @@ export interface WindowsTable {
  * output is UTF-8. Get-CimInstance returns every process, so one call is one reading.
  */
 const WINDOWS_PROCESS_SCRIPT = [
+  // A failed query ends the script with exit 1 and no JSON, instead of printing an empty table that would read as no process.
+  "$ErrorActionPreference = 'Stop'",
   '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
   '$now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
   '$rows = @(Get-CimInstance -ClassName Win32_Process | ForEach-Object { [pscustomobject]@{ ProcessId = $_.ProcessId; ParentProcessId = $_.ParentProcessId; CreatedMs = $(if ($_.CreationDate) { ([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds() } else { $null }); CpuSeconds = ($_.KernelModeTime + $_.UserModeTime) / 10000000; WorkingSetBytes = $_.WorkingSetSize; CommandLine = $_.CommandLine } })',
@@ -636,11 +725,20 @@ export function parseWindowsTable(stdout: string): WindowsTable {
       rssKb: Math.floor(WorkingSetBytes / 1024),
     };
   });
+  // Every Windows table holds at least the System Idle Process, so an empty list is a failed query, not a table.
+  if (rows.length === 0) return fail('the process table is empty');
   return { nowMs: NowMs, rows };
 }
 
+/** Windows PowerShell by its full path under SystemRoot, so no PATH or current-directory lookup decides which program runs. */
+export function powershellPath(env: NodeJS.ProcessEnv = process.env): string | null {
+  return env.SystemRoot ? win32.join(env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') : null;
+}
+
 function readWindowsTable(runner: SessionRunner): WindowsTable {
-  const result = runTool(runner, 'Get-CimInstance', 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_SCRIPT]);
+  const powershell = powershellPath();
+  if (powershell === null) throw new EvidenceUnavailableError('Get-CimInstance', 'SystemRoot is not set, so PowerShell cannot be found');
+  const result = runTool(runner, 'Get-CimInstance', powershell, ['-NoProfile', '-NonInteractive', '-Command', WINDOWS_PROCESS_SCRIPT]);
   if (result.status !== 0) throw new EvidenceUnavailableError('Get-CimInstance', `exit ${result.status}`);
   return parseWindowsTable(result.stdout);
 }
@@ -666,6 +764,10 @@ async function collectWindowsEvidence(pid: number, options: CollectOptions): Pro
   if (!(intervalSeconds[0] > 0 && intervalSeconds[1] > 0)) {
     throw new EvidenceUnavailableError('Get-CimInstance', 'the readings do not advance in time');
   }
+  // A PID reused between readings names another process: its start time differs, and no CPU rate can be taken across the two.
+  const starts = readings.map(({ row }) => row.startMs);
+  if (starts.some((start) => start === null)) throw new EvidenceUnavailableError('Get-CimInstance', 'start time not given for the process');
+  if (starts.some((start) => start !== starts[0])) return null;
   const samples = samplesFrom(
     readings.map(({ row }) => ({ state: null, ppid: row.ppid, cpuSeconds: row.cpuSeconds, rssKb: row.rssKb })),
     intervalSeconds,
