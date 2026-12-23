@@ -1,10 +1,11 @@
+import { spawnSync } from 'child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { PassThrough, Writable } from 'stream';
 import { createTermMatcher, type Term, type TermMatcher } from '../codec.js';
-import { runMcpPayloadFilterProxy, startFailureNotice } from '../proxy.js';
+import { runMcpPayloadFilterProxy, serverLaunch, startFailureNotice } from '../proxy.js';
 
 // Fake MCP stdio server. It appends every received line to the log file given
 // as argv[2] and answers by method:
@@ -298,6 +299,47 @@ describe('runMcpPayloadFilterProxy process handling', () => {
 
     expect(code).toBe(127);
     expect(errors.join('')).toContain('cannot start');
+  });
+});
+
+describe('serverLaunch', () => {
+  const execPath = join('nodejs', 'node.exe');
+  const cli = join('nodejs', 'node_modules', 'npm', 'bin', 'npx-cli.js');
+  const exists = (path: string) => path === cli;
+
+  it('runs npx through npm npx-cli.js under the node that runs the proxy on Windows', () => {
+    expect(serverLaunch('npx', ['-y', 'pkg'], { platform: 'win32', execPath, exists })).toEqual({
+      command: execPath,
+      args: [cli, '-y', 'pkg'],
+    });
+  });
+
+  it('keeps npx unchanged on Windows when npx-cli.js is not beside node', () => {
+    expect(serverLaunch('npx', ['-y', 'pkg'], { platform: 'win32', execPath, exists: () => false })).toEqual({
+      command: 'npx',
+      args: ['-y', 'pkg'],
+    });
+  });
+
+  it('keeps npx unchanged off Windows', () => {
+    expect(serverLaunch('npx', ['-y', 'pkg'], { platform: 'linux', execPath, exists })).toEqual({
+      command: 'npx',
+      args: ['-y', 'pkg'],
+    });
+  });
+
+  it('leaves other commands unchanged on Windows, such as a uvx shim', () => {
+    expect(serverLaunch('uvx', ['pkg'], { platform: 'win32', execPath, exists })).toEqual({
+      command: 'uvx',
+      args: ['pkg'],
+    });
+  });
+
+  it.skipIf(process.platform !== 'win32')('starts the real npx under node on Windows and gets its version', () => {
+    const launch = serverLaunch('npx', ['--version']);
+    const run = spawnSync(launch.command, launch.args, { encoding: 'utf8' });
+    expect(run.status).toBe(0);
+    expect(run.stdout).toMatch(/^\d+\.\d+\.\d+/m);
   });
 });
 

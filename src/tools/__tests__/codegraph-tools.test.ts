@@ -8,7 +8,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildAllTools } from '../../mcp/tool-registry.js';
-import { codegraphTool, killActiveCodegraphChildren, runCodegraphCli } from '../codegraph-tools.js';
+import { codegraphLaunch, codegraphTool, killActiveCodegraphChildren, runCodegraphCli } from '../codegraph-tools.js';
 
 let projectRoot = '';
 
@@ -41,6 +41,41 @@ afterEach(() => {
   else process.env.OMC_CODEGRAPH_BIN = savedBin;
   process.env.PATH = savedPath;
   rmSync(dir, { recursive: true, force: true });
+});
+
+describe('codegraphLaunch', () => {
+  const SCRIPT = ['@colbymchenry', 'codegraph', 'npm-shim.js'];
+
+  /** A global npm folder: codegraph.cmd beside node_modules, which holds the package script when withScript is set. */
+  function npmFolder(withScript: boolean): string {
+    const folder = join(dir, 'npm');
+    mkdirSync(join(folder, 'node_modules', ...SCRIPT.slice(0, 2)), { recursive: true });
+    writeFileSync(join(folder, 'codegraph.cmd'), '@echo off\r\n');
+    if (withScript) writeFileSync(join(folder, 'node_modules', ...SCRIPT), '');
+    return folder;
+  }
+
+  it('runs the package script of codegraph.cmd under node on Windows, with no shell', () => {
+    const folder = npmFolder(true);
+    expect(codegraphLaunch({ PATH: folder }, 'win32')).toEqual({
+      file: process.execPath,
+      prefix: [join(folder, 'node_modules', ...SCRIPT)],
+    });
+  });
+
+  it('keeps codegraph from PATH on Windows when the package script is missing', () => {
+    expect(codegraphLaunch({ PATH: npmFolder(false) }, 'win32')).toEqual({ file: 'codegraph', prefix: [] });
+  });
+
+  it('keeps codegraph from PATH off Windows, where the CLI is an ordinary executable', () => {
+    expect(codegraphLaunch({ PATH: npmFolder(true) }, 'linux')).toEqual({ file: 'codegraph', prefix: [] });
+  });
+
+  it('runs OMC_CODEGRAPH_BIN directly, with no prefix', () => {
+    const file = join(dir, 'codegraph-fake');
+    writeFileSync(file, '');
+    expect(codegraphLaunch({ OMC_CODEGRAPH_BIN: file }, 'linux')).toEqual({ file, prefix: [] });
+  });
 });
 
 function run(args: Record<string, unknown>) {

@@ -10,6 +10,7 @@ import { isAbsolute, resolve } from 'path';
 import { z } from 'zod';
 import { getGitTopLevel, validateWorkingDirectory } from '../lib/worktree-paths.js';
 import { hardenWindowsExeSearch } from '../utils/windows-search.js';
+import { npmShimScript, windowsShimOf } from '../utils/windows-shim.js';
 import { capToolText, frameUntrusted } from './tool-output.js';
 
 const CODEGRAPH_TIMEOUT_MS = 60_000;
@@ -20,9 +21,7 @@ const SEARCH_LIMIT_DEFAULT = 10;
 const CALLERS_LIMIT_DEFAULT = 20;
 const INSTALL_ADVICE =
   'The codegraph CLI is not installed. Install it with: npm i -g @colbymchenry/codegraph, then run codegraph init in the project.' +
-  (process.platform === 'win32'
-    ? ' On Windows the CLI must be a native codegraph.exe: an npm .cmd shim cannot be started without a shell.'
-    : '');
+  (process.platform === 'win32' ? ' On Windows the npm global folder that holds codegraph.cmd must be on PATH.' : '');
 const INIT_ADVICE = 'CodeGraph is not initialized for this project. Run `codegraph init` in the project root.';
 
 const OPERATIONS = ['explore', 'search', 'callers', 'callees', 'impact', 'status'] as const;
@@ -180,17 +179,37 @@ export interface CodegraphRun {
   stderr: string;
 }
 
-/** The CLI executable: OMC_CODEGRAPH_BIN when it is set (an absolute path to a file), otherwise `codegraph` from PATH. */
-function codegraphExecutable(): string {
-  const configured = process.env.OMC_CODEGRAPH_BIN?.trim();
-  if (!configured) return 'codegraph';
+/** The program that runs the CLI, and the arguments that come before the query arguments. */
+export interface CodegraphLaunch {
+  file: string;
+  prefix: string[];
+}
+
+/** The script that npm's `codegraph.cmd` shim runs, relative to the folder that holds the shim. */
+const CODEGRAPH_NPM_SHIM = ['@colbymchenry', 'codegraph', 'npm-shim.js'];
+
+/**
+ * The CLI to run: OMC_CODEGRAPH_BIN when it is set (an absolute path to a file), otherwise `codegraph` from PATH. On Windows
+ * npm installs codegraph.cmd, which Node does not start without cmd.exe, so there the package script runs under the node
+ * that runs this server, with no shell.
+ */
+export function codegraphLaunch(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+): CodegraphLaunch {
+  const configured = env.OMC_CODEGRAPH_BIN?.trim();
+  if (!configured) {
+    const shim = platform === 'win32' ? windowsShimOf('codegraph', env) : null;
+    const script = shim === null ? null : npmShimScript(shim, CODEGRAPH_NPM_SHIM);
+    return script === null ? { file: 'codegraph', prefix: [] } : { file: process.execPath, prefix: [script] };
+  }
   if (!isAbsolute(configured) || !statSync(configured, { throwIfNoEntry: false })?.isFile()) {
     throw new Error('OMC_CODEGRAPH_BIN must be the absolute path of an existing codegraph executable file.');
   }
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(configured)) {
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(configured)) {
     throw new Error('OMC_CODEGRAPH_BIN must be a native codegraph.exe: a .cmd or .bat shim cannot be started without a shell.');
   }
-  return configured;
+  return { file: configured, prefix: [] };
 }
 
 /**
@@ -428,9 +447,9 @@ function createCodegraphHandler(boundProjectRoot?: string): (args: unknown) => P
     if (op !== 'status' && target === '') return fail(`${op} needs a non-empty target.`);
     if (target.startsWith('-')) return fail('target cannot start with "-".');
     try {
-      const executable = codegraphExecutable();
+      const launch = codegraphLaunch();
       const cwd = boundProjectRoot === undefined ? validateWorkingDirectory() : sessionProjectRoot(boundProjectRoot);
-      const run = await runCodegraphCli(executable, buildArgs(op, target, input, cwd), cwd);
+      const run = await runCodegraphCli(launch.file, [...launch.prefix, ...buildArgs(op, target, input, cwd)], cwd);
       if (run.code !== 0) {
         const stderr = run.stderr.toLowerCase();
         if (stderr.includes('not initialized') || stderr.includes('no index')) {
