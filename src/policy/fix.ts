@@ -6,7 +6,7 @@
  */
 
 import { join } from 'path';
-import { effectiveSetting, valueAt, settingValues, type JsonObject, type PolicyEvidence } from './evidence.js';
+import { effectiveSetting, valueAt, settingValues, type JsonObject, type PolicyEvidence } from './policy-evidence.js';
 import type { PolicyDocument } from './schema.js';
 import type { PolicyFinding } from './types.js';
 

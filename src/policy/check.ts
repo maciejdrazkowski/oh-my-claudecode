@@ -13,7 +13,7 @@ import {
   type McpServerEvidence,
   type PolicyEvidence,
   type SettingsSource,
-} from './evidence.js';
+} from './policy-evidence.js';
 import type { PolicyDocument } from './schema.js';
 import type { PolicyFinding } from './types.js';
 

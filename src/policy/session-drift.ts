@@ -6,7 +6,7 @@
  */
 
 import { compareWithAccepted } from './state.js';
-import type { EvidenceOptions } from './evidence.js';
+import type { EvidenceOptions } from './policy-evidence.js';
 
 export function policyDriftNotice(cwd: string, evidence?: EvidenceOptions): string | null {
   if (process.env.OMC_POLICY_SESSION_CHECK !== '1') return null;

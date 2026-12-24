@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { collectEvidence, effectiveSetting, ocPathOf, PolicyEvidenceError } from '../evidence.js';
+import { collectEvidence, effectiveSetting, ocPathOf, PolicyEvidenceError } from '../policy-evidence.js';
 
 let root = '';
 let cwd = '';

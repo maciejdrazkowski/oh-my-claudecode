@@ -228,12 +228,12 @@ describe('hook registry — selection and ordering', () => {
       'permission-handler.mjs',
       'session-events.mjs',
     ]);
-    // The matcher also covers the edit tools and WebFetch (standing consents, #5902); other tools get only the '*' entry.
+    // The matcher also covers the read, search and edit tools and WebFetch; other tools get only the '*' entry.
     expect(
       selectApplicableEntries(registry, 'PermissionRequest', 'Edit').map((e) => e.entrypoint).sort(),
     ).toEqual(['permission-handler.mjs', 'session-events.mjs']);
     expect(
-      selectApplicableEntries(registry, 'PermissionRequest', 'Read').map((e) => e.entrypoint),
+      selectApplicableEntries(registry, 'PermissionRequest', 'Task').map((e) => e.entrypoint),
     ).toEqual(['session-events.mjs']);
     expect(
       selectApplicableEntries(registry, 'Notification', 'idle_prompt').map((e) => e.entrypoint),

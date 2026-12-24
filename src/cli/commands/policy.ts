@@ -14,7 +14,7 @@ import { getSecurityConfig } from '../../lib/security-config.js';
 import { ACCEPTED_RELATIVE_PATH, writeAcceptedState } from '../../policy/attestation.js';
 import { checkPolicy } from '../../policy/check.js';
 import { comparePolicies } from '../../policy/compare.js';
-import { collectEvidence, type EvidenceOptions, type JsonObject } from '../../policy/evidence.js';
+import { collectEvidence, type EvidenceOptions, type JsonObject } from '../../policy/policy-evidence.js';
 import { applyFixChanges, describeChange, LOCAL_SETTINGS_RELATIVE_PATH, planFixes } from '../../policy/fix.js';
 import { compareWithAccepted, evaluatePolicyState } from '../../policy/state.js';
 import { POLICY_RELATIVE_PATH, readPolicyFile } from '../../policy/schema.js';

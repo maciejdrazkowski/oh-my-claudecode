@@ -4,7 +4,7 @@
  * flag may not be dropped. A key the base does not set is no requirement.
  */
 
-import { valueAt } from './evidence.js';
+import { valueAt } from './policy-evidence.js';
 import type { PolicyDocument } from './schema.js';
 import type { PolicyFinding } from './types.js';
 

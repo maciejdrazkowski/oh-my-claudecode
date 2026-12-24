@@ -11,7 +11,7 @@ import { mkdirSync, readFileSync, existsSync } from 'fs';
 import { dirname, join } from 'path';
 import { atomicWriteJsonSync } from '../lib/atomic-write.js';
 import { sha256, stableStringify } from '../lib/stable-hash.js';
-import type { PolicyEvidence } from './evidence.js';
+import type { PolicyEvidence } from './policy-evidence.js';
 import type { PolicyFinding } from './types.js';
 
 export const ACCEPTED_RELATIVE_PATH = join('.omc', 'policy-accepted.json');

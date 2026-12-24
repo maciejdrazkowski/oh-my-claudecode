@@ -8,7 +8,7 @@ import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { applyFixChanges, planFixes } from '../fix.js';
-import { collectEvidence } from '../evidence.js';
+import { collectEvidence } from '../policy-evidence.js';
 import { checkPolicy } from '../check.js';
 import type { PolicyDocument } from '../schema.js';
 

@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { attestPolicy } from '../attestation.js';
-import type { PolicyEvidence } from '../evidence.js';
+import type { PolicyEvidence } from '../policy-evidence.js';
 
 function evidenceWith(mode: string, file = '/repo/.claude/settings.local.json'): PolicyEvidence {
   return {

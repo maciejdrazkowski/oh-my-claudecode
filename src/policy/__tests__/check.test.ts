@@ -9,7 +9,7 @@ import { dirname, join } from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { SecurityConfig } from '../../lib/security-config.js';
 import { checkPolicy } from '../check.js';
-import { collectEvidence } from '../evidence.js';
+import { collectEvidence } from '../policy-evidence.js';
 import type { PolicyDocument } from '../schema.js';
 import type { PolicyFinding } from '../types.js';
 

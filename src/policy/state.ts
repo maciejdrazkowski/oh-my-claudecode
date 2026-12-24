@@ -14,7 +14,7 @@ import {
   type PolicyAttestation,
 } from './attestation.js';
 import { checkPolicy } from './check.js';
-import { collectEvidence, type EvidenceOptions } from './evidence.js';
+import { collectEvidence, type EvidenceOptions } from './policy-evidence.js';
 import { parsePolicy, POLICY_RELATIVE_PATH } from './schema.js';
 import type { PolicyFinding } from './types.js';
 
