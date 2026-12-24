@@ -57,6 +57,7 @@ import { doctorJevCommand } from './commands/doctor-jev.js';
 import { crashListCommand, crashReportCommand, crashShowCommand, printCrashReport } from './commands/crash.js';
 import { doctorBinaryCommand } from './commands/doctor-binary.js';
 import { jevStatusCommand } from './commands/jev-status.js';
+import { runTmpCommand, type TmpAction, type TmpResult } from './commands/tmp.js';
 import { kmCommand } from './commands/km.js';
 import { docsExportCommand } from './commands/docs-export.js';
 import { whatsNewList, whatsNewRecord } from './commands/whats-new.js';
@@ -68,10 +69,11 @@ import {
   jevOnnxServeCommand,
   jevOnnxVerifyCommand,
 } from './commands/jev-onnx.js';
-import { runTmpCommand, type TmpAction } from './commands/tmp.js';
 import { secretCommand } from './commands/secret.js';
 import { prPrecheckCommand } from './commands/pr-precheck.js';
 import { capabilitiesCheckCommand, capabilitiesLockCommand } from './commands/capabilities.js';
+import { tddGuardInitCommand } from './commands/tdd-guard.js';
+import { locksCommand } from './commands/file-claims.js';
 import { sessionSearchCommand } from './commands/session-search.js';
 import { sessionFrictionReportCommand } from './commands/session-friction-report.js';
 import { SPARKSHELL_USAGE, sparkshellCommand } from './commands/sparkshell.js';
@@ -85,9 +87,22 @@ import {
   backupRestoreCommand,
   backupVerifyCommand,
 } from './commands/backup.js';
+import { resolveProjectMemoryRoot } from '../hooks/project-memory/root.js';
+import { resolveSessionStateAnchor } from '../lib/worktree-paths.js';
+import {
+  memoryDiagnoseCommand,
+  memoryHistoryCommand,
+  memoryForgetCommand,
+  memoryIndexCommand,
+  memoryResetCommand,
+  memorySearchCommand,
+  memoryStatusCommand,
+} from './commands/memory.js';
 import { sessionStuckCommand } from './commands/session-stuck.js';
 import { qualityGatesListCommand } from './commands/quality-gates.js';
 import { finalizeCheck, finalizeInit, finalizeRecordReview, finalizeRequire, finalizeRun } from './commands/finalize.js';
+import { operateObserve, operateResume, operateStart, operateStatus, operateStop } from './commands/operate.js';
+import { OPERATE_DEFAULTS } from '../operate/state.js';
 import { teamCommand } from './commands/team.js';
 import { stackCommand } from './commands/stack.js';
 import { ralphthonCommand } from './commands/ralphthon.js';
@@ -136,6 +151,7 @@ import { guiCommand } from './commands/gui.js';
 import { registerTermCommand } from './commands/term.js';
 import { toolsCommand } from './commands/tools-serve.js';
 import { profileCommand } from './commands/profile.js';
+import { verifyTreeCommand } from '../verify-tree/command.js';
 import { warnIfWin32 } from './win32-warning.js';
 import { autoresearchCommand } from './autoresearch.js';
 import { parseHudWatchInterval, runHudWatchLoop } from './hud-watch.js';
@@ -1453,6 +1469,84 @@ memoryDirectivesCmd
     await memoryDirectivesListCommand({ json: options.json, workingDirectory: process.cwd() });
   });
 
+/**
+ * Memory index commands. The index is read only when OMC_MEMORY_INDEX=1;
+ * the commands themselves work without it.
+ */
+memoryCmd
+  .command('status')
+  .description('Show the memory index switch, the index file and the vector state')
+  .action(async () => {
+    await memoryStatusCommand(resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())));
+  });
+
+memoryCmd
+  .command('index')
+  .description('Build or refresh the memory index')
+  .option('--force', 'Rebuild from nothing, which also re-embeds after a model change')
+  .action(async (options) => {
+    const exitCode = await memoryIndexCommand(resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())), { force: options.force });
+    if (exitCode !== 0) process.exit(exitCode);
+  });
+
+memoryCmd
+  .command('reset')
+  .description('Delete the memory index; wiki pages and notes are kept')
+  .action(async () => {
+    await memoryResetCommand(resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())));
+  });
+
+memoryCmd
+  .command('search <query>')
+  .description('Search wiki pages, notes, directives and the notepad')
+  .option('--kind <kinds>', 'Comma-separated kinds: wiki, note, directive, notepad')
+  .option('--limit <n>', 'Maximum number of hits', integerOption(1), 10)
+  .option('--json', 'Output as JSON')
+  .action(async (query: string, options) => {
+    const kinds = typeof options.kind === 'string' ? options.kind.split(',') : undefined;
+    const exitCode = await memorySearchCommand(
+      resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())),
+      query,
+      { kinds, limit: options.limit, json: options.json },
+    );
+    if (exitCode !== 0) process.exit(exitCode);
+  });
+
+memoryCmd
+  .command('forget')
+  .description('Delete the wiki pages whose sources are only this session')
+  .requiredOption('--session <id>', 'Session id to forget')
+  .option('--dry-run', 'List the pages without deleting them')
+  .action(async (options) => {
+    const exitCode = await memoryForgetCommand(
+      resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())),
+      { session: options.session, dryRun: options.dryRun },
+    );
+    if (exitCode !== 0) process.exit(exitCode);
+  });
+
+memoryCmd
+  .command('diagnose')
+  .description('Check whether the memory index can run (better-sqlite3, FTS5, vectors)')
+  .action(async () => {
+    const exitCode = await memoryDiagnoseCommand(resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())));
+    if (exitCode !== 0) process.exit(exitCode);
+  });
+
+memoryCmd
+  .command('history <slug>')
+  .description('Show the stored versions of a wiki page, or the version that answers a time (needs OMC_WIKI_HISTORY=1)')
+  .option('--as-of <time>', 'World time (ISO): whether the version selected by --known-as-of (or the current one) holds then, by its valid_from and valid_until')
+  .option('--known-as-of <time>', 'Record time (ISO): the version recorded at or before this instant selects the version to read')
+  .action(async (slug: string, options) => {
+    const exitCode = await memoryHistoryCommand(
+      resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())),
+      slug,
+      { asOf: options.asOf, knownAsOf: options.knownAsOf },
+    );
+    if (exitCode !== 0) process.exit(exitCode);
+  });
+
 memoryDirectivesCmd
   .command('remove <id>')
   .description('Remove a directive by the id shown in `omc memory directives list`')
@@ -1610,13 +1704,18 @@ const tmpCmd = program
   .command('tmp')
   .description('Inspect and clean temp files tracked under OMC_TEMP_CLEANUP');
 
+function printTmpResult(result: TmpResult): void {
+  console.log(result.output);
+  process.exitCode = result.exitCode;
+}
+
 const tmpActions: TmpAction[] = ['status', 'dry-run', 'clean'];
 for (const action of tmpActions) {
   tmpCmd
     .command(action)
     .description(`${action} tracked temp files`)
     .action(() => {
-      console.log(runTmpCommand(action, { cwd: process.cwd() }));
+      printTmpResult(runTmpCommand(action, { cwd: process.cwd() }));
     });
 }
 
@@ -1624,7 +1723,41 @@ tmpCmd
   .command('forget <path>')
   .description('Stop tracking a file without deleting it')
   .action((filePath: string) => {
-    console.log(runTmpCommand('forget', { cwd: process.cwd(), filePath }));
+    printTmpResult(runTmpCommand('forget', { cwd: process.cwd(), filePath }));
+  });
+
+tmpCmd
+  .command('track <path> <category>')
+  .description('Track a file under the OS temp dir as test or temp (refused outside it, exit 1); clean never collects a test row, only forget or deep does')
+  .action((filePath: string, category: string) => {
+    printTmpResult(runTmpCommand('track', { cwd: process.cwd(), filePath, category }));
+  });
+
+tmpCmd
+  .command('deep')
+  .description('Delete stale OMC temp dirs and tracked files over 500 MB; lists them only (exit 1) without --yes')
+  .option('--yes', 'delete the listed items')
+  .action((options: { yes?: boolean }) => {
+    printTmpResult(runTmpCommand('deep', { cwd: process.cwd(), yes: options.yes }));
+  });
+
+/**
+ * TDD guard command: writes the defaults of its rules and instructions files under the state root of the project (tdd-guard/)
+ */
+const tddGuardCmd = program
+  .command('tdd-guard')
+  .description('Manage the TDD guard rules of the project');
+
+tddGuardCmd
+  .command('init')
+  .description('Write the default rules.json and instructions.md under the state root tdd-guard/ (existing files are kept)')
+  .addHelpText('after', `
+Examples:
+  $ omc tdd-guard init
+`)
+  .action(async () => {
+    const exitCode = await tddGuardInitCommand();
+    process.exit(exitCode);
   });
 
 /**
@@ -2252,6 +2385,65 @@ program
   });
 
 /**
+ * `omc operate` — drives a Claude session in a tmux pane toward a goal, with a repair budget and the finalize gate.
+ */
+const operateCmd = program
+  .command('operate')
+  .description('Drive a Claude session in a tmux pane toward a goal (observe, start, status, resume, stop)');
+
+operateCmd
+  .command('observe')
+  .description('Print the pane state, rate-limit analysis and the session linked to a pane; sends nothing')
+  .requiredOption('--pane <id>', 'tmux pane id, for example %7')
+  .option('--json', 'print the observation as JSON')
+  .action((options) => {
+    process.exitCode = operateObserve({ cwd: process.cwd(), pane: options.pane, json: options.json === true });
+  });
+
+operateCmd
+  .command('start')
+  .description('Send a goal to a Claude session and drive it until the finalize gate passes or the budget is spent')
+  .requiredOption('--goal <text>', 'the goal the session must reach')
+  .option('--pane <id>', 'tmux pane of a running session; without it claude starts in a new pane')
+  .option('--max-iterations <n>', 'observations before the window closes', (value: string) => Number(value), OPERATE_DEFAULTS.maxIterations)
+  .option('--no-finalize', 'end a completed session as completed_unverified instead of requiring the finalize gate')
+  .option('--restart', 'restart a pane that exited, after a receipt of the session is written')
+  .option('--detach', 'run the loop in a detached process')
+  .action(async (options) => {
+    process.exitCode = await operateStart({
+      cwd: process.cwd(),
+      goal: options.goal,
+      pane: options.pane,
+      maxIterations: options.maxIterations,
+      noFinalize: options.finalize === false,
+      restart: options.restart === true,
+      detach: options.detach === true,
+    });
+  });
+
+operateCmd
+  .command('status [id]')
+  .description('Show one operate run, or every saved run')
+  .option('--json', 'print JSON')
+  .action((id: string | undefined, options) => {
+    process.exitCode = operateStatus({ cwd: process.cwd(), id, json: options.json === true });
+  });
+
+operateCmd
+  .command('resume <id>')
+  .description('Continue a run that stopped in a state that can be resumed')
+  .action(async (id: string) => {
+    process.exitCode = await operateResume({ cwd: process.cwd(), id });
+  });
+
+operateCmd
+  .command('stop <id>')
+  .description('Ask a running loop to end at its next observation')
+  .action((id: string) => {
+    process.exitCode = operateStop({ cwd: process.cwd(), id });
+  });
+
+/**
  * Ralphthon command - Autonomous hackathon lifecycle
  *
  * Deep-interview generates PRD, ralph loop executes tasks,
@@ -2394,6 +2586,7 @@ program
  * Graph command - Execute sealed graph descriptors (graph runtime v2)
  */
 program.addCommand(graphCommand());
+program.addCommand(locksCommand());
 program.addCommand(semanticIndexCommand());
 program.addCommand(checkpointCommand());
 program.addCommand(sandboxCommand());
@@ -2417,6 +2610,7 @@ if (plansCommandEnabled()) program.addCommand(plansCommand());
 program.addCommand(remoteCommand());
 program.addCommand(secretCommand());
 program.addCommand(profileCommand());
+program.addCommand(verifyTreeCommand());
 
 /**
  * Returns the fully-configured commander program.
