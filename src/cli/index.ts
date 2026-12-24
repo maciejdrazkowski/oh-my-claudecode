@@ -57,7 +57,6 @@ import { doctorJevCommand } from './commands/doctor-jev.js';
 import { crashListCommand, crashReportCommand, crashShowCommand, printCrashReport } from './commands/crash.js';
 import { doctorBinaryCommand } from './commands/doctor-binary.js';
 import { jevStatusCommand } from './commands/jev-status.js';
-import { runTmpCommand, type TmpAction, type TmpResult } from './commands/tmp.js';
 import { kmCommand } from './commands/km.js';
 import { docsExportCommand } from './commands/docs-export.js';
 import { whatsNewList, whatsNewRecord } from './commands/whats-new.js';
@@ -69,6 +68,7 @@ import {
   jevOnnxServeCommand,
   jevOnnxVerifyCommand,
 } from './commands/jev-onnx.js';
+import { runTmpCommand, type TmpAction } from './commands/tmp.js';
 import { secretCommand } from './commands/secret.js';
 import { prPrecheckCommand } from './commands/pr-precheck.js';
 import { capabilitiesCheckCommand, capabilitiesLockCommand } from './commands/capabilities.js';
@@ -86,8 +86,10 @@ import {
   backupVerifyCommand,
 } from './commands/backup.js';
 import { resolveProjectMemoryRoot } from '../hooks/project-memory/root.js';
+import { resolveSessionStateAnchor } from '../lib/worktree-paths.js';
 import {
   memoryDiagnoseCommand,
+  memoryHistoryCommand,
   memoryForgetCommand,
   memoryIndexCommand,
   memoryResetCommand,
@@ -105,7 +107,6 @@ import { extragoalCommand, EXTRAGOAL_HELP } from './commands/extragoal.js';
 import { plansCommand, plansCommandEnabled } from './commands/plans.js';
 import { reviewCommand, REVIEW_HELP } from './commands/review.js';
 import { planAttestCommand } from './commands/plan-attest.js';
-import { skillStatesCommand, SKILLS_HELP } from './commands/skill-states.js';
 import { aliasRetirementCommand, ALIAS_RETIREMENT_HELP } from './commands/alias-retirement.js';
 import { skillCuratorCommand } from './commands/skill-curator.js';
 import { moaCommand, MOA_HELP } from './commands/moa.js';
@@ -1471,7 +1472,7 @@ memoryCmd
   .command('status')
   .description('Show the memory index switch, the index file and the vector state')
   .action(async () => {
-    await memoryStatusCommand(resolveProjectMemoryRoot(process.cwd()));
+    await memoryStatusCommand(resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())));
   });
 
 memoryCmd
@@ -1479,7 +1480,7 @@ memoryCmd
   .description('Build or refresh the memory index')
   .option('--force', 'Rebuild from nothing, which also re-embeds after a model change')
   .action(async (options) => {
-    const exitCode = await memoryIndexCommand(resolveProjectMemoryRoot(process.cwd()), { force: options.force });
+    const exitCode = await memoryIndexCommand(resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())), { force: options.force });
     if (exitCode !== 0) process.exit(exitCode);
   });
 
@@ -1487,7 +1488,7 @@ memoryCmd
   .command('reset')
   .description('Delete the memory index; wiki pages and notes are kept')
   .action(async () => {
-    await memoryResetCommand(resolveProjectMemoryRoot(process.cwd()));
+    await memoryResetCommand(resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())));
   });
 
 memoryCmd
@@ -1499,7 +1500,7 @@ memoryCmd
   .action(async (query: string, options) => {
     const kinds = typeof options.kind === 'string' ? options.kind.split(',') : undefined;
     const exitCode = await memorySearchCommand(
-      resolveProjectMemoryRoot(process.cwd()),
+      resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())),
       query,
       { kinds, limit: options.limit, json: options.json },
     );
@@ -1513,7 +1514,7 @@ memoryCmd
   .option('--dry-run', 'List the pages without deleting them')
   .action(async (options) => {
     const exitCode = await memoryForgetCommand(
-      resolveProjectMemoryRoot(process.cwd()),
+      resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())),
       { session: options.session, dryRun: options.dryRun },
     );
     if (exitCode !== 0) process.exit(exitCode);
@@ -1523,7 +1524,21 @@ memoryCmd
   .command('diagnose')
   .description('Check whether the memory index can run (better-sqlite3, FTS5, vectors)')
   .action(async () => {
-    const exitCode = await memoryDiagnoseCommand(resolveProjectMemoryRoot(process.cwd()));
+    const exitCode = await memoryDiagnoseCommand(resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())));
+    if (exitCode !== 0) process.exit(exitCode);
+  });
+
+memoryCmd
+  .command('history <slug>')
+  .description('Show the stored versions of a wiki page, or the version that answers a time (needs OMC_WIKI_HISTORY=1)')
+  .option('--as-of <time>', 'World time (ISO): whether the version selected by --known-as-of (or the current one) holds then, by its valid_from and valid_until')
+  .option('--known-as-of <time>', 'Record time (ISO): the version recorded at or before this instant selects the version to read')
+  .action(async (slug: string, options) => {
+    const exitCode = await memoryHistoryCommand(
+      resolveProjectMemoryRoot(resolveSessionStateAnchor(process.cwd())),
+      slug,
+      { asOf: options.asOf, knownAsOf: options.knownAsOf },
+    );
     if (exitCode !== 0) process.exit(exitCode);
   });
 
@@ -1684,18 +1699,13 @@ const tmpCmd = program
   .command('tmp')
   .description('Inspect and clean temp files tracked under OMC_TEMP_CLEANUP');
 
-function printTmpResult(result: TmpResult): void {
-  console.log(result.output);
-  process.exitCode = result.exitCode;
-}
-
 const tmpActions: TmpAction[] = ['status', 'dry-run', 'clean'];
 for (const action of tmpActions) {
   tmpCmd
     .command(action)
     .description(`${action} tracked temp files`)
     .action(() => {
-      printTmpResult(runTmpCommand(action, { cwd: process.cwd() }));
+      console.log(runTmpCommand(action, { cwd: process.cwd() }));
     });
 }
 
@@ -1703,22 +1713,7 @@ tmpCmd
   .command('forget <path>')
   .description('Stop tracking a file without deleting it')
   .action((filePath: string) => {
-    printTmpResult(runTmpCommand('forget', { cwd: process.cwd(), filePath }));
-  });
-
-tmpCmd
-  .command('track <path> <category>')
-  .description('Track a file under the OS temp dir as test or temp (refused outside it, exit 1); clean never collects a test row, only forget or deep does')
-  .action((filePath: string, category: string) => {
-    printTmpResult(runTmpCommand('track', { cwd: process.cwd(), filePath, category }));
-  });
-
-tmpCmd
-  .command('deep')
-  .description('Delete stale OMC temp dirs and tracked files over 500 MB; lists them only (exit 1) without --yes')
-  .option('--yes', 'delete the listed items')
-  .action((options: { yes?: boolean }) => {
-    printTmpResult(runTmpCommand('deep', { cwd: process.cwd(), yes: options.yes }));
+    console.log(runTmpCommand('forget', { cwd: process.cwd(), filePath }));
   });
 
 /**
@@ -2439,21 +2434,6 @@ program
   .addHelpText('after', `\n${EXTRAGOAL_HELP}`)
   .action(async (args: string[]) => {
     await extragoalCommand(args);
-  });
-
-/**
- * Skills command - list and switch bundled skill states (OMC_SKILL_STATES=1 enforces them)
- */
-program
-  .command('skills')
-  .description('List and switch bundled skill states (enforced with OMC_SKILL_STATES=1)')
-  .helpOption(false)
-  .allowUnknownOption(true)
-  .allowExcessArguments(true)
-  .argument('[args...]', 'skills subcommand arguments')
-  .addHelpText('after', `\n${SKILLS_HELP}`)
-  .action(async (args: string[]) => {
-    await skillStatesCommand(args);
   });
 
 /**

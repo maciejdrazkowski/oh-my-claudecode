@@ -936,11 +936,9 @@ export function getTodoStats(todos: TodoItem[]): {
   total: number;
   inProgress: number;
 } {
-  // Abandoned todos are not counted, as in the todos element.
-  const open = todos.filter((t) => t.status !== "abandoned");
   return {
-    completed: open.filter((t) => t.status === "completed").length,
-    total: open.length,
-    inProgress: open.filter((t) => t.status === "in_progress").length,
+    completed: todos.filter((t) => t.status === "completed").length,
+    total: todos.length,
+    inProgress: todos.filter((t) => t.status === "in_progress").length,
   };
 }

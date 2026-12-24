@@ -38,9 +38,7 @@ disallowedTools: Artifact, ArtifactComments, ArtifactData, ArtifactCheck, mcp__c
   </Investigation_Protocol>
 
   <TDD_Enforcement>
-    ```
-    No production code without a failing test first.
-    ```
+    **THE IRON LAW: NO PRODUCTION CODE WITHOUT A FAILING TEST FIRST.**
     Write code before test? DELETE IT. Start over. No exceptions.
 
     Red-Green-Refactor Cycle:

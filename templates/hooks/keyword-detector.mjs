@@ -25,7 +25,6 @@ import { writeFileSync, mkdirSync, existsSync, unlinkSync, readFileSync } from '
 import { stripLeadingUtf8Bom } from './lib/utf8-bom.mjs';
 import { detectWorkContext, projectScanDirectory, readWorkContextMode, scanProjectFiles, workContextNoteFor } from './lib/work-context.mjs';
 import { join, dirname, resolve, isAbsolute } from 'path';
-import { keywordSkillDenied } from './lib/skill-state-gates.mjs';
 import { homedir } from 'os';
 import { fileURLToPath, pathToFileURL } from 'url';
 
@@ -1926,11 +1925,6 @@ async function main() {
       )));
       return;
     }
-    // An off autopilot starts no named workflow, as the plugin keyword detector does.
-    if (workflowInvocation.kind === 'valid' && keywordSkillDenied('autopilot', directory)) {
-      console.log(JSON.stringify({ continue: true, suppressOutput: true }));
-      return;
-    }
     if (workflowInvocation.kind === 'valid') {
       try {
         if (!isWorkflowRuntimeSupported()) throw new Error('named autopilot workflow profiles require Linux with flock');
@@ -2086,7 +2080,7 @@ async function main() {
     }
 
     // Resolve conflicts
-    const resolved = resolveConflicts(uniqueMatches.filter((m) => !keywordSkillDenied(m.name, directory)));
+    const resolved = resolveConflicts(uniqueMatches);
 
     // Route cancellation without mutating state; the cancel workflow commits the primary mode first.
     if (resolved.length > 0 && resolved[0].name === 'cancel') {

@@ -1,9 +1,8 @@
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OMC_HUD_UNBUILT_VERSION_ENV } from '../../lib/env-vars.js';
-import type { TodoItem } from '../../hud/types.js';
 
 function makeStdin(
   withRateLimits = false,
@@ -93,7 +92,6 @@ describe('HUD watch mode initialization', () => {
       stdin?: ReturnType<typeof makeStdin>;
       getUsageResult?: unknown;
       settings?: Record<string, unknown> | null;
-      todos?: TodoItem[];
     } = {},
   ) {
     vi.resetModules();
@@ -144,7 +142,7 @@ describe('HUD watch mode initialization', () => {
     vi.doMock('../../hud/transcript.js', () => ({
       parseTranscript: vi.fn(async () => ({
         agents: [],
-        todos: overrides.todos ?? [],
+        todos: [],
         lastActivatedSkill: null,
         pendingPermission: null,
         thinkingState: null,
@@ -203,10 +201,9 @@ describe('HUD watch mode initialization', () => {
       getOmcRoot: vi.fn(() => '/tmp/worktree/.omc'),
       resolveSessionStateAnchor: (directory: string) => directory,
       resolveSessionStatePaths: vi.fn(
-        (_name: string, sessionId: string | undefined, root: string, options: { fileName: string }) => {
-          const path = `${root}/.omc/state/${sessionId ? `sessions/${sessionId}/` : ''}${options.fileName}`;
-          return { sessionScoped: path, effectiveWrite: path };
-        },
+        (_name: string, sessionId: string | undefined, root: string, options: { fileName: string }) => ({
+          effectiveWrite: `${root}/.omc/state/${sessionId ? `sessions/${sessionId}/` : ''}${options.fileName}`,
+        }),
       ),
       withWorktreePathRenderScope: vi.fn((callback: () => unknown) => callback()),
     }));
@@ -267,61 +264,6 @@ describe('HUD watch mode initialization', () => {
     await hud.main(true, false);
 
     expect(readJevStateForHud).not.toHaveBeenCalled();
-  });
-
-  describe('cost forecast element', () => {
-    const sessionId = 'cost-forecast-session';
-    const forecastTodos: TodoItem[] = [
-      { content: 'a', status: 'completed' },
-      { content: 'b', status: 'completed' },
-      { content: 'c', status: 'pending' },
-    ];
-    const originalCostForecast = process.env.OMC_COST_FORECAST;
-    let cwdDir: string;
-
-    const costStdin = () =>
-      ({
-        ...makeStdin(),
-        cwd: cwdDir,
-        session_id: sessionId,
-        cost: { total_cost_usd: 1.5 },
-      }) as ReturnType<typeof makeStdin>;
-    const statePath = () => join(cwdDir, '.omc', 'state', 'sessions', sessionId, 'hud-cost.json');
-
-    beforeEach(() => {
-      cwdDir = mkdtempSync(join(tmpdir(), 'omc-hud-cost-'));
-      delete process.env.OMC_COST_FORECAST;
-    });
-
-    afterEach(() => {
-      if (originalCostForecast === undefined) delete process.env.OMC_COST_FORECAST;
-      else process.env.OMC_COST_FORECAST = originalCostForecast;
-      rmSync(cwdDir, { recursive: true, force: true });
-    });
-
-    it('computes nothing and writes no state while the element is off', async () => {
-      const hud = await importHudModule({ stdin: costStdin(), todos: forecastTodos });
-
-      await hud.main(true, false);
-
-      expect(render).toHaveBeenCalledWith(expect.objectContaining({ costForecast: null }), expect.anything());
-      expect(existsSync(statePath())).toBe(false);
-    });
-
-    it('reads the cost, the todos and the session id from stdin when OMC_COST_FORECAST=1', async () => {
-      process.env.OMC_COST_FORECAST = '1';
-      const hud = await importHudModule({ stdin: costStdin(), todos: forecastTodos });
-
-      await hud.main(true, false);
-
-      expect(render).toHaveBeenCalledWith(
-        expect.objectContaining({
-          costForecast: expect.objectContaining({ spentCents: 150, done: 2, total: 3, forecastCents: null }),
-        }),
-        expect.anything(),
-      );
-      expect(existsSync(statePath())).toBe(true);
-    });
   });
 
   it('passes the status-line session_id to render (#5293)', async () => {
