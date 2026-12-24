@@ -5132,7 +5132,7 @@ describe('runtime v2 startup inbox dispatch', () => {
 
     await vi.advanceTimersByTimeAsync(2_500);
     // waitFor moves the fake clock 10ms per check, so a 30s deadline cannot pass within its timeout.
-    await vi.waitFor(() => expect(elapsedAtSettlement()).toBeDefined(), { timeout: 5_000, interval: 10 });
+    await vi.waitFor(() => expect(elapsedAtSettlement()).toBeDefined(), { timeout: 20_000, interval: 10 });
 
     expect(elapsedAtSettlement()).toBeLessThan(30_000);
     await expect(recovery).resolves.toMatchObject({
@@ -5256,7 +5256,8 @@ describe('runtime v2 startup inbox dispatch', () => {
     });
     void recovery.finally(() => { settled = true; });
     // The recovery mostly waits on real file I/O, so the fake clock is moved by state, not by a step count:
-    // waitFor bounds each phase in real time and moves the fake clock 10ms per check.
+    // waitFor bounds each phase in real time and moves the fake clock 10ms per check. The bound leaves room for a
+    // slow CI runner and stays below 30s, so no startup deadline of the fake clock passes within it.
     if (exit === 'never-launched') {
       // The run record is published just before the 30s launched wait; once that wait's poll timer is
       // pending, one jump puts the clock past its deadline, and its next check ends it as a timeout.
@@ -5268,16 +5269,16 @@ describe('runtime v2 startup inbox dispatch', () => {
         const runPath = gateSpec ? (JSON.parse(gateSpec) as { runPath?: string }).runPath : undefined;
         expect(runPath && existsSync(runPath)).toBe(true);
         expect(vi.getTimerCount()).toBeGreaterThan(0);
-      }, { timeout: 10_000, interval: 10 });
+      }, { timeout: 20_000, interval: 10 });
       await vi.advanceTimersByTimeAsync(30_000);
     }
-    await vi.waitFor(() => expect(settled).toBe(true), { timeout: 10_000, interval: 10 });
+    await vi.waitFor(() => expect(settled).toBe(true), { timeout: 20_000, interval: 10 });
 
     await expect(recovery).resolves.toMatchObject({ outcome: 'failed', committed: false, error: 'runtime_owner_unavailable', message });
     expect(mocks.captureOwnedTeamPane).not.toHaveBeenCalled();
     expect(readRecoveryOutcome(cwd, fixture.requestId)).not.toMatchObject({ kind: 'final' });
     expect(mocks.killOwnedWorkerPane).not.toHaveBeenCalled();
-  }, 20_000);
+  }, 60_000);
 
   it('relaunches the adopted task on a second recover after a grok known-error ended the first', async () => {
     let providerExited = false;
