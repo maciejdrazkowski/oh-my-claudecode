@@ -2,7 +2,7 @@ import { execFileSync } from 'child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, symlinkSync } from 'fs';
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Database } from 'better-sqlite3';
 import { openCodeIndex, refreshCodeIndex } from '../refresh.js';
 import { enclosingAt, indexPath, lexicalSearch, searchCode } from '../graph.js';
@@ -65,6 +65,20 @@ const README_MD = `# Project
 `;
 
 let roots: string[] = [];
+let workerDir = '';
+
+// The parse task runs in the tool worker. The tests build it from the current sources; the tracked bridge/tool-worker.cjs is not rewritten.
+beforeAll(() => {
+  workerDir = mkdtempSync(join(tmpdir(), 'omc-code-index-worker-'));
+  const script = join(workerDir, 'tool-worker.cjs');
+  execFileSync(process.execPath, ['scripts/build-tool-worker.mjs', script], { cwd: join(import.meta.dirname, '../../../..'), stdio: 'pipe', timeout: 60_000 });
+  vi.stubEnv('OMC_TOOL_WORKER_SCRIPT', script);
+}, 60_000);
+
+afterAll(() => {
+  vi.unstubAllEnvs();
+  if (workerDir) rmSync(workerDir, { recursive: true, force: true });
+});
 
 function git(cwd: string, args: string[]): void {
   execFileSync('git', args, { cwd, env: { ...process.env, ...GIT_ENV }, stdio: ['ignore', 'ignore', 'pipe'] });
