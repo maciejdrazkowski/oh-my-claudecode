@@ -1,9 +1,10 @@
 /**
- * The mem index behind the mem tools: the prior transcripts of one project, indexed into the `mem-v2` FTS store. A row is read
- * back by a 10-character id: the first 10 hex digits of the SHA-1 of `<kind>:<reference>:<position>`. The kind names the project
- * (a hash of its root), so projects that share one index file never see each other's rows: the id, the state key and every
- * read carry it. Only rows whose working directory (`cwd`) lies inside the project's roots are indexed. Secrets are masked
- * before a row is stored.
+ * The mem index behind the mem tools: the prior transcripts of one project, and with OMC_OBSERVATIONS=1 its observations and
+ * summaries, indexed into the `mem-v2` FTS store. A row is read back by a 10-character id: the first 10 hex digits of the
+ * SHA-1 of `<kind>:<reference>:<position>`. The transcript kind names the project (a hash of its root); an observation or
+ * summary row carries the project's events database as its reference. Every read checks them, so projects that share one index
+ * file never see each other's rows. Only transcript rows whose working directory (`cwd`) lies inside the project's roots are
+ * indexed. Secrets are masked before a transcript row is stored.
  */
 
 import { createHash } from 'node:crypto';
@@ -262,10 +263,18 @@ function entryOf(row: Row): MemEntry {
   return { id: row.key, kind: row.kind, created: row.created, session: row.session, text: row.text };
 }
 
+export const MEM_KINDS = ['transcript', 'observation', 'summary'] as const;
+
+/** Whether a row belongs to the project: its transcript kind, or an observation or summary of its events database. */
+function isOwnRow(row: Row, projectRoot: string): boolean {
+  if (row.kind === kindOf(projectRoot)) return true;
+  return (row.kind === 'observation' || row.kind === 'summary') && row.ref === eventsDbPath(getOmcRoot(projectRoot));
+}
+
 export interface MemSearchOptions {
   query: string;
-  /** The kind to search; default the project's transcript kind. Other kinds are returned only when named. */
-  kind?: string;
+  /** What to search; default the transcripts. */
+  kind?: (typeof MEM_KINDS)[number];
   /** Keep rows created at or after this time, in milliseconds. */
   since?: number;
   /** 1..20, default 10. */
@@ -273,16 +282,13 @@ export interface MemSearchOptions {
 }
 
 /** The rows of the project that match the query, best first, one per row id. */
-export function searchMem(store: FtsStore | null, projectRootOrOptions: string | MemSearchOptions, maybeOptions?: MemSearchOptions): MemHit[] {
-  const hasRoot = typeof projectRootOrOptions === 'string';
-  const projectRoot = hasRoot ? projectRootOrOptions : undefined;
-  const options = (hasRoot ? maybeOptions : projectRootOrOptions) as MemSearchOptions;
+export function searchMem(store: FtsStore | null, projectRoot: string, options: MemSearchOptions): MemHit[] {
   const limit = options.limit ?? 10;
   if (!Number.isInteger(limit) || limit < 1 || limit > 20) throw new TypeError('limit must be 1..20');
-  const kind = options.kind ?? (projectRoot === undefined ? 'transcript' : kindOf(projectRoot));
+  const kind = options.kind ?? 'transcript';
   const hits = search(store, options.query, {
     limit: SEARCH_CANDIDATES,
-    kind,
+    kind: kind === 'transcript' ? kindOf(projectRoot) : kind,
     since: options.since ?? null,
     perSource: true,
   });
@@ -292,7 +298,7 @@ export function searchMem(store: FtsStore | null, projectRootOrOptions: string |
     if (hit.key === null || seen.has(hit.key)) continue;
     seen.add(hit.key);
     const row = getRow(store, hit.key);
-    if (!row) continue;
+    if (!row || !isOwnRow(row, projectRoot)) continue;
     out.push({ id: row.key, kind: row.kind, created: row.created, session: row.session, title: titleOf(row.text) });
     if (out.length === limit) break;
   }
@@ -305,28 +311,19 @@ export function searchMem(store: FtsStore | null, projectRootOrOptions: string |
  */
 export function timelineMem(
   store: FtsStore | null,
-  projectRootOrId: string,
-  idOrOptions: string | { before?: number; after?: number } = {},
-  maybeOptions: { before?: number; after?: number } = {},
+  projectRoot: string,
+  id: string,
+  options: { before?: number; after?: number } = {},
 ): MemEntry[] | null {
-  const hasRoot = typeof idOrOptions === 'string';
-  const projectRoot = hasRoot ? projectRootOrId : undefined;
-  const id = hasRoot ? idOrOptions : projectRootOrId;
-  const options = hasRoot ? maybeOptions : idOrOptions as { before?: number; after?: number };
   const rows = neighbors(store, id, { before: options.before ?? 0, after: options.after ?? 0 });
   if (rows === null) return null;
   const row = rows.find((candidate) => candidate.key === id);
-  if (!row) return null;
-  if (projectRoot !== undefined && row.kind !== kindOf(projectRoot) && row.kind !== 'observation' && row.kind !== 'summary') return null;
+  if (!row || !isOwnRow(row, projectRoot)) return null;
   return rows.map(entryOf);
 }
 
 /** The whole row with this id, or null (also for a row of another project). */
-export function getMem(store: FtsStore | null, projectRootOrId: string, maybeId?: string): MemEntry | null {
-  const id = maybeId ?? projectRootOrId;
-  const projectRoot = maybeId === undefined ? undefined : projectRootOrId;
+export function getMem(store: FtsStore | null, projectRoot: string, id: string): MemEntry | null {
   const row = getRow(store, id);
-  if (!row) return null;
-  if (projectRoot === undefined) return entryOf(row);
-  return row.kind === kindOf(projectRoot) || row.kind === 'observation' || row.kind === 'summary' ? entryOf(row) : null;
+  return row && isOwnRow(row, projectRoot) ? entryOf(row) : null;
 }

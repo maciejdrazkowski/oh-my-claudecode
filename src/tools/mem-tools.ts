@@ -1,5 +1,6 @@
 /**
- * The mem tool group (OMC_ENABLE_TOOLS=mem): search prior transcripts in three steps. mem_search returns row ids and titles,
+ * The mem tool group (OMC_ENABLE_TOOLS=mem): search prior transcripts, or with OMC_OBSERVATIONS=1 observations and summaries,
+ * in three steps. mem_search returns row ids and titles,
  * mem_timeline the rows around one id, mem_get the whole rows that were chosen. The index of the project is updated before
  * each call. Every output is framed as untrusted text, since transcripts hold outside content.
  */
@@ -9,6 +10,7 @@ import { closeStore, ftsStoreUnavailableReason, type FtsStore } from '../../scri
 import {
   getMem,
   indexMemSources,
+  MEM_KINDS,
   memProjectRoot,
   openMemStore,
   searchMem,
@@ -59,7 +61,8 @@ function withIndex<T>(workingDirectory: string | undefined, use: (store: FtsStor
 }
 
 const memSearchSchema = {
-  query: z.string().min(1).describe('Words to find in prior transcripts'),
+  query: z.string().min(1).describe('Words to find'),
+  kind: z.enum(MEM_KINDS).optional().describe('Rows to search: transcript (default), observation or summary; the last two need OMC_OBSERVATIONS=1'),
   since: z.string().optional().describe('Only rows since a duration (7d, 24h) or a date'),
   limit: z.number().int().min(1).max(20).optional().describe('Rows to return, 1 to 20 (default 10)'),
 };
@@ -81,13 +84,16 @@ const renderEntry = (entry: MemEntry): string =>
 export function createMemTools(workingDirectory?: string) {
   const memSearchTool: ToolDefinition<typeof memSearchSchema> = {
     name: 'mem_search',
-    description: 'Search prior transcripts. Step 1 of 3: returns row ids with time and title. Then mem_timeline for neighbours, mem_get for whole rows.',
+    description: 'Search prior transcripts, observations or summaries. Step 1 of 3: returns row ids with time and title. Then mem_timeline for neighbours, mem_get for whole rows.',
     annotations: { readOnlyHint: false, openWorldHint: false },
     schema: memSearchSchema,
     handler: async (args) => {
       const parsed = z.object(memSearchSchema).safeParse(args);
       if (!parsed.success) return fail(`mem_search: ${parsed.error.issues[0]?.message ?? 'invalid arguments'}`);
       const input = parsed.data;
+      if (input.kind !== undefined && input.kind !== 'transcript' && process.env.OMC_OBSERVATIONS !== '1') {
+        return fail(`mem_search: ${input.kind} rows are off; set OMC_OBSERVATIONS=1 to search them`);
+      }
       let since: number | undefined;
       if (input.since !== undefined) {
         since = parseSinceSpec(input.since);
@@ -95,7 +101,7 @@ export function createMemTools(workingDirectory?: string) {
       }
       try {
         return withIndex(workingDirectory, (store, root) => {
-          const hits = searchMem(store, root, { query: input.query, since, limit: input.limit });
+          const hits = searchMem(store, root, { query: input.query, kind: input.kind, since, limit: input.limit });
           if (hits.length === 0) return ok('mem_search', 'no rows match', LIST_BYTES);
           return ok('mem_search', hits.map((hit) => listLine(hit, hit.title)).join('\n'), LIST_BYTES);
         });

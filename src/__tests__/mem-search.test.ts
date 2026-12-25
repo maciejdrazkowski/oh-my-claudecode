@@ -18,6 +18,7 @@ import {
   searchMem,
   timelineMem,
 } from '../features/mem-search/index.js';
+import { closeEvents, eventsDbPath, insertObservation, insertSummary, openEventsFile } from '../../scripts/lib/observation-store.mjs';
 import { createMemTools } from '../tools/mem-tools.js';
 import { getOmcRoot, resolveToWorktreeRoot } from '../lib/worktree-paths.js';
 import { encodeProjectPath } from '../utils/encode-project-path.js';
@@ -32,6 +33,7 @@ let createServer: typeof import('../mcp/omc-tools-server.js').createOmcToolsServ
 let tempRoot: string;
 let savedClaudeConfigDir: string | undefined;
 let savedStateDir: string | undefined;
+let savedObservations: string | undefined;
 let projectRoot: string;
 let transcriptDir: string;
 const createdDirs: string[] = [];
@@ -114,6 +116,8 @@ beforeEach(() => {
   tempRoot = mkdtempSync(join(tmpdir(), 'omc-mem-search-'));
   savedClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
   savedStateDir = process.env.OMC_STATE_DIR;
+  savedObservations = process.env.OMC_OBSERVATIONS;
+  delete process.env.OMC_OBSERVATIONS;
   process.env.CLAUDE_CONFIG_DIR = join(tempRoot, 'claude');
   process.env.OMC_STATE_DIR = join(tempRoot, 'omc-state');
   projectRoot = join(tempRoot, 'project');
@@ -128,6 +132,8 @@ afterEach(() => {
   else process.env.CLAUDE_CONFIG_DIR = savedClaudeConfigDir;
   if (savedStateDir === undefined) delete process.env.OMC_STATE_DIR;
   else process.env.OMC_STATE_DIR = savedStateDir;
+  if (savedObservations === undefined) delete process.env.OMC_OBSERVATIONS;
+  else process.env.OMC_OBSERVATIONS = savedObservations;
   rmSync(tempRoot, { recursive: true, force: true });
   for (const dir of createdDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
@@ -161,15 +167,28 @@ describe('mem-search: indexing and the three layers', () => {
     closeStore(store);
   });
 
-  it('searches transcript rows only', () => {
+  it('searches transcripts by default and another kind only when named, within the rows of the project', () => {
     const store = openMemStore(projectRoot)!;
     indexMemSources(store, projectRoot);
-    upsert(store, 'observation', 'obs-ref', [
-      { key: 'obsrow0001', pos: 1, text: 'ECONNREFUSED was observed twice', created: Date.now() },
-    ]);
+    const own = eventsDbPath(getOmcRoot(projectRoot));
+    const foreign = eventsDbPath(getOmcRoot(join(tempRoot, 'other-project')));
+    for (const [kind, ref, key] of [
+      ['observation', own, 'ab5e000001'],
+      ['summary', own, 'ab5e000002'],
+      ['observation', foreign, 'ab5e000003'],
+      ['summary', foreign, 'ab5e000004'],
+    ]) {
+      upsert(store, kind, ref, [{ key, pos: 1, text: 'ECONNREFUSED was observed twice', created: Date.now() }]);
+    }
+
     const hits = searchMem(store, projectRoot, { query: 'ECONNREFUSED' });
     expect(hits).toHaveLength(1);
     expect(hits[0].kind).toMatch(/^transcript-[0-9a-f]{12}$/);
+    expect(searchMem(store, projectRoot, { query: 'ECONNREFUSED', kind: 'observation' }).map((hit) => hit.id)).toEqual(['ab5e000001']);
+    expect(searchMem(store, projectRoot, { query: 'ECONNREFUSED', kind: 'summary' }).map((hit) => hit.id)).toEqual(['ab5e000002']);
+    expect(getMem(store, projectRoot, 'ab5e000001')?.kind).toBe('observation');
+    expect(getMem(store, projectRoot, 'ab5e000003')).toBeNull();
+    expect(timelineMem(store, projectRoot, 'ab5e000004')).toBeNull();
     closeStore(store);
   });
 
@@ -239,10 +258,38 @@ describe('mem-search: indexing and the three layers', () => {
 });
 
 describe('mem tools through the server bound to a directory', () => {
-  it('takes no project or kind argument: the index is the project of the session', () => {
+  it('takes a kind but no project argument: the index is the project of the session', () => {
     const searchTool = createMemTools().find((tool) => tool.name === 'mem_search')!;
     expect(Object.keys(searchTool.schema)).not.toContain('project');
-    expect(Object.keys(searchTool.schema)).not.toContain('kind');
+    expect(Object.keys(searchTool.schema)).toContain('kind');
+  });
+
+  it('finds an observation and a summary of the events database by kind, not by the default search', async () => {
+    process.env.OMC_OBSERVATIONS = '1';
+    const db = openEventsFile(eventsDbPath(getOmcRoot(projectRoot)))!;
+    insertObservation(db, 'sess-o', Date.parse('2026-12-09T08:00:00.000Z'), { type: 'bugfix', title: 'OBSERVEDWORD pool fixed' });
+    insertSummary(db, 'sess-o', Date.parse('2026-12-09T09:00:00.000Z'),
+      { investigated: 'the pool', learned: 'SUMMARYWORD timeout', completed: 'the fix', notes: '' });
+    closeEvents(db);
+
+    const tools = memTools(projectRoot);
+    expect((await tools.mem_search.handler({ query: 'OBSERVEDWORD' }, {})).content[0].text).toContain('no rows match');
+    const observed = (await tools.mem_search.handler({ query: 'OBSERVEDWORD', kind: 'observation' }, {})).content[0].text;
+    expect(observed).toContain('observation bugfix: OBSERVEDWORD pool fixed');
+    const summed = (await tools.mem_search.handler({ query: 'SUMMARYWORD', kind: 'summary' }, {})).content[0].text;
+    expect(idsOf(summed)).toHaveLength(1);
+    const whole = (await tools.mem_get.handler({ ids: idsOf(observed) }, {})).content[0].text;
+    expect(whole).toContain('OBSERVEDWORD pool fixed');
+  });
+
+  it('answers that observation and summary rows are off without OMC_OBSERVATIONS=1', async () => {
+    const tools = memTools(projectRoot);
+    for (const kind of ['observation', 'summary']) {
+      const result = await tools.mem_search.handler({ query: 'ECONNREFUSED', kind }, {});
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('set OMC_OBSERVATIONS=1');
+      expect(idsOf(result.content[0].text)).toEqual([]);
+    }
   });
 
   it('reads the transcripts of the session directory when bound to it, not those of the host', async () => {
