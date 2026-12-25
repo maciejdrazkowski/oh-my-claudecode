@@ -2140,7 +2140,7 @@ A transcript row is indexed only when its entry's `cwd` is the project directory
 
 #### `mem_search`
 
-Step 1 of 3. Returns one line per row: id, time (UTC), kind and a title of up to 80 characters. `kind` chooses the rows to search: `transcript` (default), `observation` or `summary`. The last two come from the [observer](./HOOKS.md#observations-omc_observations) of the same project and need `OMC_OBSERVATIONS=1`; without it the tool answers that they are off and returns no row. One call searches one kind.
+Step 1 of 3. Returns one line per row: id, time (UTC), kind and a title of up to 80 characters. `kind` chooses the rows to search: `transcript` (default), `observation` or `summary`. The last two come from the [observer](./HOOKS.md#observations-omc_observations) of the same project and need `OMC_OBSERVATIONS=1`; without it the tool answers that they are off and returns no row. A directory outside git and outside a workspace shares its state directory with every other such directory, so none of the three tools reads observation or summary rows there. One call searches one kind.
 
 ```
 mem_search(query="ECONNREFUSED", since="7d")

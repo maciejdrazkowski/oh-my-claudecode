@@ -4,7 +4,8 @@
  * SHA-1 of `<kind>:<reference>:<position>`. The transcript kind names the project (a hash of its root); an observation or
  * summary row carries the project's events database as its reference. Every read checks them, so projects that share one index
  * file never see each other's rows. Only transcript rows whose working directory (`cwd`) lies inside the project's roots are
- * indexed. Secrets are masked before a transcript row is stored.
+ * indexed. A directory outside git and outside a workspace has no observation or summary rows. Secrets are masked before a
+ * transcript row is stored.
  */
 
 import { createHash } from 'node:crypto';
@@ -26,11 +27,18 @@ import {
   closeEvents,
   eventsDbPath,
   observationRows,
+  observationsOn,
   openEventsFile,
   summaryRows,
   type EventsDb,
 } from '../../../scripts/lib/observation-store.mjs';
-import { getOmcRoot, getWorktreeRoot, resolveToWorktreeRoot } from '../../lib/worktree-paths.js';
+import {
+  findWorkspaceRoot,
+  getOmcRoot,
+  getWorktreeRoot,
+  isSensitiveStateLocation,
+  resolveToWorktreeRoot,
+} from '../../lib/worktree-paths.js';
 import {
   buildCurrentProjectTargets,
   currentProjectRootsOf,
@@ -125,12 +133,24 @@ function removeLegacyIndex(stateRoot: string): void {
   for (const path of [file, `${file}-wal`, `${file}-shm`]) rmSync(path, { force: true });
 }
 
+/**
+ * The events database that holds the observations of a project, or null. Outside git and outside a workspace, getOmcRoot gives
+ * every directory the same root (`$OMC_STATE_DIR/non-git` or `~/.omc`) and the observation tables record no directory, so
+ * such a project has no observation or summary rows.
+ */
+function eventsFileOf(projectRoot: string): string | null {
+  const workspace = findWorkspaceRoot(projectRoot);
+  // A marker in a sensitive place (the temp directory, home) anchors nothing, as in getOmcRoot.
+  const anchored = getWorktreeRoot(projectRoot) !== null || (workspace !== null && !isSensitiveStateLocation(workspace));
+  return anchored ? eventsDbPath(getOmcRoot(projectRoot)) : null;
+}
+
 // The observer's observations and summaries, read from the events database of the project. Only with OMC_OBSERVATIONS=1; the
 // index can be rebuilt from the database at any time.
 function observationRefs(projectRoot: string): string[] {
-  if (process.env.OMC_OBSERVATIONS !== '1') return [];
-  const file = eventsDbPath(getOmcRoot(projectRoot));
-  return existsSync(file) ? [file] : [];
+  if (!observationsOn()) return [];
+  const file = eventsFileOf(projectRoot);
+  return file !== null && existsSync(file) ? [file] : [];
 }
 
 function withEvents(file: string, read: (db: EventsDb) => MemRow[]): MemRow[] {
@@ -268,7 +288,7 @@ export const MEM_KINDS = ['transcript', 'observation', 'summary'] as const;
 /** Whether a row belongs to the project: its transcript kind, or an observation or summary of its events database. */
 function isOwnRow(row: Row, projectRoot: string): boolean {
   if (row.kind === kindOf(projectRoot)) return true;
-  return (row.kind === 'observation' || row.kind === 'summary') && row.ref === eventsDbPath(getOmcRoot(projectRoot));
+  return (row.kind === 'observation' || row.kind === 'summary') && row.ref === eventsFileOf(projectRoot);
 }
 
 export interface MemSearchOptions {

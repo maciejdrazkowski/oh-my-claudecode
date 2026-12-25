@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -75,6 +76,7 @@ describe('observer run', () => {
   afterEach(() => {
     rmSync(root, { recursive: true, force: true });
     vi.restoreAllMocks();
+    vi.unstubAllEnvs();
   });
 
   function seed(session: string, count: number) {
@@ -236,6 +238,9 @@ describe('observer run', () => {
   });
 
   it('stores the observations under the ids that mem_get reads', async () => {
+    // mem reads observation rows only for a project with its own state root: inside git that is <root>/.omc.
+    execFileSync('git', ['init', '-q'], { cwd: root, stdio: 'ignore' });
+    vi.stubEnv('OMC_STATE_DIR', '');
     seed('s1', 3);
     const runModel = vi.fn(async () => answer(observationXml(3)));
 
@@ -251,9 +256,9 @@ describe('observer run', () => {
     const reference = eventsDbPath(omcRoot);
     const store = openStore('mem', { stateRoot: omcRoot, retentionDays: null })!;
     try {
-      const hits = searchMem(store, { query: 'Choice', kind: 'observation', limit: 10 });
+      const hits = searchMem(store, root, { query: 'Choice', kind: 'observation', limit: 10 });
       expect(hits.map((hit) => hit.id).sort()).toEqual(rows.map((row) => memRowId('observation', reference, row.id)).sort());
-      expect(getMem(store, memRowId('observation', reference, rows[0].id))?.text).toContain('Choice');
+      expect(getMem(store, root, memRowId('observation', reference, rows[0].id))?.text).toContain('Choice');
     } finally {
       closeStore(store);
     }

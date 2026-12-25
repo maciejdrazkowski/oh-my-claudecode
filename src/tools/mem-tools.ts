@@ -7,6 +7,7 @@
 
 import { z } from 'zod';
 import { closeStore, ftsStoreUnavailableReason, type FtsStore } from '../../scripts/lib/fts-store.mjs';
+import { observationsOn } from '../../scripts/lib/observation-store.mjs';
 import {
   getMem,
   indexMemSources,
@@ -91,7 +92,7 @@ export function createMemTools(workingDirectory?: string) {
       const parsed = z.object(memSearchSchema).safeParse(args);
       if (!parsed.success) return fail(`mem_search: ${parsed.error.issues[0]?.message ?? 'invalid arguments'}`);
       const input = parsed.data;
-      if (input.kind !== undefined && input.kind !== 'transcript' && process.env.OMC_OBSERVATIONS !== '1') {
+      if (input.kind !== undefined && input.kind !== 'transcript' && !observationsOn()) {
         return fail(`mem_search: ${input.kind} rows are off; set OMC_OBSERVATIONS=1 to search them`);
       }
       let since: number | undefined;

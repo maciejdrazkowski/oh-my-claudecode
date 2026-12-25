@@ -18,7 +18,7 @@ import {
   searchMem,
   timelineMem,
 } from '../features/mem-search/index.js';
-import { closeEvents, eventsDbPath, insertObservation, insertSummary, openEventsFile } from '../../scripts/lib/observation-store.mjs';
+import { closeEvents, eventsDbPath, insertObservation, insertSummary, memRowId, openEventsFile } from '../../scripts/lib/observation-store.mjs';
 import { createMemTools } from '../tools/mem-tools.js';
 import { getOmcRoot, resolveToWorktreeRoot } from '../lib/worktree-paths.js';
 import { encodeProjectPath } from '../utils/encode-project-path.js';
@@ -168,10 +168,14 @@ describe('mem-search: indexing and the three layers', () => {
   });
 
   it('searches transcripts by default and another kind only when named, within the rows of the project', () => {
+    const other = join(tempRoot, 'other-project');
+    mkdirSync(other);
+    for (const root of [projectRoot, other]) execFileSync('git', ['init', '-q', root]);
     const store = openMemStore(projectRoot)!;
     indexMemSources(store, projectRoot);
     const own = eventsDbPath(getOmcRoot(projectRoot));
-    const foreign = eventsDbPath(getOmcRoot(join(tempRoot, 'other-project')));
+    const foreign = eventsDbPath(getOmcRoot(other));
+    expect(foreign).not.toBe(own);
     for (const [kind, ref, key] of [
       ['observation', own, 'ab5e000001'],
       ['summary', own, 'ab5e000002'],
@@ -189,6 +193,34 @@ describe('mem-search: indexing and the three layers', () => {
     expect(getMem(store, projectRoot, 'ab5e000001')?.kind).toBe('observation');
     expect(getMem(store, projectRoot, 'ab5e000003')).toBeNull();
     expect(timelineMem(store, projectRoot, 'ab5e000004')).toBeNull();
+    closeStore(store);
+  });
+
+  it('reads no observation or summary row outside git, where directories share one state root', () => {
+    process.env.OMC_OBSERVATIONS = '1';
+    const other = join(tempRoot, 'other-project');
+    mkdirSync(other);
+    const omcRoot = getOmcRoot(projectRoot);
+    expect(getOmcRoot(other)).toBe(omcRoot);
+    const reference = eventsDbPath(omcRoot);
+    const db = openEventsFile(reference)!;
+    const observed = insertObservation(db, 'sess-o', Date.parse('2026-12-09T08:00:00.000Z'),
+      { type: 'bugfix', title: 'ECONNREFUSED observed' });
+    insertSummary(db, 'sess-o', Date.parse('2026-12-09T09:00:00.000Z'),
+      { investigated: '', learned: 'ECONNREFUSED summed up', completed: '', notes: '' });
+    closeEvents(db);
+
+    const store = openMemStore(projectRoot)!;
+    expect(indexMemSources(store, projectRoot)).toBe(7);
+    // A row that the shared index already holds is not returned either.
+    const id = memRowId('observation', reference, observed);
+    upsert(store, 'observation', reference, [{ key: id, pos: observed, text: 'ECONNREFUSED observed', created: Date.now() }]);
+    for (const root of [projectRoot, other]) {
+      expect(searchMem(store, root, { query: 'ECONNREFUSED', kind: 'observation' })).toEqual([]);
+      expect(searchMem(store, root, { query: 'ECONNREFUSED', kind: 'summary' })).toEqual([]);
+      expect(getMem(store, root, id)).toBeNull();
+      expect(timelineMem(store, root, id)).toBeNull();
+    }
     closeStore(store);
   });
 
@@ -266,6 +298,7 @@ describe('mem tools through the server bound to a directory', () => {
 
   it('finds an observation and a summary of the events database by kind, not by the default search', async () => {
     process.env.OMC_OBSERVATIONS = '1';
+    execFileSync('git', ['init', '-q', projectRoot]);
     const db = openEventsFile(eventsDbPath(getOmcRoot(projectRoot)))!;
     insertObservation(db, 'sess-o', Date.parse('2026-12-09T08:00:00.000Z'), { type: 'bugfix', title: 'OBSERVEDWORD pool fixed' });
     insertSummary(db, 'sess-o', Date.parse('2026-12-09T09:00:00.000Z'),
