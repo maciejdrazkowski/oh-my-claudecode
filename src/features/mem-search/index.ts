@@ -195,13 +195,13 @@ function indexObservationRows(store: FtsStore, projectRoot: string): number {
         rows = kind === 'observation'
           ? withEvents(ref, (db) => observationRows(db, OBSERVATION_LIMIT).map((row) => ({
             pos: row.id,
-            text: `${row.type}: ${row.title}\n${row.narrative}\nfiles: ${row.files}\nconcepts: ${row.concepts}`,
+            text: maskSecrets(`${row.type}: ${row.title}\n${row.narrative}\nfiles: ${row.files}\nconcepts: ${row.concepts}`),
             created: row.ts,
             session: row.session,
           })))
           : withEvents(ref, (db) => summaryRows(db, OBSERVATION_LIMIT).map((row) => ({
             pos: row.id,
-            text: `investigated: ${row.investigated}\nlearned: ${row.learned}\ncompleted: ${row.completed}\nnotes: ${row.notes}`,
+            text: maskSecrets(`investigated: ${row.investigated}\nlearned: ${row.learned}\ncompleted: ${row.completed}\nnotes: ${row.notes}`),
             created: row.ts,
             session: row.session,
           })));
