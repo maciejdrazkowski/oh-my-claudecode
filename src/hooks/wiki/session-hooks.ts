@@ -9,7 +9,7 @@
 import { existsSync, readFileSync } from 'fs';
 
 import { getWorktreeProjectMemoryPath } from '../../lib/worktree-paths.js';
-import { resolveProjectMemoryRoot } from '../project-memory/root.js';
+import { resolveAnchoredProjectMemoryRoot } from '../project-memory/root.js';
 import {
   getWikiDir,
   readIndex,
@@ -22,7 +22,9 @@ import {
 } from './storage.js';
 import { WIKI_SCHEMA_VERSION } from './types.js';
 import { memoryGuardEnabled } from '../../lib/memory-guard/config.js';
-import { openConflicts } from '../../lib/memory-guard/conflicts.js';
+import { openConflicts } from '../../lib/memory-guard/open-conflicts.js';
+import { recallMode } from '../memory-recall/gate.js';
+import { capLabelIndex } from '../memory-recall/format.js';
 
 /**
  * SessionStart hook: inject wiki context into session.
@@ -33,7 +35,7 @@ import { openConflicts } from '../../lib/memory-guard/conflicts.js';
  */
 export function onSessionStart(data: { cwd?: string }): { additionalContext?: string } {
   try {
-    const root = data.cwd || process.cwd();
+    const root = resolveAnchoredProjectMemoryRoot(data.cwd || process.cwd());
     const wikiDir = getWikiDir(root);
 
     // Open conflicts cover project memory notes and directives too, so the notice does not depend on the wiki pages.
@@ -69,7 +71,8 @@ export function onSessionStart(data: { cwd?: string }): { additionalContext?: st
       '',
       'Use wiki_query to search, wiki_list to browse, wiki_read to view pages.',
       '',
-      index.split('\n').slice(0, 30).join('\n'), // First 30 lines of index
+      // First 30 lines of index; with the recall hook on, also at most 4000 characters
+      recallMode() === 'off' ? index.split('\n').slice(0, 30).join('\n') : capLabelIndex(index.split('\n').slice(0, 30).join('\n')),
     ].join('\n');
 
     return { additionalContext: summary };
@@ -83,7 +86,7 @@ export function onSessionStart(data: { cwd?: string }): { additionalContext?: st
  */
 export function onPreCompact(data: { cwd?: string }): { additionalContext?: string } {
   try {
-    const root = data.cwd || process.cwd();
+    const root = resolveAnchoredProjectMemoryRoot(data.cwd || process.cwd());
     const pages = listPages(root);
 
     if (pages.length === 0) return {};
@@ -109,7 +112,7 @@ export function onPreCompact(data: { cwd?: string }): { additionalContext?: stri
  */
 function feedProjectMemory(root: string): void {
   try {
-    const pmPath = getWorktreeProjectMemoryPath(resolveProjectMemoryRoot(root));
+    const pmPath = getWorktreeProjectMemoryPath(resolveAnchoredProjectMemoryRoot(root));
     if (!existsSync(pmPath)) return;
 
     const pm = JSON.parse(readFileSync(pmPath, 'utf-8'));
