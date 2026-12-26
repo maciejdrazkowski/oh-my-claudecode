@@ -1166,17 +1166,19 @@ describe('secrets in previews and hints are masked before the window is cut', ()
     const savedIndex = process.env.OMC_MEMORY_INDEX;
     process.env.OMC_MEMORY_INDEX = '1';
     const secret = 'hunter2SECRETVALUE';
-    // The 500-character window starts 200 characters before `deploy`, at the first character of the value after `password=`.
-    writePage(root, wikiPage('checklist.md', 'Deploy checklist', `Intro. password=${secret} ${'ok '.repeat(60)} deploy ${'ok '.repeat(150)}`, { recall: true }));
+    // `deploy` is at index 76, so the window starts 60 characters before it, at index 16: the first character of the value after
+    // `password=`. The judge gets the window cut after redaction, which starts at index 0 (`Intro. [redacted] ...`).
+    writePage(root, wikiPage('checklist.md', 'Deploy checklist', `Intro. password=${secret} ${'ok '.repeat(13)}o deploy ${'ok '.repeat(150)}`, { recall: true }));
     const bodies: string[] = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       bodies.push(String(init?.body ?? ''));
       return judgeAnswer('{"verdicts":[{"n":1,"verdict":"relevant"}]}');
     });
     try {
-      const result = await runRecall({ root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT, env: JUDGE_ENV, now: Date.now() });
+      await runRecall({ root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT, env: JUDGE_ENV, now: Date.now() });
       expect(bodies.length).toBeGreaterThan(0);
-      for (const text of [...bodies, result.context ?? '']) expect(text).not.toContain(secret);
+      // result.context is not checked: it masks only stored secrets and high-confidence shapes (decision #5980), so a plain `password=` value stays there.
+      for (const body of bodies) expect(body).not.toContain(secret);
       expect(bodies.join('')).toContain('[redacted]');
     } finally {
       fetchSpy.mockRestore();
@@ -1188,7 +1190,8 @@ describe('secrets in previews and hints are masked before the window is cut', ()
   it('masks a token that a 220-character preview cut would split', async () => {
     const savedIndex = process.env.OMC_MEMORY_INDEX;
     process.env.OMC_MEMORY_INDEX = '1';
-    // The token starts at index 193, so a 220-character cut before masking would leave its first 27 characters.
+    // The token starts at index 193 of the page and is 32 characters long. The judge text is cut after redaction: the token is one
+    // `[redacted]` marker, and the 218-character window from the hit at index 0 holds it whole.
     writePage(root, wikiPage('checklist.md', 'Deploy checklist', `Deploy ${'ok '.repeat(62)}${TOKEN} end of notes ${'ok '.repeat(80)}`, { recall: true }));
     const bodies: string[] = [];
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
@@ -1196,9 +1199,10 @@ describe('secrets in previews and hints are masked before the window is cut', ()
       return judgeAnswer('{"verdicts":[{"n":1,"verdict":"relevant"}]}');
     });
     try {
-      const result = await runRecall({ root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT, env: JUDGE_ENV, now: Date.now() });
+      await runRecall({ root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT, env: JUDGE_ENV, now: Date.now() });
       expect(bodies.length).toBeGreaterThan(0);
-      for (const text of [...bodies, result.context ?? '']) expect(text).not.toContain(TOKEN.slice(0, 10));
+      // result.context is not checked: the token prefix stays there, since only stored secrets and high-confidence shapes are masked (decision #5980).
+      for (const body of bodies) expect(body).not.toContain(TOKEN.slice(0, 10));
       expect(bodies.join('')).toContain('[redacted]');
     } finally {
       fetchSpy.mockRestore();

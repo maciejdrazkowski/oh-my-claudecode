@@ -74,6 +74,8 @@ interface FreeHit {
   id: string;
   title: string;
   text: string;
+  /** The same window cut from the page after redactSecrets: the only text sent to the judge and the reranker. */
+  judgeText: string;
   /** Only a page with `recall: true` may have its text sent to the judge or the reranker or put in the context. */
   recall: boolean;
 }
@@ -185,10 +187,13 @@ async function freeHits(root: string, query: string, now: number, literals: read
     const validUntil = page.frontmatter.valid_until ? Date.parse(page.frontmatter.valid_until) : Number.NaN;
     if (!Number.isNaN(validUntil) && validUntil <= now) continue;
     const maskedContent = maskMemoryText(page.content, literals);
+    // The judge and the reranker get a window cut from the whole page after redactSecrets, so a secret the cut would split is masked.
+    const redactedContent = redactSecrets(maskedContent);
     hits.push({
       id: match.doc.id,
       title: maskMemoryText(match.doc.title, literals),
       text: cpSlice(previewAround(maskedContent, query, match.citation.offset), PREVIEW_CHARS),
+      judgeText: cpSlice(previewAround(redactedContent, query, match.citation.offset), PREVIEW_CHARS),
       recall: page.frontmatter.recall === true,
     });
   }
@@ -210,7 +215,7 @@ async function judgeFreeHits(
   mask: (text: string) => string,
 ): Promise<{ items: MemoryItem[]; verdicts: Array<{ id: string; verdict: string }>; summarized: FreeHit[] }> {
   if (judge && judgeOpen) {
-    const previews = hits.map(hit => hit.text);
+    const previews = hits.map(hit => hit.judgeText);
     if (judge.mode === 'summarize') {
       const answer = await summarizeHits(judge, query, previews, timeoutMs, mask);
       noteJudge(state, answer.ok ? null : answer.reason, now);
@@ -308,7 +313,7 @@ export async function runRecall(input: RecallInput): Promise<RecallResult> {
         }
         if (!judge && approvedItems.length === 0) pointers = freeFound.map(hit => ({ id: mask(hit.id), title: hit.title }));
       } else if (judgeable.length > 0) {
-        const scores = await rerankScores(rerank, query, judgeable.map(hit => hit.text), timeoutMs);
+        const scores = await rerankScores(rerank, query, judgeable.map(hit => hit.judgeText), timeoutMs);
         if (scores.ok) {
           freeItems = judgeable
             .filter((_, index) => scores.scores[index] >= rerank.threshold)
