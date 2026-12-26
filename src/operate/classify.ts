@@ -5,7 +5,7 @@
  */
 import { hasLiveResumeMenuPrompt, hasLiveWaitAndContinuePrompt } from '../features/rate-limit-wait/tmux-detector.js';
 import type { PaneAnalysisResult } from '../features/rate-limit-wait/types.js';
-import { paneLineLooksLikeIdlePrompt, type PaneState } from '../team/pane-readiness.js';
+import { observePane, type PaneState } from '../team/pane-readiness.js';
 import type { TranscriptEntry } from './transcript.js';
 
 export const PANE_CLASSES = [
@@ -131,7 +131,7 @@ function selectedOptionIsMenu(content: string): boolean {
 
 /** The provider's idle prompt with nothing typed after it, in an optional frame: the place where the next message goes. */
 function isEmptyInputField(line: string): boolean {
-  if (!paneLineLooksLikeIdlePrompt(line, 'claude')) return false;
+  if (!observePane(line, 'claude').idlePrompt) return false;
   return line.replace(/[│┃║▌▐▏▕╎┆┊]/gu, '').replace(/^\s*[›>❯]/u, '').trim() === '';
 }
 
