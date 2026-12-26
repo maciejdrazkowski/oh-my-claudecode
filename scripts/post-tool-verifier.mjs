@@ -38,7 +38,7 @@ import { COMPRESS_MIN_SAVED_BYTES, COMPRESS_MIN_SAVED_RATIO, compressedMarker, i
 import { runCommandFilter } from './lib/command-filters/index.mjs';
 import { applyCompressRules, claimCompressNotice, loadCompressRules, ruleFilePaths } from './lib/compress-rules.mjs';
 import { blockedOutputHint } from './lib/page-recovery-hint.mjs';
-import { acceptedTokensOf, autoCompactPercent, fitToBudget, pressureBudgetChars, pressureStaticChars, readAcceptedTokens, recordAcceptedTokens, withPressureLock } from './lib/pressure-output.mjs';
+import { acceptedTokensOf, autoCompactPercent, fitToBudget, pressureBudgetChars, pressureStaticChars, pressureTextCost, readAcceptedTokens, recordAcceptedTokens, withPressureLock } from './lib/pressure-output.mjs';
 import { appendSavingsRows, savingsLogPath } from './lib/compress-savings-log.mjs';
 import { computerUseEnabled, isComputerTool } from './lib/computer-use.mjs';
 import { maskSecretLiterals } from './lib/secret-mask.mjs';
@@ -1657,7 +1657,7 @@ function pressureStage(composed, data, pressure, stateRoot, maskedValue, deliver
     const accepted = readAcceptedTokens(stateRoot, session, totalInputTokens);
     const budget = pressureBudgetChars({ totalInputTokens, windowTokens, autoCompactPct: autoCompactPercent(), acceptedTokens: accepted });
     let delivered = shape.text;
-    if (budget < pressureStaticChars() && delivered.length > budget) {
+    if (budget < pressureStaticChars() && pressureTextCost(delivered) > budget) {
       const { path } = storeOriginal(stateRoot, session, original.text);
       const before = Buffer.byteLength(shape.text, 'utf8');
       // When no earlier stage replaced the result, the host response is what is delivered without this cut; the replacement

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { buildAllTools, buildListToolsResponse } from '../../mcp/tool-registry.js';
+import { setOffRecord } from '../../../scripts/lib/off-record-gate.mjs';
 import {
   SCOPE_USER, startFakeService, writeProviderFiles, type FakeService,
 } from '../../lib/memory-provider/__tests__/fake-memory-service.js';
@@ -249,5 +250,35 @@ describe('on-demand search', () => {
     const result = await callTool(env, 'external_memory_search', { query: 'deploy' });
     expect(JSON.parse(textOf(result)).untrusted_external_context.items).toEqual([{ id: MEMORY_ID, content: 'alpha' }]);
     expect(service.requests).toHaveLength(1);
+  });
+
+  it('refuses the search in an off-record session before any request, and sends it once the session is on record again', async () => {
+    service = await startFakeService(() => ({ status: 200, body: JSON.stringify({ results: [{ id: MEMORY_ID, memory: 'alpha', user_id: SCOPE_USER }] }) }));
+    const env = writeProviderFiles(dir, service.origin, { autoRecall: false });
+    const switchEnv = { OMC_OFF_RECORD: '1', OMC_JEV_LOG_DIR: join(dir, 'jev') };
+    const saved = {
+      OMC_OFF_RECORD: process.env.OMC_OFF_RECORD,
+      OMC_JEV_LOG_DIR: process.env.OMC_JEV_LOG_DIR,
+      CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID,
+    };
+    try {
+      Object.assign(process.env, switchEnv, { CLAUDE_CODE_SESSION_ID: 'sess-off-record' });
+      expect(setOffRecord({ sessionId: 'sess-off-record', offRecord: true }, switchEnv)).toBe(true);
+      const refused = await callTool(env, 'external_memory_search', { query: 'deploy' });
+      expect(refused.isError).toBe(true);
+      expect(textOf(refused)).toContain('off-record');
+      expect(service.requests).toHaveLength(0);
+
+      expect(setOffRecord({ sessionId: 'sess-off-record', offRecord: false }, switchEnv)).toBe(true);
+      const allowed = await callTool(env, 'external_memory_search', { query: 'deploy' });
+      expect(allowed.isError).toBeUndefined();
+      expect(JSON.parse(textOf(allowed)).untrusted_external_context.items).toEqual([{ id: MEMORY_ID, content: 'alpha' }]);
+      expect(service.requests).toHaveLength(1);
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
   });
 });

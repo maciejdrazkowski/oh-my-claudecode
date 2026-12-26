@@ -13,6 +13,7 @@ import { writePage } from '../../wiki/storage.js';
 import { WIKI_SCHEMA_VERSION, type WikiPage } from '../../wiki/types.js';
 import { recordFeedback, recordOwnerCorrection, recordPostTool, type PostToolEvent } from '../record.js';
 import { recordOwnerCorrectionEvent, recordPostToolEvent } from '../bridge.js';
+import { setOffRecord } from '../../../../scripts/lib/off-record-gate.mjs';
 import { readObservations } from '../../../lib/memory-utility/observations.js';
 import { loadProjection, utilityEffects } from '../../../lib/memory-utility/projection.js';
 
@@ -447,6 +448,29 @@ describe('bridge roots for a hook cwd in a subdirectory', () => {
     } finally {
       if (saved === undefined) delete process.env.OMC_MEMORY_UTILITY;
       else process.env.OMC_MEMORY_UTILITY = saved;
+    }
+  });
+
+  it('records no post-tool observations while the session is off-record', async () => {
+    const sub = repoWithSubdir();
+    await saveProjectMemory(root, projectMemory());
+    const savedUtility = process.env.OMC_MEMORY_UTILITY;
+    const savedOffRecord = process.env.OMC_OFF_RECORD;
+    process.env.OMC_MEMORY_UTILITY = '1';
+    process.env.OMC_OFF_RECORD = '1';
+    setOffRecord({ sessionId: SESSION, offRecord: true });
+    try {
+      await recordPostToolEvent({ cwd: sub, ...bashEvent(TEST_COMMAND, true) });
+      writeRecallState(root, SESSION, { ...emptyState(), turn: 1, injected: injected('wiki:deploy', 1) });
+      await recordPostToolEvent({ cwd: sub, ...bashEvent(TEST_COMMAND, false) });
+
+      expect(readObservations(root)).toEqual([]);
+    } finally {
+      setOffRecord({ sessionId: SESSION, offRecord: false });
+      if (savedOffRecord === undefined) delete process.env.OMC_OFF_RECORD;
+      else process.env.OMC_OFF_RECORD = savedOffRecord;
+      if (savedUtility === undefined) delete process.env.OMC_MEMORY_UTILITY;
+      else process.env.OMC_MEMORY_UTILITY = savedUtility;
     }
   });
 });

@@ -8,7 +8,7 @@ import { join, resolve } from 'node:path';
 import { composeToolOutput } from '../../scripts/post-tool-verifier.mjs';
 import { resolveOmcStateRoot } from '../../scripts/lib/state-root.mjs';
 // @ts-expect-error Standalone hook runtime source is intentionally JavaScript-only.
-import { fitToBudget, pressureBudgetChars, readAcceptedTokens } from '../../scripts/lib/pressure-output.mjs';
+import { conservativeTokens, fitToBudget, pressureBudgetChars, pressureTextCost, readAcceptedTokens } from '../../scripts/lib/pressure-output.mjs';
 
 const SWITCHES = ['OMC_PRESSURE_OUTPUT', 'CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', 'OMC_COMPRESS_OUTPUT', 'OMC_REDACT_TOOL_OUTPUT', 'OMC_PRESSURE_STATIC_CHARS'] as const;
 const MARKER = 'Tool output truncated by OMC pressure budget';
@@ -84,6 +84,13 @@ describe('pressureBudgetChars', () => {
     expect(pressureBudgetChars({ totalInputTokens: 176000, windowTokens: 200000, autoCompactPct: 90, acceptedTokens: 1000 })).toBe(9600);
     expect(pressureBudgetChars({ totalInputTokens: 199000, windowTokens: 200000, autoCompactPct: 90, acceptedTokens: 0 })).toBe(0);
   });
+
+  it('estimates ASCII at four characters a token and every non-ASCII code unit as a token', () => {
+    expect(pressureTextCost('abcd')).toBe(4);
+    expect(pressureTextCost('漢字')).toBe(8);
+    expect(conservativeTokens('abcd')).toBe(1);
+    expect(conservativeTokens('漢字')).toBe(2);
+  });
 });
 
 describe('fitToBudget', () => {
@@ -117,6 +124,15 @@ describe('fitToBudget', () => {
     expect(out).toBe(`Tool output omitted by OMC pressure budget (${text.length} chars), full output: ${path}`);
     expect(out.length).toBeLessThan(text.length);
   });
+
+  it('keeps CJK output within a quarter of the budget in characters', () => {
+    const text = '漢'.repeat(10000);
+    const out = fitToBudget(text, 12800, '/stored/original.txt');
+    expect(out).toContain(`${MARKER}: kept `);
+    expect(out.startsWith('漢'.repeat(100))).toBe(true);
+    expect(conservativeTokens(out)).toBeLessThanOrEqual(3200);
+    expect(out.length).toBeLessThan(4000);
+  });
 });
 
 describe('pressure stage in composeToolOutput', () => {
@@ -138,6 +154,18 @@ describe('pressure stage in composeToolOutput', () => {
     const text = distinctText(40000, 'b');
     const composed = pressureCall('pressure-full-window', text, 176000, {});
     expect(composed.updatedToolOutput).toBeUndefined();
+  });
+
+  it('budgets and accounts CJK-heavy Bash stdout conservatively', () => {
+    const session = 'pressure-cjk';
+    const env = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '90' };
+    // 4000 ideographs are below the 12800-character ASCII budget but cost 4000 tokens, over the 3200-token headroom.
+    const composed = pressureCall(session, '漢'.repeat(4000), 176000, env);
+    const out = composed.updatedToolOutput.stdout as string;
+    expect(out).toContain(MARKER);
+    expect(conservativeTokens(out)).toBeLessThanOrEqual(3200);
+    expect(out.length).toBeLessThan(4000);
+    expect(readAcceptedTokens(stateRoot, session, 176000)).toBe(conservativeTokens(out));
   });
 
   it('leaves the result alone without an anchor or with the switch off', () => {
