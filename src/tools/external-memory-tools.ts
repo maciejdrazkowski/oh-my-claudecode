@@ -14,6 +14,7 @@
  */
 
 import { z } from 'zod';
+import { isOffRecordEgress } from '../../scripts/lib/off-record-gate.mjs';
 import { loadProviderConfig } from '../lib/memory-provider/config.js';
 import {
   createMemoryProvider, EXTERNAL_NOTICE, externalEnvelope, type MemoryProvider,
@@ -63,6 +64,9 @@ function searchTool(provider: MemoryProvider): ExternalMemoryTool {
     handler: async (input: unknown) => {
       const parsed = args.safeParse(input);
       if (!parsed.success) return text('Invalid arguments: query is required and at most 512 characters.', true);
+      if (isOffRecordEgress({ sessionId: process.env.CLAUDE_CODE_SESSION_ID })) {
+        return text('External memory search is not sent: this session is off-record.', true);
+      }
       const result = await provider.search(parsed.data.query, SEARCH_LIMIT, ON_DEMAND_TIMEOUT_MS);
       if (!result.ok) return text('External memory search failed.', true);
       const envelope = externalEnvelope(EXTERNAL_NOTICE, result.value.map(memory => ({ id: memory.id, content: memory.content })));
