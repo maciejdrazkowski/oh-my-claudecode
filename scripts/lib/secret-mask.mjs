@@ -33,10 +33,25 @@ function reverseCodeUnits(text) {
   return reversed.join('');
 }
 
-// Aho-Corasick automaton of the literals: linear in the text and the total literal length, whatever the self-overlap.
-// Each state keeps the longest literal that ends there (its own or that of a failure ancestor). Null when the deadline passed.
+// The automaton of a literal array, one cache per direction: a caller that passes the same array to every call of one pass (the
+// fields of a tool result) gets it built once. A build that ran out of time is not kept.
+const forwardAutomata = new WeakMap();
+const reverseAutomata = new WeakMap();
+
+// Null when the deadline passed, whether or not the automaton is cached.
 function buildLiteralAutomaton(literals, { reverse = false, deadline } = {}) {
   if (deadline !== undefined && Date.now() >= deadline) return null;
+  const cache = reverse ? reverseAutomata : forwardAutomata;
+  const cached = cache.get(literals);
+  if (cached !== undefined) return cached;
+  const automaton = compileLiteralAutomaton(literals, { reverse, deadline });
+  if (automaton !== null) cache.set(literals, automaton);
+  return automaton;
+}
+
+// Aho-Corasick automaton of the literals: linear in the text and the total literal length, whatever the self-overlap.
+// Each state keeps the longest literal that ends there (its own or that of a failure ancestor). Null when the deadline passed.
+function compileLiteralAutomaton(literals, { reverse, deadline }) {
   const next = [new Map()];
   const fail = [0];
   const selfLength = [0];
