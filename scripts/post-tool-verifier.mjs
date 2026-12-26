@@ -1770,10 +1770,10 @@ function pressureStage(composed, data, pressure, stateRoot, maskedValue, deliver
  * or null; commit runs once the text is part of the message. `stateRoot` is the OMC state root, needed by `on` mode. `pressure` is
  * the window anchor of OMC_PRESSURE_OUTPUT (see pressureStage); without it the result is not cut by pressure.
  * `literals` are the stored secret values (secret-mask.mjs): they are masked in the result and in the message whenever there are any,
- * with either switch off too, and a failed masking then withholds the text the same way as with the masking on. `storeUnreadable` (the secret store cannot be read, so the stored literals are not known) skips the compression in both modes and the pressure cut: nothing is cut, stored or indexed, and the result keeps the credential-pattern masking.
+ * with either switch off too, and a failed masking then withholds the text the same way as with the masking on. `secretStoreUnreadable` (the secret store cannot be read, so the stored literals are not known) skips the compression in both modes and the pressure cut: nothing is cut, stored or indexed, and the result keeps the credential-pattern masking.
  * A non-empty `withheld` notice replaces the whole result with it: nothing of the result is cut, compressed or stored.
  */
-export function composeToolOutput(data, message = '', { budgetMs = REDACT_BUDGET_MS, contentRules = null, stateRoot = null, pressure = null, literals = [], storeUnreadable = false, withheld = '' } = {}) {
+export function composeToolOutput(data, message = '', { budgetMs = REDACT_BUDGET_MS, contentRules = null, stateRoot = null, pressure = null, literals = [], secretStoreUnreadable = false, withheld = '' } = {}) {
   const text = contentRules?.text ? combineMessages(message, contentRules.text) : message;
   if (contentRules?.text) contentRules.commit();
   const composed = { message: text, updatedToolOutput: undefined, rows: [], savings: [] };
@@ -1857,7 +1857,7 @@ export function composeToolOutput(data, message = '', { budgetMs = REDACT_BUDGET
 
   // A masked text with withheld characters (masking ran out of time) is not cut: the cut would store it as the original.
   // Not while the secret store cannot be read: the original would keep the stored values unmasked, so nothing is cut, stored or indexed.
-  if (mode && masked && masked.unscanned === 0 && !treeHandled && !NO_REPLACE.has(toolName) && compressTools().has(toolName) && !storeUnreadable) {
+  if (mode && masked && masked.unscanned === 0 && !treeHandled && !NO_REPLACE.has(toolName) && compressTools().has(toolName) && !secretStoreUnreadable) {
     let rules = [];
     try {
       const loaded = loadCompressRules(ruleFilePaths({ stateRoot }));
@@ -1875,7 +1875,7 @@ export function composeToolOutput(data, message = '', { budgetMs = REDACT_BUDGET
   }
 
   // Not for a text with withheld characters, nor while the secret store cannot be read: this cut stores the original too.
-  if (pressureOn && masked && masked.unscanned === 0 && !NO_REPLACE.has(toolName) && !storeUnreadable) {
+  if (pressureOn && masked && masked.unscanned === 0 && !NO_REPLACE.has(toolName) && !secretStoreUnreadable) {
     try {
       pressureStage(composed, data, pressure, stateRoot, masked.value, rawResponse);
     } catch {
@@ -2369,7 +2369,7 @@ async function main() {
         process.env.OMC_WISHLIST === '1' ? await askMessage(toolName, rawResponse, data, directory) : '',
         advisorNotes,
       ),
-      { contentRules, stateRoot: stateRootForCompose, pressure, literals: secretLiterals, storeUnreadable: secretNotice !== '', withheld: secretWithheld },
+      { contentRules, stateRoot: stateRootForCompose, pressure, literals: secretLiterals, secretStoreUnreadable: secretNotice !== '', withheld: secretWithheld },
     );
 
     const response = { continue: true };
