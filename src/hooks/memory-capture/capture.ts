@@ -15,6 +15,8 @@ import { atomicWriteFileSync } from '../../lib/atomic-write.js';
 import { getOmcRoot, resolveSessionStatePaths } from '../../lib/worktree-paths.js';
 import { offRecordCommand, offRecordMarkedSync, offRecordSwitchOn } from '../../../scripts/lib/off-record-gate.mjs';
 import { loadSecretLiterals, maskStoredSecretsIn } from '../../../scripts/lib/secret-literals.mjs';
+import { secretLiteralParts } from '../../../scripts/lib/secret-mask.mjs';
+import { highConfidenceSecretParts } from '../../../scripts/lib/jev-mask.mjs';
 import { stripPrivate } from '../../../scripts/lib/private-tags.mjs';
 import { getClaudeConfigDir } from '../../utils/config-dir.js';
 import { resolveAnchoredProjectMemoryRoot } from '../project-memory/root.js';
@@ -91,19 +93,8 @@ function nonNegativeInteger(value: unknown): number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/** Character ranges of the stored secret literals in text, longest match first as maskStoredSecretsIn replaces them. */
 function storedSecretRanges(text: string, literals: readonly string[]): Array<[number, number]> {
-  const sorted = literals.filter(literal => literal.length > 0).sort((a, b) => b.length - a.length);
-  if (sorted.length === 0) return [];
-  const pattern = new RegExp(sorted.map(escapeRegExp).join('|'), 'g');
-  return [...text.matchAll(pattern)].map(match => {
-    const start = match.index ?? 0;
-    return [start, start + match[0].length];
-  });
+  return secretLiteralParts(text, literals).map(([start, end]) => [start, end]);
 }
 
 function readState(path: string): CaptureState {
@@ -186,6 +177,7 @@ export async function captureMemoryCandidates(input: CaptureInput): Promise<Capt
       if (rawWords === null) continue;
       const words = process.env.OMC_PRIVATE_TAGS === '1' ? stripPrivate(rawWords) : rawWords;
       const secretRanges = storedSecretRanges(words, secrets.literals);
+      const messageHasCredential = highConfidenceSecretParts(words).length > 0;
       const items = triggerLines(words, triggers);
       for (let at = index === 0 ? firstSkip : 0; at < items.length; at += 1) {
         if (rows.length === cap) {
@@ -199,7 +191,7 @@ export async function captureMemoryCandidates(input: CaptureInput): Promise<Capt
         // even one with a newline that spans lines after the message is split.
         // The checks read the whole message or line, so a secret crossing the candidate character cap is still caught.
         const overlapsStoredSecret = secretRanges.some(([start, end]) => start < item.end && end > item.start);
-        if (known.has(key) || overlapsStoredSecret || redactSecrets(item.full) !== item.full || maskStoredSecretsIn(item.full, secrets.literals) !== item.full) continue;
+        if (known.has(key) || overlapsStoredSecret || messageHasCredential || highConfidenceSecretParts(item.full).length > 0 || redactSecrets(item.full) !== item.full || maskStoredSecretsIn(item.full, secrets.literals) !== item.full) continue;
         known.add(key);
         rows.push({
           id: candidateIdOf(item.text),
