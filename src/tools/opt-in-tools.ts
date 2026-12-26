@@ -66,6 +66,7 @@ import { voiceTools } from './voice-call-tools.js';
 /** The environment the registry reads: passed in, so tests do not change process.env. */
 export type OptInEnv = Record<string, string | undefined>;
 
+
 /**
  * Tools of the enabled opt-in groups, each tagged with its category. With the default environment the list is empty.
  * Each group step adds one row, for example:
