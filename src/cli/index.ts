@@ -123,6 +123,8 @@ import {
   memorySearchCommand,
   memoryStatusCommand,
 } from './commands/memory.js';
+import { registerMemoryBundleCommands } from './commands/memory-bundle.js';
+import { registerMemoryBackupCommands } from './commands/memory-backup.js';
 import { instructionsCommand } from './commands/instructions.js';
 import { sessionTimelineCommand } from './commands/session-timeline.js';
 import { sessionTurnsCommand } from './commands/session-turns.js';
@@ -132,6 +134,8 @@ import { sessionExportCommand } from './commands/session-export.js';
 import { sessionDiscoverCommand } from './commands/session-discover.js';
 import { SPARKSHELL_USAGE, sparkshellCommand } from './commands/sparkshell.js';
 import { runAutoMemoryCommand } from './commands/memory-auto.js';
+import { registerMemoryCorpusCommand } from './commands/memory-corpus.js';
+import { registerMemoryModeCommand } from './commands/memory-mode.js';
 import { runTuneCommand } from './commands/tune.js';
 import { sessionGradeCommand, sessionGradesCommand } from './commands/session-grade.js';
 import {
@@ -2026,6 +2030,9 @@ memorySkillsCmd
     process.exit(runAutoMemoryCommand(['skills', 'list']));
   });
 
+registerMemoryBundleCommands(memoryCmd);
+registerMemoryBackupCommands(memoryCmd);
+
 memorySkillsCmd
   .command('promote <name>')
   .description('Move a skill draft into .omc/skills of this project')
@@ -2035,6 +2042,9 @@ memorySkillsCmd
     if (options.force) args.push('--force');
     process.exit(runAutoMemoryCommand(args));
   });
+
+registerMemoryCorpusCommand(memoryCmd);
+registerMemoryModeCommand(memoryCmd);
 
 /**
  * Offline tuners (off by default): switch, run, review of the corrections and revert.
