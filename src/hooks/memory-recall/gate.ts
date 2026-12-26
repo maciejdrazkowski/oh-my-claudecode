@@ -275,9 +275,12 @@ export function redactSecrets(text: string): string {
   return redactRanges(text, patternRanges(text));
 }
 
-/** Memory text with stored secret literals and credential patterns masked, before any preview cut or write. */
+/**
+ * Memory text with stored secret literals and the high-confidence credential shapes masked, before any preview cut or write.
+ * The query patterns are not used: they match ordinary words (a long slug, a git hash, `Basic setup`) and would hide them.
+ */
 export function maskMemoryText(text: string, literals: readonly string[]): string {
-  const ranges: SecretRange[] = patternRanges(text);
+  const ranges: SecretRange[] = [];
   for (const [start, end] of secretLiteralParts(text, literals)) ranges.push({ start, end, literal: true });
   for (const [start, end] of highConfidenceSecretParts(text)) ranges.push({ start, end, literal: false });
   return redactRanges(text, ranges);

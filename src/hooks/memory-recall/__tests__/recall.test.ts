@@ -15,7 +15,7 @@ import { listLiveClaims, serializeClaim } from '../../wiki/claims.js';
 import type { WikiPage, WikiPageFrontmatter } from '../../wiki/types.js';
 import { saveProjectMemory } from '../../project-memory/storage.js';
 import { clearWorktreeCache } from '../../../lib/worktree-paths.js';
-import { isPastQuestion, isUserPrompt, redactSecrets, sanitizeQuery } from '../gate.js';
+import { isPastQuestion, isUserPrompt, maskMemoryText, redactSecrets, sanitizeQuery } from '../gate.js';
 import { capLabelIndex, recalledBlock, pointerBlock, changesBlock, precompactBlock } from '../format.js';
 import { runRecall, preCompactText, postCompactClear } from '../recall.js';
 import { readShadowTail, shadowPath } from '../log.js';
@@ -1184,6 +1184,19 @@ describe('bounded blocks', () => {
 describe('memory text masking and pre-compaction filtering', () => {
   const SECRET = 'violet-meadow-9137';
 
+  it('masks only stored secrets and credential shapes in memory text, not ordinary words', () => {
+    const ordinary = [
+      'git revert 4f3c2a9b8e7d6c5b4a39281706f5e4d3c2b1a098',
+      'wiki:deploy-checklist-for-production-environment',
+      'Basic setup of the server',
+      'Primary key: id',
+    ];
+    for (const text of ordinary) {
+      expect(maskMemoryText(text, [])).toBe(text);
+      expect(maskMemoryText(`${text} ${SECRET}`, [SECRET])).toBe(`${text} [REDACTED]`);
+    }
+  });
+
   it('masks a stored secret in a judged wiki page before the judge, context and state', async () => {
     const savedIndex = process.env.OMC_MEMORY_INDEX;
     process.env.OMC_MEMORY_INDEX = '1';
@@ -1214,6 +1227,7 @@ describe('memory text masking and pre-compaction filtering', () => {
     const savedIndex = process.env.OMC_MEMORY_INDEX;
     process.env.OMC_MEMORY_INDEX = '1';
     await storeSecrets([['DEPLOY', SECRET]]);
+    // The secret starts at 212 of the masked text, so it crosses the 218-character preview cut.
     writePage(root, wikiPage('checklist.md', 'Deploy checklist', `Deploy ${'x'.repeat(205)}${SECRET} trailing`, { recall: true }));
     let body = '';
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
@@ -1235,11 +1249,13 @@ describe('memory text masking and pre-compaction filtering', () => {
     const secondSession = 'session-recall-summary-cut';
     writePage(root, wikiPage('summary.md', 'Deploy summary', 'Deploy notes in full.', {
       recall: true,
-      recall_summary: `Deploy ${'y'.repeat(205)}${SECRET} end`,
+      // The approved line keeps 204 characters of text after its id: the secret starts at 198 and the cut leaves 'violet' hidden
+      // only if the mask runs first. The cut may leave a part of the marker, so only the secret's fragments are checked.
+      recall_summary: `Deploy ${'y'.repeat(191)}${SECRET} end`,
     }));
     const approved = await runRecall({ root, utilityRoot: root, sessionId: secondSession, prompt: PAST_PROMPT, env: ON, now: Date.now() });
+    expect(approved.context).toContain('wiki:summary');
     expect(approved.context).not.toContain(SECRET.slice(0, 6));
-    expect(approved.context).toContain('[REDACTED]');
     expect(readState(root, secondSession).injected['wiki:summary']?.preview ?? '').not.toContain(SECRET.slice(0, 6));
   });
 
@@ -1276,12 +1292,12 @@ describe('memory text masking and pre-compaction filtering', () => {
     await storeSecrets([['DEPLOY', SECRET]]);
     writePage(root, wikiPage('deploy.md', 'Deploy', 'Deploy notes in full.', {
       recall: true,
-      recall_summary: `Deploy ${'x'.repeat(490)}${SECRET} end`,
+      recall_summary: `Deploy ${'x'.repeat(487)}${SECRET} end`,
     }));
     await runRecall({ root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT, env: ON, now: Date.now() });
     writePage(root, wikiPage('deploy.md', 'Deploy', 'Deploy notes in full.', {
       recall: true,
-      recall_summary: `Deploy ${'x'.repeat(490)}${SECRET} changed`,
+      recall_summary: `Deploy ${'x'.repeat(487)}${SECRET} changed`,
     }));
     let body = '';
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
@@ -1293,7 +1309,9 @@ describe('memory text masking and pre-compaction filtering', () => {
         root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT,
         env: { ...ON, OMC_MEMORY_JUDGE_URL: 'http://127.0.0.1:9/judge' }, now: Date.now() + 1,
       });
-      expect(body).not.toContain(SECRET.slice(0, 4));
+      // The secret starts at 494, so the 500-character hint cut would show all of 'violet' if it were not masked first.
+      expect(body).toContain('Deploy');
+      expect(body).not.toContain(SECRET.slice(0, 6));
       expect(second.context).not.toContain(SECRET);
     } finally {
       fetchSpy.mockRestore();
@@ -1330,6 +1348,43 @@ describe('memory text masking and pre-compaction filtering', () => {
       lifecycle: 'withdrawn',
     }));
     expect(preCompactText(root, SESSION)).not.toContain('wiki:deploy');
+  });
+});
+
+describe('wiki hit preview', () => {
+  const FILLER = 'lorem ipsum ';
+  const HIT = 'deploy w czwartek po 14:00';
+
+  async function judgedPreview(content: string): Promise<{ preview: string; context: string | null }> {
+    const savedIndex = process.env.OMC_MEMORY_INDEX;
+    process.env.OMC_MEMORY_INDEX = '1';
+    writePage(root, wikiPage('long.md', 'Long page', content, { recall: true }));
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => judgeAnswer([1]));
+    try {
+      const result = await runRecall({
+        root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT,
+        env: { ...ON, OMC_MEMORY_JUDGE_URL: 'http://127.0.0.1:9/judge' }, now: Date.now(),
+      });
+      return { preview: readState(root, SESSION).freeInjected['wiki:long']?.preview ?? '', context: result.context };
+    } finally {
+      fetchSpy.mockRestore();
+      if (savedIndex === undefined) delete process.env.OMC_MEMORY_INDEX;
+      else process.env.OMC_MEMORY_INDEX = savedIndex;
+    }
+  }
+
+  it('keeps a hit about 1000 characters into a long page, and the text right after it, in the preview', async () => {
+    const { preview, context } = await judgedPreview(`${FILLER.repeat(83)}${HIT} ${FILLER.repeat(160)}`);
+    expect(preview).toContain(HIT);
+    expect([...preview].length).toBeLessThanOrEqual(220);
+    expect(context).toContain('czwartek po 14:00');
+  });
+
+  it('keeps a hit near the end of a long page, and the text right after it, in the preview', async () => {
+    const { preview, context } = await judgedPreview(`${FILLER.repeat(230)}${HIT}`);
+    expect(preview).toContain(HIT);
+    expect([...preview].length).toBeLessThanOrEqual(220);
+    expect(context).toContain('czwartek po 14:00');
   });
 });
 

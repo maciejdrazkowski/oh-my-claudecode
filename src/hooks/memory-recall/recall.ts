@@ -134,9 +134,12 @@ function noteJudge(state: RecallState, reason: JudgeFailure | null, now: number)
   }
 }
 
-/** A 500-char window of masked content around the first query word, or around the original hit offset. */
-const INDEX_PREVIEW_CHARS = 500;
-const INDEX_PREVIEW_BEFORE = 200;
+/** The preview starts at most this many characters before the hit, so the hit and the text after it stay in the preview. */
+const PREVIEW_BEFORE = 60;
+/**
+ * A window of masked content around the first query word, or around the original hit offset. The window and its two
+ * ellipses fit within PREVIEW_CHARS.
+ */
 function previewAround(content: string, query: string, hitOffset: number): string {
   const lower = content.toLowerCase();
   let hit = -1;
@@ -145,9 +148,8 @@ function previewAround(content: string, query: string, hitOffset: number): strin
     if (at !== -1 && (hit === -1 || at < hit)) hit = at;
   }
   if (hit === -1) hit = Math.min(Math.max(hitOffset, 0), content.length);
-  let start = Math.max(0, hit - INDEX_PREVIEW_BEFORE);
-  const end = Math.min(content.length, start + INDEX_PREVIEW_CHARS);
-  start = Math.max(0, end - INDEX_PREVIEW_CHARS);
+  const start = Math.max(0, hit - PREVIEW_BEFORE);
+  const end = Math.min(content.length, start + PREVIEW_CHARS - 2);
   const body = content.slice(start, end).replace(/\s+/g, ' ').trim();
   return `${start > 0 ? '…' : ''}${body}${end < content.length ? '…' : ''}`;
 }
