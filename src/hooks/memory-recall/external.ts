@@ -10,11 +10,16 @@ import { createMemoryProvider, EXTERNAL_NOTICE, externalEnvelope } from '../../l
 const SEARCH_LIMIT = 5;
 
 /** The envelope text for one prompt, or null when the service is off, out of scope, failing, or empty. */
-export async function externalRecallText(root: string, query: string, env: NodeJS.ProcessEnv): Promise<string | null> {
+export async function externalRecallText(
+  root: string,
+  query: string,
+  env: NodeJS.ProcessEnv,
+  mask: (text: string) => string = text => text,
+): Promise<string | null> {
   const config = loadProviderConfig(env);
   if (config === null || config.autoRecall === null) return null;
   if (!isInsideRepository(config.autoRecall.repositoryRoot, root)) return null;
   const result = await createMemoryProvider(config, env).search(query, SEARCH_LIMIT, config.autoRecall.timeoutMs);
   if (!result.ok) return null;
-  return externalEnvelope(EXTERNAL_NOTICE, result.value.map(memory => ({ id: memory.id, content: memory.content })));
+  return externalEnvelope(EXTERNAL_NOTICE, result.value.map(memory => ({ id: mask(memory.id), content: mask(memory.content) })));
 }

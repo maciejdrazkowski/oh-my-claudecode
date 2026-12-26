@@ -1181,6 +1181,158 @@ describe('bounded blocks', () => {
   });
 });
 
+describe('memory text masking and pre-compaction filtering', () => {
+  const SECRET = 'violet-meadow-9137';
+
+  it('masks a stored secret in a judged wiki page before the judge, context and state', async () => {
+    const savedIndex = process.env.OMC_MEMORY_INDEX;
+    process.env.OMC_MEMORY_INDEX = '1';
+    await storeSecrets([['DEPLOY', SECRET]]);
+    writePage(root, wikiPage('checklist.md', 'Deploy checklist', `Deploy ${SECRET} notes in full.`, { recall: true }));
+    let body = '';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      body = String(init?.body ?? '');
+      return judgeAnswer([1]);
+    });
+    try {
+      const result = await runRecall({
+        root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT,
+        env: { ...ON, OMC_MEMORY_JUDGE_URL: 'http://127.0.0.1:9/judge' }, now: Date.now(),
+      });
+      expect(body).not.toContain(SECRET);
+      expect(result.context).not.toContain(SECRET);
+      expect(result.context).toContain('[REDACTED]');
+      expect(readState(root, SESSION).freeInjected['wiki:checklist']?.preview ?? '').not.toContain(SECRET);
+    } finally {
+      fetchSpy.mockRestore();
+      if (savedIndex === undefined) delete process.env.OMC_MEMORY_INDEX;
+      else process.env.OMC_MEMORY_INDEX = savedIndex;
+    }
+  });
+
+  it('masks a stored secret that crosses the preview and approved-summary cuts', async () => {
+    const savedIndex = process.env.OMC_MEMORY_INDEX;
+    process.env.OMC_MEMORY_INDEX = '1';
+    await storeSecrets([['DEPLOY', SECRET]]);
+    writePage(root, wikiPage('checklist.md', 'Deploy checklist', `Deploy ${'x'.repeat(205)}${SECRET} trailing`, { recall: true }));
+    let body = '';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      body = String(init?.body ?? '');
+      return judgeAnswer([1]);
+    });
+    try {
+      const result = await runRecall({
+        root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT,
+        env: { ...ON, OMC_MEMORY_JUDGE_URL: 'http://127.0.0.1:9/judge' }, now: Date.now(),
+      });
+      expect(body).not.toContain(SECRET.slice(0, 6));
+      expect(result.context).not.toContain(SECRET.slice(0, 6));
+    } finally {
+      fetchSpy.mockRestore();
+      if (savedIndex === undefined) delete process.env.OMC_MEMORY_INDEX;
+      else process.env.OMC_MEMORY_INDEX = savedIndex;
+    }
+    const secondSession = 'session-recall-summary-cut';
+    writePage(root, wikiPage('summary.md', 'Deploy summary', 'Deploy notes in full.', {
+      recall: true,
+      recall_summary: `Deploy ${'y'.repeat(205)}${SECRET} end`,
+    }));
+    const approved = await runRecall({ root, utilityRoot: root, sessionId: secondSession, prompt: PAST_PROMPT, env: ON, now: Date.now() });
+    expect(approved.context).not.toContain(SECRET.slice(0, 6));
+    expect(approved.context).toContain('[REDACTED]');
+    expect(readState(root, secondSession).injected['wiki:summary']?.preview ?? '').not.toContain(SECRET.slice(0, 6));
+  });
+
+  it('masks approved text, pointers, reminders and pre-compaction previews', async () => {
+    const savedIndex = process.env.OMC_MEMORY_INDEX;
+    await storeSecrets([['DEPLOY', SECRET]]);
+    writePage(root, wikiPage('deploy.md', `Deploy ${SECRET}`, `Deploy ${SECRET} notes`, { recall: true, recall_summary: `Deploy ${SECRET} Thursday` }));
+    const first = await runRecall({ root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT, env: ON, now: Date.now() });
+    expect(first.context).not.toContain(SECRET);
+    expect(first.context).toContain('[REDACTED]');
+    expect(preCompactText(root, SESSION)).not.toContain(SECRET);
+    expect(preCompactText(root, SESSION)).toContain('[REDACTED]');
+    writePage(root, wikiPage('deploy.md', `Deploy ${SECRET}`, `Deploy ${SECRET} notes`, { recall: true, recall_summary: `Deploy ${SECRET} Friday` }));
+    const edited = await runRecall({ root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT, env: ON, now: Date.now() + 1 });
+    expect(edited.context).toContain('- Updated: wiki:deploy');
+    expect(edited.context).not.toContain(SECRET);
+    expect(edited.context).toContain('[REDACTED]');
+
+    process.env.OMC_MEMORY_INDEX = '1';
+    const pointerSession = 'session-recall-pointer';
+    deletePage(root, 'deploy.md');
+    writePage(root, wikiPage('pointer.md', `Deploy ${SECRET}`, 'Deploy notes in full.'));
+    try {
+      const pointer = await runRecall({ root, utilityRoot: root, sessionId: pointerSession, prompt: PAST_PROMPT, env: ON, now: Date.now() });
+      expect(pointer.context).toContain('Pamięć może zawierać');
+      expect(pointer.context).not.toContain(SECRET);
+    } finally {
+      if (savedIndex === undefined) delete process.env.OMC_MEMORY_INDEX;
+      else process.env.OMC_MEMORY_INDEX = savedIndex;
+    }
+  });
+
+  it('masks the candidate text before the hint preview is cut at 500 and masks the hint sentence', async () => {
+    await storeSecrets([['DEPLOY', SECRET]]);
+    writePage(root, wikiPage('deploy.md', 'Deploy', 'Deploy notes in full.', {
+      recall: true,
+      recall_summary: `Deploy ${'x'.repeat(490)}${SECRET} end`,
+    }));
+    await runRecall({ root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT, env: ON, now: Date.now() });
+    writePage(root, wikiPage('deploy.md', 'Deploy', 'Deploy notes in full.', {
+      recall: true,
+      recall_summary: `Deploy ${'x'.repeat(490)}${SECRET} changed`,
+    }));
+    let body = '';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      body = String(init?.body ?? '');
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ changes: true, sentence: `Remember ${SECRET}` }) } }] }));
+    });
+    try {
+      const second = await runRecall({
+        root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT,
+        env: { ...ON, OMC_MEMORY_JUDGE_URL: 'http://127.0.0.1:9/judge' }, now: Date.now() + 1,
+      });
+      expect(body).not.toContain(SECRET.slice(0, 4));
+      expect(second.context).not.toContain(SECRET);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('sends and writes no memory text when the secret store cannot be read', async () => {
+    const omcHome = path.join(home, 'omc-broken-recall');
+    process.env.OMC_HOME = omcHome;
+    process.env.OMC_ENABLE_TOOLS = 'secrets';
+    const dir = secretsDir(process.env);
+    await fsp.mkdir(dir, { recursive: true });
+    await fsp.writeFile(path.join(dir, 'store.json'), '{not json');
+    writePage(root, deployPage());
+    writeState(root, SESSION, {
+      ...emptyState(),
+      turn: 1,
+      injected: { 'wiki:deploy': { turn: 1, sha256: 'x', preview: 'Deploy recorded earlier' } },
+    });
+    const result = await runRecall({ root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT, env: ON, now: Date.now() });
+    expect(result.context).toBeNull();
+    expect(preCompactText(root, SESSION)).toBe('');
+  });
+
+  it('leaves a deleted or withdrawn page out of the pre-compaction list', async () => {
+    writePage(root, deployPage());
+    await runRecall({ root, utilityRoot: root, sessionId: SESSION, prompt: PAST_PROMPT, env: ON, now: Date.now() });
+    expect(preCompactText(root, SESSION)).toContain('wiki:deploy');
+    deletePage(root, 'deploy.md');
+    expect(preCompactText(root, SESSION)).not.toContain('wiki:deploy');
+    writePage(root, wikiPage('deploy.md', 'Deploy', 'Deploy notes in full.', {
+      recall: true,
+      recall_summary: 'Deploy tylko w czwartek po 14:00',
+      lifecycle: 'withdrawn',
+    }));
+    expect(preCompactText(root, SESSION)).not.toContain('wiki:deploy');
+  });
+});
+
 function projectMemory(overrides: Record<string, unknown>) {
   return {
     version: '1.0.0',

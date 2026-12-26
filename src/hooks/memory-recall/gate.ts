@@ -275,6 +275,14 @@ export function redactSecrets(text: string): string {
   return redactRanges(text, patternRanges(text));
 }
 
+/** Memory text with stored secret literals and credential patterns masked, before any preview cut or write. */
+export function maskMemoryText(text: string, literals: readonly string[]): string {
+  const ranges: SecretRange[] = patternRanges(text);
+  for (const [start, end] of secretLiteralParts(text, literals)) ranges.push({ start, end, literal: true });
+  for (const [start, end] of highConfidenceSecretParts(text)) ranges.push({ start, end, literal: false });
+  return redactRanges(text, ranges);
+}
+
 /**
  * The query sent to search and to the judge: no code blocks, no secrets, at most 512 code points.
  * Secret spans come from two passes over the scanned text, then are merged and each is replaced once. Pass one: the redaction

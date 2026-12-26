@@ -436,6 +436,27 @@ describe('memory capture from user messages (OMC_MEMORY_CAPTURE=1)', () => {
     expect(readInbox(project)).toEqual([]);
   });
 
+  it('keeps no candidate whose line holds a curl credential from the high-confidence profile', async () => {
+    storeSecret(false, 'unused-9137');
+    writeTranscript(transcript, [
+      userLine('Remember: the deploy command is curl -u alice:violet-meadow https://example.invalid'),
+      userLine('Remember: deploy only on Thursday'),
+    ]);
+    expect((await capture()).added).toBe(1);
+    expect(readInbox(project).map(row => row.text)).toEqual(['Remember: deploy only on Thursday']);
+  });
+
+  it('keeps no candidate that overlaps one of overlapping stored secrets across lines', async () => {
+    storeSecret(false, 'prefixSHARED');
+    setSecret(secretsDir(process.env), { name: 'SECOND', value: 'SHARED\nRemember violet meadow' });
+    writeTranscript(transcript, [
+      userLine('prefixSHARED\nRemember violet meadow'),
+      userLine('Remember: deploy only on Thursday'),
+    ]);
+    expect((await capture()).added).toBe(1);
+    expect(readInbox(project).map(row => row.text)).toEqual(['Remember: deploy only on Thursday']);
+  });
+
   it('writes nothing and moves no offset while the secret store cannot be read', async () => {
     const dir = storeSecret(true);
     writeTranscript(transcript, [userLine('zapamiętaj: deploy tylko w czwartek')]);
