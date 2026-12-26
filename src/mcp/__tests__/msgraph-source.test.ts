@@ -284,8 +284,9 @@ describe('msgraph source, end to end on fakes', () => {
     };
     expect(await postBody(port, reminder)).toBe(202);
     await waitFor(() => received.length === 2);
-    // Acknowledge the lifecycle event: the persistent channel store drops a repeated id while it is still pending.
-    const ack = await client.callTool({ name: 'channel_ack', arguments: { event_id: 'msgraph:lc-2' } });
+    // Acknowledge the first lifecycle event under the id it was sent with: the id carries the run and the attempt, not Graph's id.
+    const firstEventId = (received[0].params as { meta: Record<string, string> }).meta.event_id;
+    const ack = await client.callTool({ name: 'channel_ack', arguments: { event_id: firstEventId } });
     expect(JSON.stringify(ack)).toContain('acknowledged');
     // The renewal failed with 503 and its id was forgotten, so Graph's next reminder is not a repeat.
     expect(await postBody(port, reminder)).toBe(202);
@@ -294,7 +295,6 @@ describe('msgraph source, end to end on fakes', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     expect(received).toHaveLength(3);
     const events = received.map((notification) => notification.params as { content: string; meta: Record<string, string> });
-    // The reminder after the transient failure is a new delivery with its own id, so the session takes it.
     // The reminder after the transient failure is a new delivery with its own id, so the session takes it.
     expect(events.map((event) => event.meta.event_id)).toEqual([
       expect.stringMatching(/^msgraph:lc-2:[0-9a-f-]{36}:1$/),
