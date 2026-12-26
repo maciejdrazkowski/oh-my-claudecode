@@ -198,7 +198,10 @@ describe('omc pr command', () => {
     log.mockClear();
     expect(prBindCommand('123', { session: 'S1', cwd: root, gh })).toBe(0);
     expect(log.mock.calls.join('\n')).toContain('already bound');
-    expect(gh).toHaveBeenCalledTimes(1);
+    // gh resolves on every bind (see bindPullRequest in features/session-pr/bind.ts), so each command calls it once.
+    expect(gh).toHaveBeenCalledTimes(2);
+    const file = JSON.parse(readFileSync(bindingFile('S1'), 'utf-8')) as { bindings: unknown[] };
+    expect(file.bindings).toHaveLength(1);
   });
 
   it('exits 1 and writes nothing when gh fails', () => {

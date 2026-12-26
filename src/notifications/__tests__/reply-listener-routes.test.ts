@@ -1073,31 +1073,42 @@ describe("durable chat rows in the reply listener", () => {
     expect(counts()).toEqual({ ...before, done: before.done + 1 });
   });
 
-  it("settles a command at once, and types nothing for it", async () => {
+  it("settles a command at once, types nothing for it, and applies the mode it names", async () => {
     const config = configFor(slackRoutes("D5", "%84", "mention"));
     const state = daemonState();
     const before = counts();
-    enqueueSlack("d-5", "/activation always", "D5");
+    // Message ids are unique across this file (see the context test below).
+    enqueueSlack("d-5b", "/activation always", "D5");
 
     await drainIngressQueue(config, state, rateLimiter);
     await deliverRoutedMessages(config, state, rateLimiter);
 
     expect(injectionsTo("%84")).toHaveLength(0);
     expect(counts()).toEqual({ ...before, done: before.done + 1 });
+
+    // The mode is now "always": a text without a mention is injected alone. In "mention" it would wait as context.
+    enqueueSlack("d-5c", "after the command", "D5");
+    await drainIngressQueue(config, state, rateLimiter);
+    await deliverRoutedMessages(config, state, rateLimiter);
+
+    expect(injectionsTo("%84")).toHaveLength(1);
+    expect(injectionsTo("%84")[0][1]).toContain("after the command");
+    expect(counts()).toEqual({ ...before, done: before.done + 2 });
   });
 
   it("keeps a context message held until a mention types it, and settles both rows then", async () => {
     const config = configFor(slackRoutes("D6", "%85", "mention"));
     const state = daemonState();
     const before = counts();
-    enqueueSlack("d-6a", "context a", "D6");
+    // Message ids are unique across this file: the adapter deduper keeps an id for 20 minutes and is not reset between tests.
+    enqueueSlack("d-6d", "context a", "D6");
 
     await drainIngressQueue(config, state, rateLimiter);
     await deliverRoutedMessages(config, state, rateLimiter);
     expect(injectionsTo("%85")).toHaveLength(0);
     expect(counts()).toEqual({ ...before, pending: before.pending + 1 });
 
-    enqueueSlack("d-6b", "omc status", "D6");
+    enqueueSlack("d-6e", "omc status", "D6");
     await drainIngressQueue(config, state, rateLimiter);
     await deliverRoutedMessages(config, state, rateLimiter);
 
