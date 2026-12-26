@@ -43,6 +43,7 @@ import { ctxCompressTool, ctxStatsTool } from './compress-tools.js';
 import { outputFetchTool } from './output-tools.js';
 import { sshFileTools } from './ssh-file-tools.js';
 import { conflictTools } from './conflict-tools.js';
+import { roomTools } from './room-tools.js';
 import { jqTools } from './jq-tools.js';
 import { memTools } from './mem-tools.js';
 import { sandboxTools } from './sandbox/sandbox-tools.js';
@@ -61,6 +62,7 @@ import { visionTools } from './vision/index.js';
 
 /** The environment the registry reads: passed in, so tests do not change process.env. */
 export type OptInEnv = Record<string, string | undefined>;
+
 
 /**
  * Tools of the enabled opt-in groups, each tagged with its category. With the default environment the list is empty.
@@ -143,6 +145,9 @@ export function buildOptInTools(env: OptInEnv = process.env): ToolDef[] {
       : []),
     ...(isToolGroupEnabled(TOOL_CATEGORIES.CONFLICT, env.OMC_ENABLE_TOOLS, env.OMC_DISABLE_TOOLS)
       ? tagCategory(conflictTools as unknown as ToolDef[], TOOL_CATEGORIES.CONFLICT)
+      : []),
+    ...(isToolGroupEnabled(TOOL_CATEGORIES.CHANNELS, env.OMC_ENABLE_TOOLS, env.OMC_DISABLE_TOOLS)
+      ? tagCategory(roomTools, TOOL_CATEGORIES.CHANNELS)
       : []),
     ...(isToolGroupEnabled(TOOL_CATEGORIES.JQ, env.OMC_ENABLE_TOOLS, env.OMC_DISABLE_TOOLS)
       ? tagCategory(jqTools, TOOL_CATEGORIES.JQ) : []),

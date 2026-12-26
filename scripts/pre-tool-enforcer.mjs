@@ -19,7 +19,7 @@ import { offRecordMarkedSync, offRecordSwitchOn } from './lib/off-record-gate.mj
 import { privatePathEntries, privatePathMask } from './lib/jev-private-paths.mjs';
 import { downscaledReadInput, isDownscaleCandidate } from './lib/png-resize.mjs';
 import { walkKernelPath, WRITE_PATH_FIELDS as PLAN_WRITE_PATH_FIELDS, WRITE_TOOLS as PLAN_WRITE_TOOLS } from './lib/kernel-path.mjs';
-import { CONFLICT_WRITE_TOOL, PATCH_UNDO_TOOL, PATCH_WRITE_TOOL, patchTargetsOf, patchWriterRoot } from './lib/patch-targets.mjs';
+import { CONFLICT_WRITE_TOOL, OFFLOAD_WRITE_TOOL, offloadTargetsOf, offloadWriteRoot, PATCH_UNDO_TOOL, PATCH_WRITE_TOOL, patchTargetsOf, patchWriterRoot } from './lib/patch-targets.mjs';
 import { carefulLabel, freezeVerdict, guardOmcRoot, readGuardState } from './lib/session-guard.mjs';
 import { renewCacheOccupancy } from './lib/cache-occupancy.mjs';
 import { planDirectories } from './lib/plan-reminder.mjs';
@@ -3453,9 +3453,10 @@ const wholeTexts = [];
 // plan-write-guard.jsonl in OMC_JEV_LOG_DIR or <state dir>/jev, with decision allow or deny; a call without agent_type or
 // with another agent_type adds one row with decision allow and a reason.
 
-/** Every write tool the guards below check: the built-in writers, edit_file, the patch and text tools, and conflict_resolve of the opt-in groups. */
+/** Every write tool the guards below check: the built-in writers, edit_file, the patch and text tools, and conflict_resolve and offload_task of the opt-in groups. */
 function isWriteTool(toolName) {
-  return PLAN_WRITE_TOOLS.has(toolName) || isEditFileTool(toolName) || PATCH_WRITE_TOOL.test(toolName) || CONFLICT_WRITE_TOOL.test(toolName);
+  return PLAN_WRITE_TOOLS.has(toolName) || isEditFileTool(toolName) || PATCH_WRITE_TOOL.test(toolName) || CONFLICT_WRITE_TOOL.test(toolName)
+    || OFFLOAD_WRITE_TOOL.test(toolName);
 }
 const PLAN_WRITE_DIR = join('.omc', 'plans');
 const PLAN_WRITE_EXT = '.md';
@@ -3556,6 +3557,7 @@ function callCwd(data, directory) {
 
 function writeGuardCwd(toolName, data, directory) {
   const cwd = callCwd(data, directory);
+  if (OFFLOAD_WRITE_TOOL.test(toolName)) return offloadWriteRoot(cwd);
   return PATCH_WRITE_TOOL.test(toolName) || isEditFileTool(toolName) ? patchWriterRoot(cwd) : cwd;
 }
 
@@ -3850,7 +3852,11 @@ function patchWriteTargets(data) {
 // Every path a write tool call names: its path fields (planWriteTargets), the files of its patch text (patchWriteTargets) and
 // the files of its edit_file sections (editWriteTargets).
 function writeToolTargets(toolName, data) {
-  return [...planWriteTargets(data), ...patchWriteTargets(data), ...editWriteTargets(toolName, data)];
+  return [...planWriteTargets(data), ...patchWriteTargets(data), ...editWriteTargets(toolName, data), ...offloadWriteTargets(toolName, data)];
+}
+
+function offloadWriteTargets(toolName, data) {
+  return OFFLOAD_WRITE_TOOL.test(toolName) ? [data.tool_input, data.toolInput].flatMap(offloadTargetsOf) : [];
 }
 
 function editWriteTargets(toolName, data) {
@@ -3899,14 +3905,20 @@ async function evaluateTddGuard(toolName, data, directory, stateRoot) {
       return null;
     }
     const toolInput = data.tool_input ?? data.toolInput;
-    if (toolName !== 'Bash' && !isTddWriteCall(toolName, toolInput)) return null;
+    // offload_task with a target writes one file, so it is judged like a Write of that file. Only this gate reads it: the PostToolUse
+    // hooks do not count it as a test edit.
+    const [offloadTarget] = OFFLOAD_WRITE_TOOL.test(toolName) ? offloadTargetsOf(toolInput) : [];
+    if (toolName !== 'Bash' && offloadTarget === undefined && !isTddWriteCall(toolName, toolInput)) return null;
     const cwd = typeof data.cwd === 'string' && data.cwd !== '' ? data.cwd : directory;
+    const [writeTool, writeData] = offloadTarget === undefined
+      ? [toolName, data]
+      : ['Write', { tool_input: { file_path: resolve(offloadWriteRoot(cwd), offloadTarget) } }];
     const { rules, error: rulesError } = readTddRules(rulesRoot);
     if (rulesError !== null) appendGuardLogRow(data, toolName, stateDir, 'tdd-guard', { decision: 'rules-default', reason: rulesError });
     // A Bash command names every path its write targets name (the unread ones pass); a write call names its files (tddWriteTargets).
     const sources = toolName === 'Bash'
       ? bashWriteRels((data.toolInput || data.tool_input || {}).command, cwd).filter((rel) => isGuardedSource(rel, rules))
-      : tddWriteTargets(toolName, data, cwd).filter((rel) => isGuardedWrite(toolName, rel, tddProjectRoot(cwd), rules));
+      : tddWriteTargets(writeTool, writeData, cwd).filter((rel) => isGuardedWrite(writeTool, rel, tddProjectRoot(cwd), rules));
     if (sources.length === 0) return null;
     // The state decides for the call, whatever its targets. The model check (OMC_TDD_GUARD_MODEL=1, loaded only while it is on) is asked
     // once for the call, with every guarded path in its prompt: one claude call per target would outlast the hook's time limit.
@@ -4254,7 +4266,7 @@ function evaluateAcpRunGuard(toolName, data, stateDir) {
 
 // The egress tools an off-record session refuses (docs/JEV.md, "Off-record sessions"). An MCP tool name is mcp__<server>__<tool>:
 // the tool is the part after the last "__". Hindsight has three tools, all with the hindsight_ prefix.
-const OFF_RECORD_EGRESS_TOOLS = new Set(['telegram_send_file', 'artifact_publish', 'semantic_search', 'acp_run', 'effect_commit', 'generate_image', 'x_read', 'video_generate', 'music_generate', 'remote_task']);
+const OFF_RECORD_EGRESS_TOOLS = new Set(['telegram_send_file', 'message_channel', 'room_send', 'artifact_publish', 'semantic_search', 'external_memory_search', 'acp_run', 'effect_commit', 'generate_image', 'x_read', 'video_generate', 'music_generate', 'remote_task']);
 function offRecordEgressToolName(toolName) {
   const name = String(toolName || '');
   return name.startsWith('mcp__') ? name.slice(name.lastIndexOf('__') + 2) : name;
@@ -5275,6 +5287,7 @@ async function main() {
     if (toolName === 'AskUserQuestion') {
       try {
         const questions = (data.toolInput || data.tool_input || {}).questions || [];
+        // The entry is a file: writeDeckEntry masks credential patterns and the stored secret literals in the question text.
         writeDeckEntry({
           sessionId: data.session_id || data.sessionId || '',
           kind: 'question',

@@ -121,7 +121,10 @@ function originalStorage({ stateRoot, session, dryRun = false }) {
   };
 }
 
-const originalDir = (stateRoot, session) => join(stateRoot, 'state', 'compress', safeSegment(session));
+/** The directory of one session's compression files: the stored originals and the pressure count. */
+export function compressSessionDir(stateRoot, session) {
+  return join(stateRoot, 'state', 'compress', safeSegment(session));
+}
 
 // The directory of the originals ignores its own files, so `git add -A` in a project does not take them.
 function writeGitignore(root) {
@@ -135,7 +138,7 @@ function writeGitignore(root) {
 
 /** The path that storeOriginal gives a text, computed without writing it. */
 export function originalPath(stateRoot, session, text) {
-  return join(originalDir(stateRoot, session), `${sha256(text).slice(0, 12)}.txt`);
+  return join(compressSessionDir(stateRoot, session), `${sha256(text).slice(0, 12)}.txt`);
 }
 
 /**
@@ -145,7 +148,7 @@ export function originalPath(stateRoot, session, text) {
 export function storeOriginal(stateRoot, session, text) {
   if (Buffer.byteLength(text, 'utf8') > ORIGINAL_MAX_BYTES) throw new Error('the original is over the stored size limit');
   const sha12 = sha256(text).slice(0, 12);
-  const dir = originalDir(stateRoot, session);
+  const dir = compressSessionDir(stateRoot, session);
   writeGitignore(join(stateRoot, 'state', 'compress'));
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, `${sha12}.txt`);
