@@ -49,6 +49,8 @@ export function renderCallCounts(
   skillUsages: number,
   format: CallCountsFormat = 'auto',
   labels: Pick<HudLabels, 'tool' | 'agent' | 'skill'> = DEFAULT_HUD_LABELS,
+  advisorCalls: number = 0, // omc-lokalne: two extra counters (advisor from the transcript, consultant from the GLM journals)
+  consultantCalls: number = 0, // omc-lokalne
 ): string | null {
   const parts: string[] = [];
   const icons = getIcons(format, labels);
@@ -62,6 +64,14 @@ export function renderCallCounts(
   if (skillUsages > 0) {
     parts.push(`${icons.skill}${skillUsages}`);
   }
+  // omc-lokalne: advisor and consultant segments are always ASCII text (multi-byte emoji break the terminal layout); shown only
+  // when > 0, so with zero counts the output is byte-identical to upstream; appended at the end of parts.
+  if (advisorCalls > 0) { // omc-lokalne
+    parts.push(`doradca ${advisorCalls}`); // omc-lokalne
+  } // omc-lokalne
+  if (consultantCalls > 0) { // omc-lokalne
+    parts.push(`konsultant ${consultantCalls}`); // omc-lokalne
+  } // omc-lokalne
 
   return parts.length > 0 ? parts.join(' ') : null;
 }

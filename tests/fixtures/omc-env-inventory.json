@@ -478,6 +478,10 @@
       "class": "internal"
     },
     {
+      "name": "OMC_DORADCA_ZDARZENIA_PLIK",
+      "class": "internal"
+    },
+    {
       "name": "OMC_EFFECT_ACCEPT",
       "class": "public"
     },
@@ -812,6 +816,14 @@
     {
       "name": "OMC_HUB_SECRET",
       "class": "public"
+    },
+    {
+      "name": "OMC_HUD_DORADCA",
+      "class": "internal"
+    },
+    {
+      "name": "OMC_HUD_KONSULTANT",
+      "class": "internal"
     },
     {
       "name": "OMC_HUD_UNBUILT_VERSION",

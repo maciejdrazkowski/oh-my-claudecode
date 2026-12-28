@@ -273,7 +273,7 @@ const delimiterLooksReal = (h) => h.quoted || /^[A-Za-z_][A-Za-z0-9_]*$/.test(h.
 // All checks for one Bash command. Returns { decision: 'allow' | 'deny', reason, context, checks, length, syntax }.
 // timeoutMs: limit of bash -n; the hook passes syntaxTimeoutMs(env) (OMC_SHELL_SYNTAX_TIMEOUT_MS, default 1 s).
 // devNullProbe: replaces the lstat probe of /dev/null that the repair recipe of the /dev guard consults.
-export function checkBashCommand(command, { platform = process.platform, env = process.env, syntax = true, bashPath, timeoutMs = SYNTAX_TIMEOUT_MS, devNullProbe, cwd } = {}) {
+export function checkBashCommand(command, { platform = process.platform, env = process.env, syntax = true, bashPath, timeoutMs = SYNTAX_TIMEOUT_MS, devNullProbe, cwd, devGuard = true } = {}) { // omc-lokalne: devGuard false skips the /dev guard (second pass after the owner consent)
   const text = String(command ?? '');
   const win = platform === 'win32';
   const checks = [];
@@ -298,7 +298,7 @@ export function checkBashCommand(command, { platform = process.platform, env = p
 
   if (!denials.length) {
     const tokenized = tokenizeBash(halved);
-    const dev = checkBashDevPath(text, tokenized, { platform, devNullProbe, cwd });
+    const dev = devGuard ? checkBashDevPath(text, tokenized, { platform, devNullProbe, cwd }) : { checks: [], denial: '' }; // omc-lokalne
     checks.push(...dev.checks);
     if (dev.denial) denials.push(dev.denial);
     if (win && !denials.length) { // one denial at a time, as without the /dev guard
@@ -944,21 +944,22 @@ function pairParts(source) {
 const excerptForLog = (text) => maskSecrets(text).slice(0, EXCERPT_CHARS);
 
 // The hook entry point: checks for a Bash, Monitor or PowerShell call (data = hook input), one checks.jsonl row. Returns the verdict.
-export function runShellChecks(toolName, data, { platform = process.platform, env = process.env, logDir } = {}) {
+export function runShellChecks(toolName, data, { platform = process.platform, env = process.env, logDir, afterConsent = false } = {}) { // omc-lokalne: afterConsent, see below
   const started = process.hrtime.bigint();
   if (isDevFileTool(toolName)) { // the /dev guard for the file writers: a row only for a denial or a failure of the guard, so checks.jsonl keeps one row per shell command
-    const fileVerdict = checkDevFileTool(toolName, data);
+    // omc-lokalne: after the owner consented to the /dev denial the guard has nothing more to say; one row says that the call passed on a consent.
+    const fileVerdict = afterConsent ? { decision: 'allow', reason: '', context: '', checks: ['dev-path'] } : checkDevFileTool(toolName, data);
     if (fileVerdict.checks.length) {
       let target = '';
       try { const fileInput = data?.tool_input || data?.toolInput || {}; target = String(fileInput.file_path ?? fileInput.notebook_path ?? ''); } catch { /* the verdict already says so */ }
-      appendShellLog('checks.jsonl', { ts: new Date().toISOString(), point: 'shell-check', ...logContextOf(data || {}), tool_name: toolName, platform, decision: fileVerdict.decision, checks: fileVerdict.checks, durationMs: Math.round(Number(process.hrtime.bigint() - started) / 1e5) / 10, ...(fileVerdict.decision === 'deny' ? { reason: excerptForLog(fileVerdict.reason), command: excerptForLog(target) } : {}) }, { env, logDir });
+      appendShellLog('checks.jsonl', { ts: new Date().toISOString(), point: 'shell-check', ...logContextOf(data || {}), tool_name: toolName, platform, decision: afterConsent ? 'consent' : fileVerdict.decision, checks: fileVerdict.checks, durationMs: Math.round(Number(process.hrtime.bigint() - started) / 1e5) / 10, ...(fileVerdict.decision === 'deny' ? { reason: excerptForLog(fileVerdict.reason), command: excerptForLog(target) } : {}) }, { env, logDir });
     }
-    return fileVerdict;
+    return afterConsent ? { ...fileVerdict, checks: [] } : fileVerdict; // omc-lokalne: the verdict of the second pass names no check
   }
   const input = data?.tool_input || data?.toolInput || {};
   const command = typeof input.command === 'string' ? input.command : '';
   if (!command) return { decision: 'allow', reason: '', context: '', checks: [] };
-  const verdict = toolName === 'PowerShell' ? checkPowerShellCommand(command, { platform }) : checkBashCommand(command, { platform, env, timeoutMs: syntaxTimeoutMs(env), cwd: data?.cwd });
+  const verdict = toolName === 'PowerShell' ? checkPowerShellCommand(command, { platform }) : checkBashCommand(command, { platform, env, timeoutMs: syntaxTimeoutMs(env), cwd: data?.cwd, devGuard: !afterConsent }); // omc-lokalne
   const durationMs = Math.round(Number(process.hrtime.bigint() - started) / 1e5) / 10;
   const row = {
     ts: new Date().toISOString(),
@@ -966,8 +967,8 @@ export function runShellChecks(toolName, data, { platform = process.platform, en
     ...logContextOf(data || {}),
     tool_name: toolName,
     platform,
-    decision: verdict.decision === 'deny' ? 'deny' : verdict.context ? 'warn' : 'allow',
-    checks: verdict.checks,
+    decision: verdict.decision === 'deny' ? 'deny' : afterConsent ? 'consent' : verdict.context ? 'warn' : 'allow',
+    checks: afterConsent && verdict.decision !== 'deny' ? ['dev-path', ...verdict.checks] : verdict.checks, // omc-lokalne: a pass on the consent names the check it passed
     chars: command.length,
     durationMs,
   };

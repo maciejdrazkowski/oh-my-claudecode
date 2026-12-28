@@ -5,7 +5,7 @@
 
 import { mkdtempSync, realpathSync, rmSync } from "fs";
 import { tmpdir } from "os";
-import { join } from "path";
+import { join, resolve } from "path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { sealGraphDescriptor } from "../../descriptor.js";
@@ -15,17 +15,23 @@ import type { GraphDescriptorInput } from "../../types.js";
 import { executableNode, loopDescriptor } from "../fixtures.js";
 
 const SWITCH = "OMC_GRAPH_OUTPUT_ROUTE";
+const RUN_DIR = "GRAPH_RUN_DIR"; // omc-lokalne: run directory exported for command steps while the switch is on
 const tempDirs: string[] = [];
 let savedSwitch: string | undefined;
+let savedRunDir: string | undefined; // omc-lokalne
 
 beforeEach(() => {
   savedSwitch = process.env[SWITCH];
+  savedRunDir = process.env[RUN_DIR]; // omc-lokalne
   delete process.env[SWITCH];
+  delete process.env[RUN_DIR]; // omc-lokalne
 });
 
 afterEach(() => {
   if (savedSwitch === undefined) delete process.env[SWITCH];
   else process.env[SWITCH] = savedSwitch;
+  if (savedRunDir === undefined) delete process.env[RUN_DIR]; // omc-lokalne
+  else process.env[RUN_DIR] = savedRunDir; // omc-lokalne
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop() as string, { recursive: true, force: true });
   }
@@ -131,5 +137,18 @@ describe("OMC_GRAPH_OUTPUT_ROUTE", () => {
     process.env[SWITCH] = "on";
     const executor = new RoutingExecutor(["exit 0; stdout tail: ROUTE: nowhere"]);
     await expect(runLoop(makeRunsRoot(), executor)).rejects.toThrow(/requires a declared route/);
+  });
+
+  it("exports GRAPH_RUN_DIR only while the switch is on", async () => {
+    await expect(
+      runLoop(makeRunsRoot(), new RoutingExecutor(["exit 0; stdout tail: ROUTE: success"])),
+    ).rejects.toThrow(/requires a declared route/);
+    expect(process.env[RUN_DIR]).toBeUndefined();
+
+    process.env[SWITCH] = "on";
+    const { sealed } = await runLoop(makeRunsRoot(), new RoutingExecutor(["exit 0; stdout tail: ROUTE: success"]));
+    expect(process.env[RUN_DIR]).toBeDefined();
+    expect(process.env[RUN_DIR]).toBe(resolve(process.env[RUN_DIR] as string));
+    expect(process.env[RUN_DIR]!.endsWith(sealed.run_id)).toBe(true);
   });
 });

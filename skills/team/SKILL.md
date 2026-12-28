@@ -77,6 +77,10 @@ Each pipeline stage uses **specialized agents** -- not just executors. The lead 
 3. **Cost mode affects model tier.** In downgrade: `opus` agents to `sonnet`, `sonnet` to `haiku` where quality permits. `team-verify` always uses at least `sonnet`.
 4. **Risk level escalates review.** Security-sensitive or >20 file changes must include `security-reviewer` + `code-reviewer` (opus) in `team-verify`.
 
+### GLM executors (omc-team-glm)
+
+See `reference.md`, section `GLM executors (omc-team-glm)`.
+
 ### Stage Entry/Exit Criteria
 
 - **team-plan**
