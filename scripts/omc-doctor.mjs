@@ -1363,10 +1363,10 @@ const protectionOf = (dir, versions, foldCase = false) => {
         isHeld = false;
       }
     });
-  // omc-lokalne: a version directory with the .omc-lokalne/ copy is patched in place: it is protected and counts as pinned, so no command moves it aside.
+  // omc-lokalne: a version directory with the .omc-lokalne/ copy is patched in place: it is protected, so no command moves it aside; it counts as pinned only when the registry pins a version.
   const patched = versions.filter((name) => { try { return !!fs.lstatSync(path.join(dir, name, '.omc-lokalne')); } catch { return false; } }); // omc-lokalne
   const withPatched = (list) => versions.filter((name) => patched.includes(name) || list.includes(name)); // omc-lokalne
-  return { unreadable, reason: registry.unreadable ? registry.reason : unmapped, noIdentity, pinned: withPatched(pinned), kept: withPatched(kept) }; // omc-lokalne
+  return { unreadable, reason: registry.unreadable ? registry.reason : unmapped, noIdentity, pinned: pinned.length ? withPatched(pinned) : pinned, kept: withPatched(kept) }; // omc-lokalne
 };
 
 // == backup destination ==
