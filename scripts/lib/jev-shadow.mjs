@@ -36,9 +36,10 @@ import {
   resolveJevTimeoutMs,
   rotateJevLog,
 } from "../jev-resolve.mjs";
-import { privatePathMask } from "./jev-private-paths.mjs";
+import { PRIVATE_PATH_MARKER, privatePathMask } from "./jev-private-paths.mjs"; // omc-lokalne: PRIVATE_PATH_MARKER
 import { noulProbability } from "./jev-answers.mjs";
 import { offRecordMarkedSync } from "./off-record-gate.mjs";
+import { SECRET_PATH } from "./jev-state-mask.mjs"; // omc-lokalne: secret path test for the cwd of the log context
 
 const SWEEP_THROTTLE_MS = 60 * 60 * 1000; // 1 hour
 const ACTIVE_RESOLVER_TIMEOUT_BUFFER_MS = 500;
@@ -474,6 +475,12 @@ export function jevNoulOf(result, questionName) {
   return noulProbability(answer);
 }
 
+// omc-lokalne: a cwd that names a secret path never reaches the request file or a log row (upstream hides only the listed private paths there).
+const maskJevContext = (context) => { // omc-lokalne
+  if (typeof context?.cwd !== "string" || !SECRET_PATH.test(context.cwd)) return context; // omc-lokalne
+  return { ...context, cwd: PRIVATE_PATH_MARKER }; // omc-lokalne
+}; // omc-lokalne
+
 /**
  * Fire-and-record one script-side judgment.
  * - Shadow mode: fire-and-forget, returns undefined immediately
@@ -546,7 +553,7 @@ export function recordJevShadow({ point, state, questions, heuristic, permission
         permissionMode,
         spawnMode,
         ...(toolUseId ? { tool_use_id: toolUseId } : {}),
-        ...(logContext ? { context: logContext } : {}),
+        ...(logContext ? { context: maskJevContext(logContext) } : {}), // omc-lokalne: cwd masked
         ...(pointer
           ? {
               pointer: {
@@ -735,7 +742,7 @@ export async function setJevHookContext(data) {
     }
     // Store context for applied logging and log context (OMC_JEV_LOG_CONTEXT=1)
     if (logContext) {
-      hookLogContext = context;
+      hookLogContext = maskJevContext(context); // omc-lokalne: the cwd of every row of the log, not only of the request
     }
   }
   // Resolve log directory only when Jev can be requested or when OMC_JEV_LOG_DIR is explicitly set.
