@@ -37,7 +37,8 @@ function getIcons(format = 'auto', labels = DEFAULT_HUD_LABELS) {
  * @param agentInvocations - Total Task/proxy_Task calls seen in transcript
  * @param skillUsages - Total Skill/proxy_Skill calls seen in transcript
  */
-export function renderCallCounts(toolCalls, agentInvocations, skillUsages, format = 'auto', labels = DEFAULT_HUD_LABELS) {
+export function renderCallCounts(toolCalls, agentInvocations, skillUsages, format = 'auto', labels = DEFAULT_HUD_LABELS, advisorCalls = 0, // omc-lokalne: two extra counters (advisor from the transcript, consultant from the GLM journals)
+consultantCalls = 0) {
     const parts = [];
     const icons = getIcons(format, labels);
     if (toolCalls > 0) {
@@ -49,5 +50,13 @@ export function renderCallCounts(toolCalls, agentInvocations, skillUsages, forma
     if (skillUsages > 0) {
         parts.push(`${icons.skill}${skillUsages}`);
     }
+    // omc-lokalne: advisor and consultant segments are always ASCII text (multi-byte emoji break the terminal layout); shown only
+    // when > 0, so with zero counts the output is byte-identical to upstream; appended at the end of parts.
+    if (advisorCalls > 0) { // omc-lokalne
+        parts.push(`doradca ${advisorCalls}`); // omc-lokalne
+    } // omc-lokalne
+    if (consultantCalls > 0) { // omc-lokalne
+        parts.push(`konsultant ${consultantCalls}`); // omc-lokalne
+    } // omc-lokalne
     return parts.length > 0 ? parts.join(' ') : null;
 }

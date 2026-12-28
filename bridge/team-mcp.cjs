@@ -24306,7 +24306,7 @@ async function listTasks(teamName, cwd, deps) {
   tasks.sort((a, b) => Number(a.id) - Number(b.id));
   return tasks;
 }
-var import_crypto11, import_path34, import_promises12, logEventAppendFailure, logCompletionMarkerFailure, logTrackRecordFailure, TASK_CLAIM_LEASE_MS, TASK_LEASE_CAP_MS;
+var import_crypto11, import_path34, import_promises12, logEventAppendFailure, logCompletionMarkerFailure, logTrackRecordFailure, TASK_CLAIM_LEASE_MS, TASK_LEASE_CAP_MS, TASK_LEASE_QUOTA_WAIT_CAP_MS;
 var init_tasks = __esm({
   "src/team/state/tasks.ts"() {
     "use strict";
@@ -24327,6 +24327,7 @@ var init_tasks = __esm({
     );
     TASK_CLAIM_LEASE_MS = 15 * 60 * 1e3;
     TASK_LEASE_CAP_MS = 4 * 60 * 60 * 1e3;
+    TASK_LEASE_QUOTA_WAIT_CAP_MS = 168 * 60 * 60 * 1e3;
   }
 });
 

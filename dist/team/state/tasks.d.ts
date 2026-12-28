@@ -8,7 +8,8 @@ export declare const TASK_CLAIM_LEASE_MS: number;
 /**
  * Lease window for claim, renewal, and recovery adoption. OMC_TEAM_TASK_LEASE_MS
  * overrides the default; values that are not a positive number fall back to
- * TASK_CLAIM_LEASE_MS, and larger values are capped at 4 h.
+ * TASK_CLAIM_LEASE_MS, and larger values are capped at 4 h (168 h while
+ * OMC_PANEL_QUOTA_WAIT=1).
  */
 export declare function taskLeaseMs(): number;
 export interface TaskDependencyFields {

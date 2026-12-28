@@ -21367,7 +21367,8 @@ var init_task_recovery_checkpoint = __esm({
 // src/team/state/tasks.ts
 function taskLeaseMs() {
   const ms = Number(String(process.env.OMC_TEAM_TASK_LEASE_MS ?? "").trim());
-  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, TASK_LEASE_CAP_MS) : TASK_CLAIM_LEASE_MS;
+  const cap = process.env.OMC_PANEL_QUOTA_WAIT === "1" ? TASK_LEASE_QUOTA_WAIT_CAP_MS : TASK_LEASE_CAP_MS;
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, cap) : TASK_CLAIM_LEASE_MS;
 }
 function validateTaskDependencies(fields, errorMessage = "invalid_task_dependencies") {
   const taskId = fields.id;
@@ -21762,7 +21763,7 @@ async function adoptRecoveryReservations(taskIds, workerName, proof, deps) {
   }
   return results;
 }
-var import_crypto11, import_path35, import_promises15, logEventAppendFailure, logCompletionMarkerFailure, logTrackRecordFailure, TASK_CLAIM_LEASE_MS, TASK_LEASE_CAP_MS;
+var import_crypto11, import_path35, import_promises15, logEventAppendFailure, logCompletionMarkerFailure, logTrackRecordFailure, TASK_CLAIM_LEASE_MS, TASK_LEASE_CAP_MS, TASK_LEASE_QUOTA_WAIT_CAP_MS;
 var init_tasks = __esm({
   "src/team/state/tasks.ts"() {
     "use strict";
@@ -21783,6 +21784,7 @@ var init_tasks = __esm({
     );
     TASK_CLAIM_LEASE_MS = 15 * 60 * 1e3;
     TASK_LEASE_CAP_MS = 4 * 60 * 60 * 1e3;
+    TASK_LEASE_QUOTA_WAIT_CAP_MS = 168 * 60 * 60 * 1e3;
   }
 });
 

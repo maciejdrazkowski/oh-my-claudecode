@@ -10,7 +10,7 @@
  * projection equals the live one bit-for-bit under canonicalJson equality,
  * including embedded request fingerprints.
  */
-import { join } from "path";
+import { join, resolve } from "path"; // omc-lokalne: resolve builds the absolute run directory
 import { GraphDescriptorValidationError, canonicalJson, parseSealedGraphDescriptor, } from "../descriptor.js";
 import { GraphSchedulerError, applyGateResult, applyHumanAnswer, applyHumanApproval, applyNodeResult, beginActivationAttempt, initializeGraphProjection, isGraphSucceeded, listReadyApprovalActivations, listReadyExecutableActivations, listReadyGateActivations, listReadyHumanAskActivations, listReadyJoinActivations, resolveJoin, } from "../scheduler.js";
 import { atomicWriteFileSync } from "../../lib/atomic-write.js";
@@ -515,6 +515,9 @@ export async function runGraph(sealed, options) {
     assertContainedFsSupported(process.platform);
     const runsRoot = options.runsRoot ?? join(process.cwd(), ...DEFAULT_RUNS_ROOT_SEGMENTS);
     const runId = sealed.run_id;
+    // omc-lokalne: run directory for the command steps (GRAPH_RUN_DIR), exported only at switch on; the glm steps read the run journal from it
+    if (outputRouteEnabled())
+        process.env.GRAPH_RUN_DIR = resolve(runsRoot, runId); // omc-lokalne: absolute run directory
     // Contained run dir (P1-3): validates run_id, rejects symlink escapes, and
     // creates the directory before any persistence component touches disk.
     const runDirHandle = resolveRunDirHandle(runsRoot, runId);

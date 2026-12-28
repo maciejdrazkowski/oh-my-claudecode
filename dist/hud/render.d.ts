@@ -4,6 +4,12 @@
  * Composes statusline output from render context.
  */
 import type { HudRenderContext, HudConfig } from "./types.js";
+declare module "./types.js" {
+    interface HudRenderContext {
+        advisorCallCount?: number;
+        consultantCallCount?: number;
+    }
+}
 /**
  * Truncate a single line to a maximum visual width, preserving ANSI escape codes.
  * When the visible content exceeds maxWidth columns, it is truncated with an ellipsis.

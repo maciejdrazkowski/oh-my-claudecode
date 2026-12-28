@@ -427,7 +427,8 @@ export async function render(context, config) {
     }
     const showCounts = enabledElements.showCallCounts ?? true;
     if (showCounts) {
-        const counts = renderCallCounts(context.toolCallCount, context.agentCallCount, context.skillCallCount, enabledElements.callCountsFormat ?? 'auto', hudLabels);
+        const counts = renderCallCounts(context.toolCallCount, context.agentCallCount, context.skillCallCount, enabledElements.callCountsFormat ?? 'auto', hudLabels, context.advisorCallCount, // omc-lokalne: two new arguments at the end (advisor, consultant)
+        context.consultantCallCount);
         if (counts)
             rendered.set("callCounts", counts);
     }

@@ -18,4 +18,5 @@ import type { CallCountsFormat, HudLabels } from '../types.js';
  * @param agentInvocations - Total Task/proxy_Task calls seen in transcript
  * @param skillUsages - Total Skill/proxy_Skill calls seen in transcript
  */
-export declare function renderCallCounts(toolCalls: number, agentInvocations: number, skillUsages: number, format?: CallCountsFormat, labels?: Pick<HudLabels, 'tool' | 'agent' | 'skill'>): string | null;
+export declare function renderCallCounts(toolCalls: number, agentInvocations: number, skillUsages: number, format?: CallCountsFormat, labels?: Pick<HudLabels, 'tool' | 'agent' | 'skill'>, advisorCalls?: number, // omc-lokalne: two extra counters (advisor from the transcript, consultant from the GLM journals)
+consultantCalls?: number): string | null;
