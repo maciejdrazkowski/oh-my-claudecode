@@ -68,7 +68,7 @@ var require_crash_log = __commonJS({
     "use strict";
     var { createHash: createHash171, randomBytes: randomBytes48 } = require("crypto");
     var fs29 = require("fs");
-    var { homedir: homedir62 } = require("os");
+    var { homedir: homedir63 } = require("os");
     var { basename: basename116, dirname: dirname265, join: join504 } = require("path");
     var FILE_NAME = "crashes.jsonl";
     var PRIVATE_DIR_MODE2 = 448;
@@ -83,7 +83,7 @@ var require_crash_log = __commonJS({
       return env2.OMC_CRASH_LOG === "1";
     }
     function crashLogDir2(env2 = process.env) {
-      return env2.OMC_CRASH_LOG_DIR || join504(homedir62(), ".omc", "state", "crash");
+      return env2.OMC_CRASH_LOG_DIR || join504(homedir63(), ".omc", "state", "crash");
     }
     function findPackageJson(start) {
       for (let dir = start; ; ) {
@@ -59187,7 +59187,7 @@ var require_profile = __commonJS({
   "scripts/provider/lib/profile.cjs"(exports2, module2) {
     "use strict";
     var { existsSync: existsSync379, readFileSync: readFileSync395 } = require("node:fs");
-    var { homedir: homedir62 } = require("node:os");
+    var { homedir: homedir63 } = require("node:os");
     var { isAbsolute: isAbsolute95, join: join504, resolve: resolve195 } = require("node:path");
     var { PROVIDER_CATALOG_ID, catalogEnabled, hasOneMillionMarker, limitsFor, loadModelCatalog, promptWindowOf, providerCatalogEntry, readPins, writePins } = require_model_catalog();
     var { normalizeMoa } = require_moa();
@@ -59750,14 +59750,14 @@ var require_profile = __commonJS({
     }
     function expandHome4(p) {
       if (typeof p !== "string") return p;
-      if (p === "~") return homedir62();
-      if (p.startsWith("~/")) return join504(homedir62(), p.slice(2));
+      if (p === "~") return homedir63();
+      if (p.startsWith("~/")) return join504(homedir63(), p.slice(2));
       return p;
     }
     function profilesFilePath(env2 = process.env) {
       const explicit = nonEmpty5(env2.OMC_PROVIDER_PROFILES_FILE);
       if (explicit) return resolve195(expandHome4(explicit));
-      const configHome = nonEmpty5(env2.XDG_CONFIG_HOME) ?? join504(nonEmpty5(env2.HOME) ?? homedir62(), ".config");
+      const configHome = nonEmpty5(env2.XDG_CONFIG_HOME) ?? join504(nonEmpty5(env2.HOME) ?? homedir63(), ".config");
       return join504(configHome, "claude-omc", "providers.jsonc");
     }
     function readDocument2(file2) {
@@ -60069,7 +60069,7 @@ var require_profile = __commonJS({
       const fromEnv = nonEmpty5(env2.OMC_PROVIDER_STATE_DIR);
       if (fromEnv) return resolve195(expandHome4(fromEnv));
       if (profile2.stateDir) return resolve195(expandHome4(profile2.stateDir));
-      return join504(homedir62(), ".omc", "state", "provider", profile2.name || "default");
+      return join504(homedir63(), ".omc", "state", "provider", profile2.name || "default");
     }
     function statePath3(profile2, env2, ...parts) {
       return join504(stateDirOf3(profile2, env2), ...parts);
@@ -60645,7 +60645,7 @@ var require_settings = __commonJS({
     "use strict";
     var { spawnSync: spawnSync58 } = require("node:child_process");
     var { accessSync: accessSync11, chmodSync: chmodSync39, closeSync: closeSync82, constants: constants20, existsSync: existsSync379, fstatSync: fstatSync41, lstatSync: lstatSync91, mkdirSync: mkdirSync246, openSync: openSync70, readFileSync: readFileSync395, readSync: readSync33, readdirSync: readdirSync147, realpathSync: realpathSync95, renameSync: renameSync77, statSync: statSync165, unlinkSync: unlinkSync72, writeFileSync: writeFileSync163 } = require("node:fs");
-    var { homedir: homedir62, userInfo: userInfo4 } = require("node:os");
+    var { homedir: homedir63, userInfo: userInfo4 } = require("node:os");
     var { basename: basename116, dirname: dirname265, isAbsolute: isAbsolute95, join: join504, resolve: resolve195, win32: win32Path3 } = require("node:path");
     var { ProfileError: ProfileError2, accountsOf, stateDirOf: stateDirOf3, WORKER_TOOLS, expandHome: expandHome4 } = require_profile();
     var { executorEnv, providerEnv } = require_env();
@@ -61396,7 +61396,7 @@ ${GIT_RULE}`);
     var escapeRegExp8 = (text18) => String(text18).replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
     function dirPatterns(dir) {
       const forms = [escapeRegExp8(dir)];
-      const home = (process.env.HOME || homedir62()).replace(/\/+$/, "");
+      const home = (process.env.HOME || homedir63()).replace(/\/+$/, "");
       if (home && dir.startsWith(`${home}/`)) {
         const rest = dir.slice(home.length);
         forms.push(escapeRegExp8(`~${rest}`), escapeRegExp8(`$HOME${rest}`), escapeRegExp8(`\${HOME}${rest}`));
@@ -61494,7 +61494,7 @@ var require_provider_bash_guard = __commonJS({
     "use strict";
     var nodePath = require("node:path");
     var { basename: basename116, dirname: dirname265, isAbsolute: isAbsolute95, join: join504, normalize: normalize18, resolve: resolve195 } = nodePath;
-    var { homedir: homedir62 } = require("node:os");
+    var { homedir: homedir63 } = require("node:os");
     var { lstatSync: lstatSync91, readdirSync: readdirSync147, readlinkSync: readlinkSync18, realpathSync: realpathSync95 } = require("node:fs");
     var { GUARD_BLOCKED } = require_profile();
     var { COMMAND_NAMES } = require_settings();
@@ -61543,7 +61543,7 @@ var require_provider_bash_guard = __commonJS({
       if (scope === "credentials" && env2.OMC_ACCOUNTS_STATE_DIR) {
         const dir = env2.OMC_ACCOUNTS_STATE_DIR;
         derived.push(ESCAPE_RE(dir));
-        const home = (env2.HOME || homedir62()).replace(/\/+$/, "");
+        const home = (env2.HOME || homedir63()).replace(/\/+$/, "");
         if (home && dir.startsWith(`${home}/`)) {
           const rest = dir.slice(home.length);
           derived.push(ESCAPE_RE(`~${rest}`), ESCAPE_RE(`$HOME${rest}`), ESCAPE_RE(`\${HOME}${rest}`));
@@ -61555,8 +61555,8 @@ var require_provider_bash_guard = __commonJS({
         ...list2(raw.protectedFiles, []).map((path29) => ({ path: realOf(path29), inside: false })),
         ...list2(raw.protectedDirs, []).map((path29) => ({ path: realOf(path29), inside: true })),
         ...env2.OMC_ACCOUNTS_STATE_DIR ? [{ path: realOf(env2.OMC_ACCOUNTS_STATE_DIR), inside: true }] : [],
-        ...protectedConfigDirs(env2, (env2.HOME || homedir62()).replace(/\/+$/, "")).map((dir) => ({ path: realOf(dir), inside: false })),
-        { path: realOf(join504((env2.HOME || homedir62()).replace(/\/+$/, ""), ".claude.json")), inside: false }
+        ...protectedConfigDirs(env2, (env2.HOME || homedir63()).replace(/\/+$/, "")).map((dir) => ({ path: realOf(dir), inside: false })),
+        { path: realOf(join504((env2.HOME || homedir63()).replace(/\/+$/, ""), ".claude.json")), inside: false }
       ] : [];
       const names2 = [...blocked].map(ESCAPE_RE).join("|");
       const launchers = [...blocked].filter((n) => COMMAND_NAMES.includes(n)).map(ESCAPE_RE).join("|");
@@ -63485,7 +63485,7 @@ var require_provider_bash_guard = __commonJS({
         return names2.filter(isSettingsName).filter((name) => lstatSync91(join504(dir, name)).isSymbolicLink()).map((name) => canonicalPath11(join504(dir, name)));
       });
     }
-    function writesSupervision(path29, home = homedir62()) {
+    function writesSupervision(path29, home = homedir63()) {
       try {
         const forms = pathForms(path29, home);
         const configDirs = protectedConfigDirs(process.env, home).map((dir) => resolve195(dir));
@@ -63493,20 +63493,20 @@ var require_provider_bash_guard = __commonJS({
         if (forms.some((p) => isSettingsName(basename116(p)) && dirs.includes(dirname265(p)))) return true;
         const linkedTargets = linkedSettingsTargets(configDirs);
         if (forms.some((p) => linkedTargets.includes(p))) return true;
-        const protectedDirs = [...configDirs.flatMap((dir) => [join504(dir, "hooks"), join504(dir, "plugins")]), join504(homedir62(), ".omc", "state", "jev")].flatMap(formsOf);
+        const protectedDirs = [...configDirs.flatMap((dir) => [join504(dir, "hooks"), join504(dir, "plugins")]), join504(homedir63(), ".omc", "state", "jev")].flatMap(formsOf);
         return forms.some((p) => protectedDirs.some((dir) => p === dir || p.startsWith(`${dir}/`)));
       } catch {
         return true;
       }
     }
-    function writesGit(path29, home = homedir62()) {
+    function writesGit(path29, home = homedir63()) {
       try {
         return pathForms(path29, home).some((p) => p.split("/").includes(".git"));
       } catch {
         return true;
       }
     }
-    function inExtraPaths(path29, config5, home = homedir62()) {
+    function inExtraPaths(path29, config5, home = homedir63()) {
       if (!config5.extraPaths.length) return false;
       try {
         const forms = pathForms(path29, home);
@@ -257023,7 +257023,7 @@ async function mainImpl(watchMode = false, skipInit = false) {
         }
         let total = 0;
         for (const stateDirName of ["golem", "jev"]) {
-          const journalPath3 = (0, import_path328.join)(process.env.HOME, ".omc", "state", stateDirName, "konsultacje.jsonl");
+          const journalPath3 = (0, import_path328.join)((0, import_os59.homedir)(), ".omc", "state", stateDirName, "konsultacje.jsonl");
           let buf;
           try {
             const size = (0, import_fs299.statSync)(journalPath3).size;
@@ -257178,7 +257178,7 @@ async function mainImpl(watchMode = false, skipInit = false) {
 function main(watchMode = false, skipInit = false) {
   return withWorktreePathRenderScope(() => mainImpl(watchMode, skipInit));
 }
-var import_fs299, import_promises58, import_path328, import_child_process102, import_url33, SAME_WINDOW_TOLERANCE_MS, lastSummarySpawnTimestamp, summaryProcessPid;
+var import_fs299, import_promises58, import_path328, import_os59, import_child_process102, import_url33, SAME_WINDOW_TOLERANCE_MS, lastSummarySpawnTimestamp, summaryProcessPid;
 var init_hud = __esm({
   "src/hud/index.ts"() {
     "use strict";
@@ -257206,6 +257206,7 @@ var init_hud = __esm({
     import_fs299 = require("fs");
     import_promises58 = require("fs/promises");
     import_path328 = require("path");
+    import_os59 = require("os");
     import_child_process102 = require("child_process");
     import_url33 = require("url");
     init_worktree_paths();
@@ -261646,12 +261647,12 @@ var init_hub = __esm({
 });
 
 // scripts/lib/cache-occupancy.mjs
-var import_fs300, import_os59, import_path329, import_crypto123, import_child_process103, FOREIGN_RECORD_MAX_AGE_MS2, RENEW_INTERVAL_MS2;
+var import_fs300, import_os60, import_path329, import_crypto123, import_child_process103, FOREIGN_RECORD_MAX_AGE_MS2, RENEW_INTERVAL_MS2;
 var init_cache_occupancy2 = __esm({
   "scripts/lib/cache-occupancy.mjs"() {
     "use strict";
     import_fs300 = require("fs");
-    import_os59 = require("os");
+    import_os60 = require("os");
     import_path329 = require("path");
     import_crypto123 = require("crypto");
     import_child_process103 = require("child_process");
@@ -263523,7 +263524,7 @@ function hasGitAncestor(value) {
 function approvedTempRoots() {
   const roots = [...TEMP_ROOTS, ...TEMP_VARS.map((name) => process.env[name]).filter((value) => Boolean(value))];
   try {
-    roots.push((0, import_os60.tmpdir)());
+    roots.push((0, import_os61.tmpdir)());
   } catch {
   }
   return [...new Set(roots.map(portablePath).filter((value) => isAbsolutePath2(value) && value !== "/" && !/^[a-z]:\/$/i.test(value)))];
@@ -263802,12 +263803,12 @@ ${buildVerificationReminder()}
   }
   return { continue: true };
 }
-var path20, import_os60, import_child_process105, import_fs301, enforcementCache, CACHE_TTL_MS4, TEMP_ROOTS, TEMP_VARS, WINDOWS_TEMP;
+var path20, import_os61, import_child_process105, import_fs301, enforcementCache, CACHE_TTL_MS4, TEMP_ROOTS, TEMP_VARS, WINDOWS_TEMP;
 var init_omc_orchestrator = __esm({
   "src/hooks/omc-orchestrator/index.ts"() {
     "use strict";
     path20 = __toESM(require("path"), 1);
-    import_os60 = require("os");
+    import_os61 = require("os");
     import_child_process105 = require("child_process");
     init_worktree_paths();
     init_config_dir();
@@ -271602,7 +271603,7 @@ function interpolatePath(pathTemplate, sessionId, idempotencyKey) {
   const time4 = now.toISOString().split("T")[1].split(".")[0].replace(/:/g, "-");
   const safeSessionId = sessionId.replace(/[/\\..]/g, "_");
   const safeIdempotencyKey = (idempotencyKey ?? "").replace(/[^A-Za-z0-9_-]/g, "_");
-  return (0, import_path337.normalize)(pathTemplate.replace(/^~(?=[\\/]|$)/, (0, import_os61.homedir)()).replace(/\{session_id\}/g, safeSessionId).replace(/\{idempotency_key\}/g, safeIdempotencyKey).replace(/\{date\}/g, date4).replace(/\{time\}/g, time4));
+  return (0, import_path337.normalize)(pathTemplate.replace(/^~(?=[\\/]|$)/, (0, import_os62.homedir)()).replace(/\{session_id\}/g, safeSessionId).replace(/\{idempotency_key\}/g, safeIdempotencyKey).replace(/\{date\}/g, date4).replace(/\{time\}/g, time4));
 }
 async function writeToFile(config5, content, sessionId, idempotencyKey) {
   const resolvedPath = interpolatePath(config5.path, sessionId, idempotencyKey);
@@ -271701,13 +271702,13 @@ async function runSessionEndDeferredAction(action, context) {
     return { status: "failed", detail: error2 instanceof Error ? error2.message : "Unknown action failure" };
   }
 }
-var import_fs310, import_path337, import_os61;
+var import_fs310, import_path337, import_os62;
 var init_callbacks = __esm({
   "src/hooks/session-end/callbacks.ts"() {
     "use strict";
     import_fs310 = require("fs");
     import_path337 = require("path");
-    import_os61 = require("os");
+    import_os62 = require("os");
     init_presence();
     init_auto_update();
     init_dispatcher();

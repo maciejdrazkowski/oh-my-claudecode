@@ -952,7 +952,7 @@ export function runShellChecks(toolName, data, { platform = process.platform, en
     if (fileVerdict.checks.length) {
       let target = '';
       try { const fileInput = data?.tool_input || data?.toolInput || {}; target = String(fileInput.file_path ?? fileInput.notebook_path ?? ''); } catch { /* the verdict already says so */ }
-      appendShellLog('checks.jsonl', { ts: new Date().toISOString(), point: 'shell-check', ...logContextOf(data || {}), tool_name: toolName, platform, decision: afterConsent ? 'consent' : fileVerdict.decision, checks: fileVerdict.checks, durationMs: Math.round(Number(process.hrtime.bigint() - started) / 1e5) / 10, ...(fileVerdict.decision === 'deny' ? { reason: excerptForLog(fileVerdict.reason), command: excerptForLog(target) } : {}) }, { env, logDir });
+      appendShellLog('checks.jsonl', { ts: new Date().toISOString(), point: 'shell-check', ...logContextOf(data || {}), tool_name: toolName, platform, decision: afterConsent ? 'consent' : fileVerdict.decision, checks: fileVerdict.checks, durationMs: Math.round(Number(process.hrtime.bigint() - started) / 1e5) / 10, ...(fileVerdict.decision === 'deny' ? { reason: excerptForLog(fileVerdict.reason), command: excerptForLog(target) } : {}) }, { env, logDir }); // omc-lokalne
     }
     return afterConsent ? { ...fileVerdict, checks: [] } : fileVerdict; // omc-lokalne: the verdict of the second pass names no check
   }

@@ -64,6 +64,7 @@ import {
 import { writeFileSync, mkdirSync, existsSync, readFileSync, statSync, openSync, readSync, closeSync } from "fs"; // omc-lokalne: tail read of the consultation journal (2 MB)
 import { access, readFile } from "fs/promises";
 import { join, basename, dirname } from "path";
+import { homedir } from "os"; // omc-lokalne
 import { spawn } from "child_process";
 import { fileURLToPath } from "url";
 import { getOmcRoot } from "../lib/worktree-paths.js";
@@ -626,7 +627,7 @@ async function mainImpl(watchMode = false, skipInit = false): Promise<void> {
         } // omc-lokalne
         let total = 0; // omc-lokalne
         for (const stateDirName of ["golem", "jev"]) { // omc-lokalne
-          const journalPath = join(process.env.HOME, ".omc", "state", stateDirName, "konsultacje.jsonl"); // omc-lokalne
+          const journalPath = join(homedir(), ".omc", "state", stateDirName, "konsultacje.jsonl"); // omc-lokalne
           let buf: Buffer; // omc-lokalne
           try { // omc-lokalne
             const size = statSync(journalPath).size; // omc-lokalne
