@@ -4630,8 +4630,8 @@ function recordLeaderWait(
 }
 
 /**
- * Whether `typed` is still waiting in the field after Enter: our text is in it, a paste placeholder that was
- * already there before Enter is, or it is unchanged from `before`. Enter has not taken it yet.
+ * Whether `typed` is still waiting in the field after Enter: our text is in it, a paste placeholder is (unless the
+ * field held other text before Enter), or it is unchanged from `before`. Enter has not taken it yet.
  */
 function inputTextWaits(
   field: PaneInputField,

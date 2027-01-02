@@ -215,7 +215,7 @@ async function readWaitState(cwd: string, team: string): Promise<TeamWaitState> 
   };
 }
 
-/** A waiter with a missing or dead process holds nothing; an unknown identity counts as dead. */
+/** A waiter with a missing or dead process holds nothing; an unknown identity counts as dead, except for a wait that already holds the file (see isProvenDeadWaiter). */
 function isWaiterRunning(waiter: TeamWaitWaiter): boolean {
   return isValidProcessStartIdentity(waiter.process_started_at)
     && !isProcessIdentityDead({ pid: waiter.pid, process_started_at: waiter.process_started_at });
