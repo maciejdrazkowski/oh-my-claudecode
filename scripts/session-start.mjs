@@ -2829,7 +2829,7 @@ async function memoryStartContext({ directory, sessionId, source, summaryKeepsRu
     if (omittedMatch) pagesLines.pop();
     const pages = pagesLines.length > 0 || pagesOmitted > 0 ? pagesMessageOf(pagesLines, pagesOmitted) : null;
     // The waiting line is the module's own text, not page content, so it stays outside the envelope, in a message of its own after the pages.
-    // The budget drops the pages without it, so it stays in the context as long as the working notes do.
+    // When the budget is short, the working notes come before it, so it can be left out while they stay.
     const waiting = waitingLine === null ? null : `<memory-context>\n\n[MEMORY CONTEXT]\n${waitingLine}\n\n</memory-context>\n\n---\n`;
     const rulesFrame = rulesText ? await projectMemoryFrameText() : null;
     const rules = rulesText ? `[MEMORY RULES]\n\n${rulesFrame ? `${rulesFrame}\n\n` : ''}${rulesText}\n\n---\n` : null;
@@ -4149,8 +4149,8 @@ ${framed}
       // Only after that are the notes left out with the pages. When no set fits, the rules, the pages and the waiting line are kept alone, then the
       // pages and the waiting line without the rules. Without the answer the steps are the ones above.
       const fittedBlocks = [pendingRestoreMessage, ...handoffDelivered, ...planDelivered, ...noteDelivered].filter((block) => block && messages.includes(block));
-      // With the memory module's answer, the Priority Context, the working notes and the waiting line are required in every candidate when they fit
-      // together with the rules. Without the answer, or when they do not fit with the rules, nothing is added to the required blocks.
+      // With the memory module's answer, the Priority Context, the working notes and the waiting line are each required in every candidate when they
+      // are in the selection made with the rules; without the answer nothing is added to the required blocks.
       const guardFloor = memoryContext.answered
         ? buildSessionStartAdditionalContext([...messages, memoryContext.rules, memoryContext.working, memoryContext.waiting].filter(Boolean), isStable)
         : '';

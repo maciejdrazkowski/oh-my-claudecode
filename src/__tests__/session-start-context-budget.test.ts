@@ -1637,7 +1637,16 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
     const filler = Array.from({ length: 40 }, (_unused, line) => `- filler note ${line} ${"f".repeat(50)}`);
     const working = ["- 2027-01-01 10:00 CUT-NOTE-START-MARK", ...filler, "- 2027-01-01 10:00 CUT-NOTE-END-MARK"].join("\n");
-    // The start with the Priority Context and the waiting line, and no notes, is measured first; the budget then leaves 300 characters beside them for the notes.
+    // A warm-up start comes first: it takes the one-time HUD reminder of the fresh home, which the measured start must not carry.
+    runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: WAITING_LINE, working: null }, join(base, "cut-notes-warm")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "compact",
+    );
+    // The measured start holds the Priority Context and the waiting line, and no notes. The budget is that start plus 300 characters; the notes
+    // come before the waiting line, so they take the room of the waiting block plus those 300 characters, and the waiting line is left out.
     const measured = runHook(
       answeringScript({ blocks: [], shown: [], waitingLine: WAITING_LINE, working: null }, join(base, "cut-notes-base")),
       project,
@@ -1666,6 +1675,14 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     writeMemoryNotepad(NOTEPAD_PRIORITY);
     const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
     const working = `- 2027-01-01 10:00 WHOLE-NOTE-START-MARK ${"n".repeat(300)} WHOLE-NOTE-END-MARK`;
+    // A warm-up start comes first: it takes the one-time HUD reminder of the fresh home, which the measured start must not carry.
+    runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: null, working }, join(base, "whole-notes-warm")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "compact",
+    );
     const measured = runHook(
       answeringScript({ blocks: [], shown: [], waitingLine: null, working }, join(base, "whole-notes-base")),
       project,
@@ -1689,6 +1706,7 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(context).toContain("[WORKING NOTES]");
     expect(context).toContain("WHOLE-NOTE-START-MARK");
     expect(context).toContain("WHOLE-NOTE-END-MARK");
+    expect(context).not.toContain(WAITING_LINE);
   }, 60_000);
 
   // The model overlay is fitted before the memory pages, so the pages come after it in the budget. Its index and text are a fixture in the copy
