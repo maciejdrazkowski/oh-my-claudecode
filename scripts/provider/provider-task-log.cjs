@@ -279,6 +279,20 @@ const workspaceId = (workspaceRoot) => {
   } catch { /* no id */ }
   return null;
 };
+// The common git directory of a checkout, absolute: git's own absolute form, or for git before 2.31 (no --path-format: the reply
+// echoes the flag, or has two lines) the plain form resolved against the checkout. Mirrors gitCommonDirOf of src/lib/worktree-paths.ts.
+const gitCommonDirOf = (checkout, env, opts) => {
+  const run = (args) => {
+    const r = git(args, checkout, env, opts);
+    return r.code === 0 && r.out ? r.out : null;
+  };
+  const absolute = run(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!absolute) return null;
+  if (!absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
+  const plain = run(['rev-parse', '--git-common-dir']);
+  if (!plain || plain.includes('\n')) return null;
+  return resolve(checkout, plain);
+};
 // Mirrors getProjectIdentifier of src/lib/worktree-paths.ts for the centralized OMC_STATE_DIR root.
 const projectIdentifier = (root, workspaceRoot, env, opts) => {
   if (workspaceRoot) {
@@ -293,20 +307,19 @@ const projectIdentifier = (root, workspaceRoot, env, opts) => {
   let remoteUrl = '';
   const remote = git(['remote', 'get-url', 'origin'], root, env, opts);
   if (remote.code === 0) remoteUrl = remote.out;
-  // Without --path-format (git before 2.31 lacks it) the common dir is resolved against root; the physical path with forward slashes is
-  // what git's absolute form printed, and the identifier hashes it.
+  // The primary root as getProjectIdentifier picks it: the parent of a common .git directory (a linked worktree's primary checkout),
+  // else the canonical form of the given directory (a submodule, a bare repository). Outside git it is root.
   let primaryRoot = root;
-  const common = git(['rev-parse', '--git-common-dir'], root, env, opts);
+  const gitRoot = realDirectory(root);
+  const gitDir = gitCommonDirOf(gitRoot, env, opts);
   let commonDir = null;
-  if (common.code === 0 && common.out) {
-    try { commonDir = realpathSync(resolve(root, common.out)).replace(/\\/g, '/'); } catch { commonDir = null; }
+  if (gitDir) {
+    try { commonDir = realpathSync(gitDir).replace(/\\/g, '/'); } catch { commonDir = null; }
   }
   if (commonDir) {
-    const isSubmodule = commonDir.includes('/.git/modules/');
-    if (basename(commonDir) === '.git' && !isSubmodule) {
-      const resolved = dirname(commonDir);
-      if (resolved && resolved !== root) primaryRoot = resolved;
-    }
+    primaryRoot = gitRoot;
+    // Only a .git directory gives the primary root: a submodule's git directory (under .git/modules/) is skipped.
+    if (basename(commonDir) === '.git' && !commonDir.includes('/.git/modules/')) primaryRoot = dirname(commonDir);
   }
   const source = remoteUrl || primaryRoot;
   const hash = createHash('sha256').update(source).digest('hex').slice(0, 16);

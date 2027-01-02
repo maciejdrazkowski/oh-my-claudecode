@@ -12,11 +12,13 @@
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { getOmcRoot, clearWorktreeCache, validateWorkingDirectory } from '../lib/worktree-paths.js';
+import { getOmcRoot, getProjectIdentifier, clearWorktreeCache, validateWorkingDirectory } from '../lib/worktree-paths.js';
 import { teamIdentityCwd, teamOmcRoot, teamStateRoot } from '../team/state-paths.js';
 
 const NODE = process.execPath;
@@ -1134,11 +1136,12 @@ describe('hook and provider state root', () => {
     let fakeGit: string;
     let windowsPlatform: string;
     let userOmcDir: (homeDir: string) => string;
+    let repositoryIdentifierOf: (directory: string) => string;
 
     beforeAll(async () => {
-      // The home .omc of the state-root module the journal mirrors (userOmcDir), loaded by path so the .mjs stays out of the type check.
+      // The home .omc and the repository identifier of the state-root module the journal mirrors, loaded by path so the .mjs stays out of the type check.
       const stateRootPath = join(REPO_ROOT, 'scripts', 'lib', 'state-root.mjs');
-      ({ userOmcDir } = await import(pathToFileURL(stateRootPath).href));
+      ({ userOmcDir, repositoryIdentifierOf } = await import(pathToFileURL(stateRootPath).href));
     });
 
     // The worker branch is at TIP, BASE (the worktree baseCommit) is its ancestor and the merge-base with HEAD is OTHER, so the row's
@@ -1247,5 +1250,235 @@ describe('hook and provider state root', () => {
       writeWorktrees(userOmcDir(home));
       expect(rowOf().base_sha).toBe(BASE.slice(0, 12));
     });
+
+    it('reads the worktree base from the centralized root getOmcRoot names, for each kind of checkout', () => {
+      const { taskRow } = createRequire(join(REPO_ROOT, 'package.json'))(PROVIDER_TASK_LOG) as {
+        taskRow: (id: string, opts: { env: Record<string, string> }) => { base_sha: string | null } | null;
+      };
+      const central = join(fixtureDir, 'central');
+      const checkouts = join(fixtureDir, 'checkouts');
+      const repo = join(checkouts, 'repo');
+      const linked = join(checkouts, 'linked');
+      const parent = join(checkouts, 'parent');
+      const source = join(fixtureDir, 'submodule-source');
+      const plain = join(checkouts, 'plain');
+      initRepo(repo);
+      git(repo, ['worktree', 'add', '-q', '-b', 'journal-linked', linked]);
+      initRepo(source);
+      initRepo(parent);
+      git(parent, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'mysub']);
+      // Without an origin the identifier hashes the primary root path, the part a spelling of the path can change.
+      git(join(parent, 'mysub'), ['remote', 'remove', 'origin']);
+      mkdirSync(plain, { recursive: true });
+      const cases: Array<[string, string]> = [
+        ['repository', repo],
+        ['linked worktree', linked],
+        ['submodule', join(parent, 'mysub')],
+        ['folder outside git', plain],
+      ];
+      // Answers the worktree lookups of the journal for this fixture; every other git call runs for real.
+      const fakeRepoGit = join(fixtureDir, 'fake-git-repo.cjs');
+      writeFileSync(fakeRepoGit, [
+        `#!${process.execPath}`,
+        "const { spawnSync } = require('node:child_process');",
+        'const args = process.argv.slice(2);',
+        `const BASE = '${BASE}';`,
+        `const TIP = '${TIP}';`,
+        'const answer = (text) => { console.log(text); process.exit(0); };',
+        "if (args[0] === 'rev-parse' && args.includes('--verify')) {",
+        '  const ref = args[args.length - 1];',
+        '  if (ref === `${BASE}^{commit}`) answer(BASE);',
+        "  if (ref.startsWith('refs/heads/')) answer(TIP);",
+        '}',
+        "if (args[0] === 'merge-base' && args[1] === '--is-ancestor') process.exit(0);",
+        "const real = spawnSync('git', args, { encoding: 'utf-8' });",
+        "process.stdout.write(real.stdout ?? '');",
+        'process.exit(real.status ?? 1);',
+      ].join('\n') + '\n', { mode: 0o755 });
+      const env = {
+        PATH: process.env.PATH ?? '',
+        HOME: home,
+        USERPROFILE: userProfile,
+        OMC_PROVIDER_PROFILES_FILE: profilesFile,
+        OMC_PROVIDER_TASK_GIT_BIN: fakeRepoGit,
+        OMC_STATE_DIR: central,
+      };
+      for (const [index, [label, dir]] of cases.entries()) {
+        const id = `${TASK_ID}-${index}`;
+        writeFileSync(join(fixtureDir, 'state', 'tasks', `${id}.json`), JSON.stringify({
+          id,
+          team: TEAM,
+          start: new Date(Date.now() - 60_000).toISOString(),
+          cwd: dir,
+          verdict: { status: 'success' },
+        }));
+        const omcRoot = getCentralizedOmcRoot(dir, central);
+        writeWorktrees(omcRoot);
+        if (label !== 'folder outside git') expect(basename(omcRoot), label).toBe(repositoryIdentifierOf(dir));
+        expect(taskRow(id, { env })?.base_sha, label).toBe(BASE.slice(0, 12));
+      }
+    });
+  });
+
+  describe('provider task journal with real git', () => {
+    const TEAM = 'ptask-real-git';
+    let fixtureDir: string;
+    let home: string;
+    let state: string;
+    let profilesFile: string;
+
+    beforeEach(() => {
+      fixtureDir = join(tempDir, 'provider-real-git');
+      home = join(fixtureDir, 'home');
+      state = join(fixtureDir, 'state');
+      mkdirSync(home, { recursive: true });
+      mkdirSync(join(state, 'tasks'), { recursive: true });
+      const keyFile = join(fixtureDir, 'fake.key');
+      writeFileSync(keyFile, 'FAKE-KEY-0123456789\n', { mode: 0o600 });
+      profilesFile = join(fixtureDir, 'providers.json');
+      const acme = {
+        baseUrl: 'https://llm.acme.example/anthropic',
+        apiKey: { file: keyFile },
+        shimNames: [],
+        stateDir: state,
+        models: {
+          opus: { id: 'acme-large[1m]' },
+          sonnet: { id: 'acme-large[1m]' },
+          haiku: { id: 'acme-small[1m]' },
+          default: 'sonnet',
+        },
+        modelIdPrefixes: ['acme-'],
+        roles: ['executor'],
+        limits: { maxSessions: 6 },
+      };
+      writeFileSync(profilesFile, JSON.stringify({ defaultProfile: 'acme', profiles: { acme } }));
+      writeFileSync(join(state, 'workers.jsonl'), `${JSON.stringify({
+        ts: new Date(Date.now() - 60_000).toISOString(),
+        point: 'team-worker',
+        team: TEAM,
+        name: `${TEAM}/executor`,
+        session_id: 'real-git-session',
+        started_with: { model: 'acme-small[1m]' },
+      })}\n`);
+    });
+
+    it('reads the worktree base of a submodule without an origin from the root getOmcRoot names, with real git', () => {
+      const { taskRow } = createRequire(join(REPO_ROOT, 'package.json'))(PROVIDER_TASK_LOG) as {
+        taskRow: (id: string, opts: { env: NodeJS.ProcessEnv }) => { base_sha: string | null } | null;
+      };
+      const central = join(fixtureDir, 'central');
+      const source = join(fixtureDir, 'submodule-source');
+      const parent = join(fixtureDir, 'parent');
+      initRepo(source);
+      initRepo(parent);
+      git(parent, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'mysub']);
+      const submodule = join(parent, 'mysub');
+      git(submodule, ['remote', 'remove', 'origin']);
+      // Worker branch: base commit BASE, then a worker commit. The leader moves on from the commit before BASE, so the merge-base
+      // with HEAD is that older commit and only worktrees.json names BASE.
+      const revParse = (ref: string): string => execFileSync('git', ['rev-parse', ref], { cwd: submodule, encoding: 'utf-8' }).trim();
+      const branch = `omc-team/${TEAM}/executor`;
+      git(submodule, ['checkout', '-q', '-b', branch]);
+      git(submodule, ['commit', '-q', '--allow-empty', '-m', 'base']);
+      const BASE = revParse('HEAD');
+      git(submodule, ['commit', '-q', '--allow-empty', '-m', 'worker']);
+      git(submodule, ['checkout', '-q', '-']);
+      git(submodule, ['commit', '-q', '--allow-empty', '-m', 'leader']);
+
+      const omcRoot = getCentralizedOmcRoot(submodule, central);
+      const worktrees = join(omcRoot, 'state', 'team', TEAM, 'worktrees.json');
+      mkdirSync(dirname(worktrees), { recursive: true });
+      writeFileSync(worktrees, JSON.stringify([{ workerName: 'executor', baseCommit: BASE }]));
+      expect(basename(omcRoot)).toBe(`${basename(submodule)}-${createHash('sha256').update(realpathSync.native(submodule)).digest('hex').slice(0, 16)}`);
+
+      const id = 'state-root-real-git-task';
+      writeFileSync(join(state, 'tasks', `${id}.json`), JSON.stringify({
+        id,
+        team: TEAM,
+        start: new Date(Date.now() - 60_000).toISOString(),
+        cwd: submodule,
+        verdict: { status: 'success' },
+      }));
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        OMC_PROVIDER_PROFILES_FILE: profilesFile,
+        OMC_STATE_DIR: central,
+      };
+      delete env.OMC_PROVIDER_TASK_GIT_BIN;
+      expect(taskRow(id, { env })?.base_sha).toBe(BASE.slice(0, 12));
+    });
+  });
+});
+
+/**
+ * The project identifier of a checkout is the same from getProjectIdentifier and from the hook copy in scripts/lib/state-root.mjs
+ * when the directory is spelled in another form than git gives it: a symbolic link (a junction on Windows, where the flag is
+ * ignored elsewhere), or the short name of the temp directory on Windows. The temp directory is passed raw on purpose, so a short
+ * name is not expanded before the call.
+ */
+describe('project identifier of a checkout spelled in another form', () => {
+  const STATE_ROOT_MJS = join(REPO_ROOT, 'scripts', 'lib', 'state-root.mjs');
+  const GIT_IDENTITY_ENV = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'omc-test',
+    GIT_AUTHOR_EMAIL: 'omc-test@example.invalid',
+    GIT_COMMITTER_NAME: 'omc-test',
+    GIT_COMMITTER_EMAIL: 'omc-test@example.invalid',
+  };
+  const TS_ENV = { ...process.env, OMC_DISABLE_MULTIREPO: '1' };
+  let tempDir: string;
+  let repo: string;
+  let linked: string;
+  let repoAlias: string;
+  let linkedAlias: string;
+
+  const git = (cwd: string, args: string[]): void => {
+    execFileSync('git', args, { cwd, env: GIT_IDENTITY_ENV, stdio: 'pipe' });
+  };
+
+  const hookIdentifierOf = async (directory: string): Promise<string> => {
+    const { repositoryIdentifierOf } = (await import(pathToFileURL(STATE_ROOT_MJS).href)) as {
+      repositoryIdentifierOf: (directory: string) => string;
+    };
+    return repositoryIdentifierOf(directory);
+  };
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'omc-identity-'));
+    repo = join(tempDir, 'repo');
+    linked = join(tempDir, 'linked');
+    repoAlias = join(tempDir, 'repo-alias');
+    linkedAlias = join(tempDir, 'linked-alias');
+    mkdirSync(repo);
+    git(repo, ['init', '-q']);
+    git(repo, ['commit', '-q', '--allow-empty', '-m', 'init']);
+    git(repo, ['worktree', 'add', '-q', '-b', 'identity-linked', linked]);
+    symlinkSync(repo, repoAlias, 'junction');
+    symlinkSync(linked, linkedAlias, 'junction');
+    clearWorktreeCache();
+  });
+
+  afterEach(() => {
+    clearWorktreeCache();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('gives a repository one identifier from both, whatever the spelling of its path', async () => {
+    const expected = await hookIdentifierOf(realpathSync.native(repo));
+    expect(expected.startsWith('repo-')).toBe(true);
+    for (const directory of [repo, repoAlias, realpathSync.native(repo)]) {
+      expect(getProjectIdentifier(directory, TS_ENV)).toBe(expected);
+      expect(await hookIdentifierOf(directory)).toBe(expected);
+    }
+  });
+
+  it('gives a linked worktree the identifier of its primary repository from both, whatever the spelling of its path', async () => {
+    const expected = await hookIdentifierOf(realpathSync.native(repo));
+    for (const directory of [linked, linkedAlias]) {
+      expect(getProjectIdentifier(directory, TS_ENV)).toBe(expected);
+      expect(await hookIdentifierOf(directory)).toBe(expected);
+    }
   });
 });

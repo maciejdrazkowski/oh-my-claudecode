@@ -1248,6 +1248,46 @@ export function clearDualDirWarnings(): void {
 }
 
 /**
+ * The canonical form of a path as realpath.native gives it, the form scripts/lib/state-root.mjs names a git root by. A path that
+ * does not resolve keeps its resolved form.
+ */
+function nativeRealpathOf(path: string): string {
+  try {
+    return realpathSync.native(resolve(path));
+  } catch {
+    return resolve(path);
+  }
+}
+
+/**
+ * The git common directory of a checkout as an absolute path, or null when git cannot say. The first call asks for
+ * --path-format=absolute. Git before 2.31 does not know that flag: it echoes it and prints the path relative to the checkout.
+ * A failed call or an empty reply is null and is not asked again. A reply that echoes the flag or has more than one line is
+ * asked again without the flag and resolved against the checkout.
+ */
+function gitCommonDirOf(checkout: string): string | null {
+  const run = (args: string[]): string | null => {
+    try {
+      return execFileSync('git', args, {
+        cwd: checkout,
+        encoding: 'utf-8',
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        timeout: 5000,
+      }).trim();
+    } catch {
+      return null;
+    }
+  };
+  const absolute = run(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!absolute) return null;
+  if (!absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
+  const plain = run(['rev-parse', '--git-common-dir']);
+  if (!plain || plain.includes('\n')) return null;
+  return resolve(checkout, plain);
+}
+
+/**
  * Get a stable project identifier for centralized state storage.
  *
  * Uses a hybrid strategy:
@@ -1327,24 +1367,33 @@ export function getProjectIdentifier(worktreeRoot?: string, env: NodeJS.ProcessE
   // same project identifier. Without this, sibling worktrees like
   // `repo.feature-x/` and `repo.feature-y/` would create separate state
   // directories despite sharing the same remote URL hash.
-  // Not a git repo or git failed: getGitCommonDir is null and the worktree root stands.
+  // Not a git repo or git failed: the common directory is null and the worktree root stands.
+  // In a git repo the directory is taken in its canonical form (nativeRealpathOf), and git's own absolute common directory is
+  // read from it, so a path spelled another way (a symlink, a Windows short name) gives the id scripts/lib/state-root.mjs gives.
   let primaryRoot = root;
-  const commonDir = getGitCommonDir(root);
+  const gitRoot = nativeRealpathOf(root);
+  let commonDir: string | null = null;
+  const gitDir = gitCommonDirOf(gitRoot);
+  if (gitDir) {
+    try {
+      // Realpath, with forward slashes as git prints them on Windows: the .git branch below takes its parent.
+      commonDir = realpathSync(gitDir).replace(/\\/g, '/');
+    } catch {
+      commonDir = null;
+    }
+  }
   if (commonDir) {
-    // git prints forward slashes on Windows; the identifier hashes this path, so it keeps that form.
-    const gitCommonDir = commonDir.replace(/\\/g, '/');
+    // The canonical form of the directory with native separators: a submodule or a bare repository is identified by this path.
+    primaryRoot = gitRoot;
     // Only resolve when --git-common-dir points to a .git directory.
     // - Linked worktrees: returns <primary>/.git → dirname gives primary root ✓
     // - Submodules: returns <super>/.git/modules/<name> → skip (wrong parent)
     // - Bare repos: returns the repo root itself (no .git suffix) → skip
     //   (dirname would go up to the parent folder, colliding sibling repos)
-    const isGitDir = basename(gitCommonDir) === '.git';
-    const isSubmodule = gitCommonDir.includes(`${sep}.git${sep}modules`);
+    const isGitDir = basename(commonDir) === '.git';
+    const isSubmodule = commonDir.includes('/.git/modules/');
     if (isGitDir && !isSubmodule) {
-      const resolved = dirname(gitCommonDir);
-      if (resolved && resolved !== root) {
-        primaryRoot = resolved;
-      }
+      primaryRoot = dirname(commonDir);
     }
   }
 
