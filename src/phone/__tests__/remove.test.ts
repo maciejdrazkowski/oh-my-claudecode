@@ -739,7 +739,7 @@ describe('omc phone remove with both, with one, and with neither', () => {
 
     expect(code).toBe(0);
     expect(events).toEqual([]);
-    expect(io.text).toBe('The phone is removed: the call and the session are ended, the files are deleted.');
+    expect(io.text).toBe('The phone is removed: the call and the session are ended, and the files are deleted.');
     expect(existsSync(phonePaths().root)).toBe(false);
   });
 

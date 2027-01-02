@@ -11,7 +11,7 @@
  */
 import { Buffer } from 'node:buffer';
 import { existsSync, realpathSync, unlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REFUSAL =
@@ -957,8 +957,10 @@ function realPath(path) {
   }
 }
 
+// The CLI bundle (bridge/cli.cjs) contains this module, and there import.meta.url is the bundle: the file name keeps the hook from running in it.
+const modulePath = realPath(fileURLToPath(import.meta.url));
 // exitCode, not process.exit: a process.exit after a write to a pipe can cut the hook output short.
-if (process.argv[1] && realPath(fileURLToPath(import.meta.url)) === realPath(process.argv[1])) {
+if (process.argv[1] && basename(modulePath) === 'phone-gate.mjs' && modulePath === realPath(process.argv[1])) {
   main().then((code) => {
     process.exitCode = code;
   }, () => {
