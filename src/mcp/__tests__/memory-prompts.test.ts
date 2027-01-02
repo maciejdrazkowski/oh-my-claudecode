@@ -215,6 +215,11 @@ function serverEnv(sdk: '1' | '2', memory: boolean): NodeJS.ProcessEnv {
   return env;
 }
 
+// McpServer on SDK 2 adds listChanged: true to the tools and prompts capabilities it registers; SDK 1 adds nothing.
+function listCapabilityOf(sdk: '1' | '2'): Record<string, unknown> {
+  return sdk === '2' ? { listChanged: true } : {};
+}
+
 describe('memory prompts on the standalone server, both SDK paths', () => {
   let project: string;
   const servers: StandaloneServer[] = [];
@@ -237,7 +242,7 @@ describe('memory prompts on the standalone server, both SDK paths', () => {
     it(`SDK ${sdk}: declares the prompts and serves them with OMC_MEMORY=1`, async () => {
       const server = start(sdk, true);
       const init = await server.initialize();
-      expect(init.result?.capabilities?.prompts).toEqual({});
+      expect(init.result?.capabilities?.prompts).toEqual(listCapabilityOf(sdk));
 
       const list = await server.request(2, 'prompts/list');
       expect(list.result?.prompts?.map((prompt) => prompt.name)).toEqual(['session_start', 'session_end']);
@@ -263,7 +268,7 @@ describe('memory prompts on the standalone server, both SDK paths', () => {
       const server = start(sdk, false);
       const init = await server.initialize();
       expect(init.result?.capabilities?.prompts).toBeUndefined();
-      expect(init.result?.capabilities?.tools).toEqual({});
+      expect(init.result?.capabilities?.tools).toEqual(listCapabilityOf(sdk));
 
       const list = await server.request(2, 'prompts/list');
       expect(list.error).toBeDefined();
