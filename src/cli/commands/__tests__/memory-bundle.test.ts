@@ -2,13 +2,13 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { importReverieDb, type ReverieImportReport } from '../../../features/memory-bundle/reverie-import.js';
+import { importFactsDb, type FactsDbImportReport } from '../../../features/memory-bundle/facts-db-import.js';
 import { memoryImportFromCommand } from '../memory-bundle.js';
 
-// The reverie module is replaced: these tests cover the lines the command prints for the approvals of a run.
-vi.mock('../../../features/memory-bundle/reverie-import.js', () => ({ importReverieDb: vi.fn() }));
+// The facts-db module is replaced: these tests cover the lines the command prints for the approvals of a run.
+vi.mock('../../../features/memory-bundle/facts-db-import.js', () => ({ importFactsDb: vi.fn() }));
 
-function reportOf(overrides: Partial<ReverieImportReport> = {}): ReverieImportReport {
+function reportOf(overrides: Partial<FactsDbImportReport> = {}): FactsDbImportReport {
   return {
     applied: false,
     items: [],
@@ -38,7 +38,7 @@ function reportOf(overrides: Partial<ReverieImportReport> = {}): ReverieImportRe
   };
 }
 
-describe('omc memory import --from reverie: approval lines', () => {
+describe('omc memory import --from facts-db: approval lines', () => {
   let dirs: string[];
   let root: string;
   let lines: string[];
@@ -51,7 +51,7 @@ describe('omc memory import --from reverie: approval lines', () => {
     vi.stubEnv('USERPROFILE', home);
     lines = [];
     process.exitCode = undefined;
-    vi.mocked(importReverieDb).mockReset();
+    vi.mocked(importFactsDb).mockReset();
     vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
       lines.push(args.map(String).join(' '));
     });
@@ -74,9 +74,9 @@ describe('omc memory import --from reverie: approval lines', () => {
   }
 
   /** Prints the report of an applied run, as the command does, and returns the output. */
-  async function printed(report: ReverieImportReport): Promise<string> {
-    vi.mocked(importReverieDb).mockResolvedValue(report);
-    expect(await memoryImportFromCommand('reverie', { project: root, file: join(root, 'reverie.db'), global: true, apply: true })).toBe(0);
+  async function printed(report: FactsDbImportReport): Promise<string> {
+    vi.mocked(importFactsDb).mockResolvedValue(report);
+    expect(await memoryImportFromCommand('facts-db', { project: root, file: join(root, 'facts.db'), global: true, apply: true })).toBe(0);
     return lines.join('\n');
   }
 

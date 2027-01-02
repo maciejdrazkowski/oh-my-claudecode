@@ -34,7 +34,7 @@ const REJECTED_RELATION_NAMES = new Set(['RELATED_TO']);
 
 /**
  * The relation name a text stands for: the text trimmed and uppercased, or null when it is not a name the link rules accept.
- * Every relation name of the wiki goes through this check: the schema table, the explicit links and the reverie import.
+ * Every relation name of the wiki goes through this check: the schema table, the explicit links and the facts database import.
  */
 export function relationNameOf(text: string): string | null {
   const rel = text.trim().toUpperCase();
@@ -47,8 +47,8 @@ export const ANY_TAG = '*';
 /** Source recorded on a relation that an entry gets from the memory_entry link action. */
 export const LINK_SOURCE = 'memory_entry';
 
-/** Source recorded on a relation the reverie import writes: a link of the database, which has no quote. */
-export const REVERIE_SOURCE = 'reverie';
+/** Source recorded on a relation the facts database import writes: a link of the database, which has no quote. */
+export const FACTS_DB_SOURCE = 'facts-db';
 
 /** The relations of a wiki with no SCHEMA.md Relations table of its own; its tags are any, as an explicit link needs. */
 const BUILT_IN_RELATIONS: WikiRelationType[] = [
@@ -317,8 +317,8 @@ function readRelationPage(root: WikiRoot, filename: string): WikiPage {
 }
 
 /**
- * Write the page with the given relations; MUST be called inside withWikiLock. The text is the same, so `updated` stays: the reverie
- * import reads a changed `updated` as an edit of the text by hand.
+ * Write the page with the given relations; MUST be called inside withWikiLock. The text is the same, so `updated` stays:
+ * the facts database import reads a changed `updated` as an edit of the text by hand.
  */
 function writeRelationsUnsafe(root: WikiRoot, page: WikiPage, relations: WikiRelation[], op: string): void {
   writePageUnsafe(root, {

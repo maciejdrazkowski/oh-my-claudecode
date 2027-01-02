@@ -1,13 +1,21 @@
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vitest';
 import { memorySaveTool } from '../../src/tools/memory-save.js';
 import { repositoryOf, runOmc } from './adapter-omc.js';
-import { configText, overlayReplyHits, runReverie, structuredReplyHits, type ServerCommand } from './adapter-reverie.js';
+import {
+  configText,
+  overlayReplyHits,
+  runRival,
+  storedTextOf,
+  structuredReplyHits,
+  type ServerCommand,
+} from './adapter-rival.js';
 import { TOP_K } from './metrics.js';
-import type { CompareDataset, Search } from './run.js';
+import type { CompareDataset, CompareEntry, Search } from './run.js';
 
 const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'memory-compare');
 /** The public sets only: phrasings.json is a list of other texts and has no entries. */
@@ -76,6 +84,73 @@ const FAKE_SERVER = [
   '});',
 ].join('\n');
 
+/**
+ * A stand-in for a memory program over stdio. It keeps its memories in the database named by RIVAL_DB_PATH, logs the content
+ * of every memory_write as a JSON line, and supersedes the memory before it when the new content holds SUPERSEDES-PREVIOUS.
+ */
+const FAKE_DB_SERVER = `import { appendFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { createInterface } from 'node:readline';
+const require = createRequire(import.meta.url);
+const Database = require(process.argv[3]);
+const logFile = process.argv[2];
+const db = new Database(process.env.RIVAL_DB_PATH);
+db.exec('CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT NOT NULL, created_at TEXT, superseded_by TEXT)');
+let written = 0;
+let last = null;
+const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
+createInterface({ input: process.stdin }).on('line', line => {
+  const message = JSON.parse(line);
+  if (message.id === undefined) return;
+  if (message.method !== 'tools/call') return send(message.id, {});
+  if (message.params.name === 'memory_recall') return send(message.id, { structuredContent: { candidates: [] } });
+  const content = message.params.arguments.content;
+  appendFileSync(logFile, JSON.stringify(content) + '\\n');
+  written += 1;
+  const id = 'm' + written;
+  if (content.includes('SUPERSEDES-PREVIOUS') && last !== null) {
+    db.prepare('UPDATE memories SET superseded_by = ? WHERE id = ?').run(id, last);
+  }
+  db.prepare('INSERT INTO memories (id, content) VALUES (?, ?)').run(id, content);
+  last = id;
+  send(message.id, { structuredContent: { id } });
+});
+`;
+
+/** An entry of an invented dataset, for the tests that write it. */
+function entryOf(id: string, title: string, body: string, created: string): CompareEntry {
+  return { id, project: 'harbour', place: 'project', type: 'decision', title, body, tags: [], created };
+}
+
+/**
+ * Runs work with the stand-in memory program, which writes the sqlite module of this repository, and with a function that
+ * gives the texts the program was sent, in order. The temporary directory is removed afterwards.
+ */
+async function withDbServer<T>(work: (server: ServerCommand, sent: () => string[]) => Promise<T>): Promise<T> {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'memory-compare-test-')));
+  try {
+    const script = join(dir, 'fake-db-server.mjs');
+    const log = join(dir, 'sent.log');
+    writeFileSync(script, FAKE_DB_SERVER);
+    writeFileSync(log, '');
+    const sqlite = createRequire(import.meta.url).resolve('better-sqlite3');
+    const server: ServerCommand = {
+      command: process.execPath,
+      args: [script, log, sqlite],
+      shell: false,
+      envPrefix: 'RIVAL_',
+    };
+    const sent = (): string[] =>
+      readFileSync(log, 'utf8')
+        .split('\n')
+        .filter(line => line !== '')
+        .map(line => JSON.parse(line) as string);
+    return await work(server, sent);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 describe('OMC repositories of the fixtures', () => {
   const files = readdirSync(FIXTURE_DIR).filter(name => PUBLIC_SET_FILE.test(name));
 
@@ -99,7 +174,7 @@ describe('OMC repositories of the fixtures', () => {
   }
 });
 
-describe('reverie adapter', () => {
+describe('rival adapter', () => {
   it('refuses to write when the temporary database was not created', async () => {
     const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'memory-compare-test-')));
     try {
@@ -107,9 +182,9 @@ describe('reverie adapter', () => {
       const log = join(dir, 'calls.log');
       writeFileSync(script, FAKE_SERVER);
       writeFileSync(log, '');
-      const server: ServerCommand = { command: process.execPath, args: [script, log], shell: false };
-      await expect(runReverie(SMALL, [], 'default', server)).rejects.toThrow(
-        'the temporary reverie database is missing or has no memory table',
+      const server: ServerCommand = { command: process.execPath, args: [script, log], shell: false, envPrefix: 'RIVAL_' };
+      await expect(runRival(SMALL, [], 'default', server)).rejects.toThrow(
+        'the temporary database of the program is missing or has no memory table',
       );
       expect(readFileSync(log, 'utf8')).not.toContain('tools/call');
     } finally {
@@ -118,7 +193,7 @@ describe('reverie adapter', () => {
   });
 });
 
-describe('reverie reply hits', () => {
+describe('rival reply hits', () => {
   it('protects the hit count of a structured reply: its candidates, at most TOP_K', () => {
     const candidates = Array.from({ length: TOP_K + 1 }, (_, i) => ({ content: `memory ${i}`, composite_score: i }));
     expect(structuredReplyHits(JSON.stringify({ candidates: candidates.slice(0, 2) }))).toBe(2);
@@ -136,17 +211,28 @@ describe('reverie reply hits', () => {
       ),
     ).toBe(2);
   });
+
+  it('splits an overlay reply at the first line of each stored text, which may be longer than the title', () => {
+    const entry = entryOf(
+      't-r1',
+      'Cancellation fee',
+      'Cancellation fee: 48-hour rule\nCancelling less than 48 hours costs half the berth fee.',
+      '2026-02-02',
+    );
+    const count = overlayReplyHits({ language: 'en', queries: [], entries: [entry] });
+    expect(count('- Cancellation fee: 48-hour rule\nCancelling less than 48 hours costs half the berth fee.')).toBe(1);
+  });
 });
 
-describe('reverie configuration', () => {
+describe('rival configuration', () => {
   it('sets no similarity threshold in the no-forget variant, so the default threshold applies', () => {
-    const text = configText('no-forget', 'reverie.db');
+    const text = configText('no-forget', 'memory.db');
     expect(text).not.toContain('similarity_threshold');
     expect(text).toContain('retention_threshold = -1.0');
   });
 
   it('sets no similarity threshold in the default variant', () => {
-    expect(configText('default', 'reverie.db')).not.toContain('similarity_threshold');
+    expect(configText('default', 'memory.db')).not.toContain('similarity_threshold');
   });
 });
 
@@ -154,7 +240,7 @@ describe('OMC adapter', () => {
   it('saves entries and finds them by keyword search, without vectors', async () => {
     const before = process.cwd();
     const searches: Search[] = [{ qid: 'q1', project: 'harbour', text: 'cancellation fee 48 hours' }];
-    const [hits] = await runOmc(SMALL, searches, false);
+    const [hits] = (await runOmc(SMALL, searches, false)).hits;
     expect(hits?.some(hit => hit.text.includes('Cancellation fee: 48-hour rule'))).toBe(true);
     expect(hits?.some(hit => hit.text.includes('Cancellation fee: 24-hour rule at the marina'))).toBe(true);
     expect(hits?.some(hit => hit.text.includes('Ferry cancellation: fee refunded within 48 hours'))).toBe(false);
@@ -178,7 +264,7 @@ describe('OMC adapter', () => {
       expect(process.env.USERPROFILE).toBe(failedHome);
       expect(process.env.OMC_HOME).toBe(failedHome);
 
-      const [hits] = await runOmc(SMALL, searches, false);
+      const [hits] = (await runOmc(SMALL, searches, false)).hits;
       expect(hits?.some(hit => hit.text.includes('Cancellation fee: 48-hour rule'))).toBe(true);
       expect(process.env.HOME).not.toBe(failedHome);
       expect(dirname(process.env.HOME ?? '')).toBe(tempRoot);
@@ -189,5 +275,54 @@ describe('OMC adapter', () => {
       }
       Object.assign(process.env, envBefore);
     }
+  });
+});
+
+describe('storedTextOf', () => {
+  it('gives the body alone when it begins with the title, and the title above the body otherwise', () => {
+    const repeated = entryOf('t-s1', 'Gate code', 'Gate code\nThe gate code is sent by text.', '2026-03-03');
+    const plain = entryOf('t-s2', 'Gate code', 'The gate code is sent by text.', '2026-03-03');
+    expect(storedTextOf(repeated)).toBe(repeated.body);
+    expect(storedTextOf(plain)).toBe('Gate code\nThe gate code is sent by text.');
+  });
+});
+
+describe('rival database', () => {
+  const FIRST = entryOf(
+    't-f1',
+    'Cancellation fee: 48-hour rule',
+    'Cancellation fee: 48-hour rule\nCancelling less than 48 hours costs half the berth fee.',
+    '2026-02-02',
+  );
+  const SECOND = entryOf('t-f2', 'Gate code', 'The gate code is sent by text two hours before arrival.', '2026-03-03');
+  // Written after FIRST, and superseding it in the stand-in program.
+  const LATER = entryOf('t-f3', 'Gate code', 'SUPERSEDES-PREVIOUS The gate code is sent by text.', '2026-03-03');
+
+  it('sends a text once when its body begins with its title, and puts the title first otherwise', async () => {
+    await withDbServer(async (server, sent) => {
+      await runRival({ language: 'en', queries: [], entries: [FIRST, SECOND] }, [], 'default', server);
+      expect(sent()).toEqual([FIRST.body, `${SECOND.title}\n${SECOND.body}`]);
+    });
+  });
+
+  it('fails a no-forget run that loses an entry while writing', async () => {
+    await withDbServer(async server => {
+      const dataset = { language: 'en', queries: [], entries: [FIRST, LATER] };
+      await expect(runRival(dataset, [], 'no-forget', server)).rejects.toThrow('the program kept 1 of 2 written entries');
+    });
+  });
+
+  it('counts the current entries of a default run, which may replace a memory without failing', async () => {
+    await withDbServer(async server => {
+      const run = await runRival({ language: 'en', queries: [], entries: [FIRST, LATER] }, [], 'default', server);
+      expect(run.stored).toEqual({ written: 2, current: 1 });
+    });
+  });
+
+  it('reports every entry as current when a no-forget run keeps them all', async () => {
+    await withDbServer(async server => {
+      const run = await runRival({ language: 'en', queries: [], entries: [FIRST, SECOND] }, [], 'no-forget', server);
+      expect(run.stored).toEqual({ written: 2, current: 2 });
+    });
   });
 });

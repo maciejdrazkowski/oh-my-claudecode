@@ -1,6 +1,6 @@
 /**
- * Import of a reverie database into the global library: the preview writes nothing, a repeat run writes nothing, a page changed by hand is
- * never overwritten, a name held by another page is left alone, a page is found by its reverie id after a rename, an interrupted run
+ * Import of a facts database into the global library: the preview writes nothing, a repeat run writes nothing, a page changed by hand is
+ * never overwritten, a name held by another page is left alone, a page is found by its facts database id after a rename, an interrupted run
  * resumes to the same pages, off-record refuses the write, an accessed_at change only touches the journal, an entry that left the database
  * is withdrawn only through the journal, replacements are applied once, excluded tags are left out, --verify reports what differs.
  * The state of a page follows the database, the page and the state the import last set: a state the user set is kept, and an interrupted
@@ -41,23 +41,23 @@ import {
 } from '../../memory/approvals.js';
 import { globalWikiOf } from '../../memory/global.js';
 import {
-  type ReverieEntity,
-  type ReverieEpisode,
-  type ReverieFact,
-  type ReverieSnapshot,
-  type ReverieSupersession,
+  type FactsDbEntity,
+  type FactsDbEpisode,
+  type FactsDbFact,
+  type FactsDbSnapshot,
+  type FactsDbSupersession,
   rowKey,
   stableKey,
-} from '../reverie-db.js';
+} from '../facts-db.js';
 import {
   changedByHand,
-  importReverieDb,
-  type ReverieImportOptions,
-  type ReverieImportReport,
+  importFactsDb,
+  type FactsDbImportOptions,
+  type FactsDbImportReport,
   ownRowId,
-  reverieJournalFile,
-} from '../reverie-import.js';
-import { mapReverieSnapshot } from '../reverie-map.js';
+  factsDbJournalFile,
+} from '../facts-db-import.js';
+import { mapFactsDbSnapshot } from '../facts-db-map.js';
 
 /** Runs before each write of the library approvals, so a test can change an approval between the read that chose it and the write. */
 let beforeLibraryApprovalsWrite: (() => void) | null = null;
@@ -96,7 +96,7 @@ const D1_CREATED = '2026-01-06T00:00:00.000Z';
 const X1_CREATED = '2026-02-02T00:00:00.000Z';
 const Y1_CREATED = '2026-02-10T00:00:00.000Z';
 const ENV_KEYS = ['OMC_HOME', 'HOME', 'USERPROFILE', 'OMC_MEMORY', 'OMC_MEMORY_GUARD', 'OMC_WIKI_HISTORY', 'OMC_PRIVATE_TAGS', 'OMC_EMBED_URL'] as const;
-const DB = 'fake-reverie.db';
+const DB = 'fake-facts.db';
 const OLDER_DB = 'older-copy.db';
 
 let home: string;
@@ -106,8 +106,8 @@ const scratch: string[] = [];
 
 beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
-  home = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-reverie-home-')));
-  project = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-reverie-project-')));
+  home = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-facts-db-home-')));
+  project = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-facts-db-project-')));
   process.env.OMC_HOME = home;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
@@ -135,7 +135,7 @@ function scratchDir(prefix: string): string {
   return dir;
 }
 
-function fact(id: string, content: string, createdAt: string, extra: Partial<ReverieFact> = {}): ReverieFact {
+function fact(id: string, content: string, createdAt: string, extra: Partial<FactsDbFact> = {}): FactsDbFact {
   return {
     id,
     key: stableKey('fact', id, createdAt),
@@ -154,10 +154,10 @@ function fact(id: string, content: string, createdAt: string, extra: Partial<Rev
 }
 
 function snapshot(
-  facts: ReverieFact[],
-  supersessions: ReverieSupersession[] = [],
+  facts: FactsDbFact[],
+  supersessions: FactsDbSupersession[] = [],
   cycles: string[][] = [],
-): ReverieSnapshot {
+): FactsDbSnapshot {
   return {
     schemaVersion: 5,
     facts,
@@ -176,20 +176,20 @@ function snapshot(
   };
 }
 
-const a1 = (): ReverieFact => fact('a1', 'Alpha fact text', CREATED_A1);
-const a2 = (): ReverieFact => fact('a2', 'Beta fact text', CREATED_A2);
+const a1 = (): FactsDbFact => fact('a1', 'Alpha fact text', CREATED_A1);
+const a2 = (): FactsDbFact => fact('a2', 'Beta fact text', CREATED_A2);
 /** Fact a1, which names `supersededBy` as the fact that replaces it (null when none). */
-const a1To = (supersededBy: string | null = null): ReverieFact => fact('a1', 'Alpha fact text', CREATED_A1, { supersededBy });
-const b1 = (supersededBy: string | null = null): ReverieFact => fact('b1', 'Beta rule text', B1_CREATED, { supersededBy });
-const c1 = (): ReverieFact => fact('c1', 'Gamma rule text', C1_CREATED);
-const d1 = (supersededBy: string | null = null): ReverieFact => fact('d1', 'Delta rule text', D1_CREATED, { supersededBy });
-const x1 = (content = 'Target rule text', extra: Partial<ReverieFact> = {}): ReverieFact => fact('x1', content, X1_CREATED, extra);
-const y1 = (): ReverieFact => fact('y1', 'Other rule text', Y1_CREATED);
-const old1 = (supersededBy: string | null = null): ReverieFact => fact('old1', 'Old rule text', OLD1_CREATED, { supersededBy });
-const new1 = (): ReverieFact => fact('new1', 'New rule text', NEW1_CREATED);
+const a1To = (supersededBy: string | null = null): FactsDbFact => fact('a1', 'Alpha fact text', CREATED_A1, { supersededBy });
+const b1 = (supersededBy: string | null = null): FactsDbFact => fact('b1', 'Beta rule text', B1_CREATED, { supersededBy });
+const c1 = (): FactsDbFact => fact('c1', 'Gamma rule text', C1_CREATED);
+const d1 = (supersededBy: string | null = null): FactsDbFact => fact('d1', 'Delta rule text', D1_CREATED, { supersededBy });
+const x1 = (content = 'Target rule text', extra: Partial<FactsDbFact> = {}): FactsDbFact => fact('x1', content, X1_CREATED, extra);
+const y1 = (): FactsDbFact => fact('y1', 'Other rule text', Y1_CREATED);
+const old1 = (supersededBy: string | null = null): FactsDbFact => fact('old1', 'Old rule text', OLD1_CREATED, { supersededBy });
+const new1 = (): FactsDbFact => fact('new1', 'New rule text', NEW1_CREATED);
 
-function run(source: ReverieSnapshot, extra: Partial<ReverieImportOptions> = {}): Promise<ReverieImportReport> {
-  return importReverieDb({
+function run(source: FactsDbSnapshot, extra: Partial<FactsDbImportOptions> = {}): Promise<FactsDbImportReport> {
+  return importFactsDb({
     projectRoot: project,
     dbPath: join(project, DB),
     apply: false,
@@ -210,8 +210,8 @@ function pageById(id: string): WikiPage {
   return found;
 }
 
-function mappedName(source: ReverieSnapshot, id: string): string {
-  const found = mapReverieSnapshot(source).pages.find((page) => page.frontmatter.imported_from?.id === id);
+function mappedName(source: FactsDbSnapshot, id: string): string {
+  const found = mapFactsDbSnapshot(source).pages.find((page) => page.frontmatter.imported_from?.id === id);
   if (found === undefined) throw new Error(`the mapping gives no page for ${id}`);
   return found.filename;
 }
@@ -244,19 +244,19 @@ function diskBytes(): Record<string, string> {
   for (const name of existsSync(receipts) ? readdirSync(receipts) : []) {
     files[`${RECEIPTS_DIR}/${name}`] = readFileSync(join(receipts, name), 'utf8');
   }
-  files.journal = readFileSync(reverieJournalFile(), 'utf8');
+  files.journal = readFileSync(factsDbJournalFile(), 'utf8');
   return files;
 }
 
 /** A second identical run writes nothing: no page, index, log, receipt or journal byte changes. */
-async function expectRepeatChangesNothing(source: ReverieSnapshot, extra: Partial<ReverieImportOptions> = {}): Promise<void> {
+async function expectRepeatChangesNothing(source: FactsDbSnapshot, extra: Partial<FactsDbImportOptions> = {}): Promise<void> {
   const before = diskBytes();
   const again = await run(source, { apply: true, ...extra });
   expect(again.written).toBe(0);
   expect(diskBytes()).toEqual(before);
 }
 
-function actionOf(report: ReverieImportReport, id: string): string | undefined {
+function actionOf(report: FactsDbImportReport, id: string): string | undefined {
   return report.items.find((item) => item.id === id)?.action;
 }
 
@@ -270,7 +270,7 @@ function receiptIds(prefix: string): string[] {
 }
 
 function journalOf(): JournalFile {
-  return JSON.parse(readFileSync(reverieJournalFile(), 'utf8')) as JournalFile;
+  return JSON.parse(readFileSync(factsDbJournalFile(), 'utf8')) as JournalFile;
 }
 
 function journalKeysOfDb(): string[] {
@@ -280,7 +280,7 @@ function journalKeysOfDb(): string[] {
 /** Writes a pending state change into the journal, as an interrupted run leaves it. */
 function writePending(key: string, request: Restate): void {
   const journal = { ...journalOf(), pending: { key, request } };
-  writeFileSync(reverieJournalFile(), `${JSON.stringify(journal, null, 2)}\n`);
+  writeFileSync(factsDbJournalFile(), `${JSON.stringify(journal, null, 2)}\n`);
 }
 
 /** Copies the files back from a copy of the home directory, keeping their place under the home. */
@@ -310,20 +310,20 @@ function userPage(filename: string, title: string, content: string): WikiPage {
  * Imports the two pages of a replacement, copies the home, and then imports the replacement of the first page by the second. Returns the
  * copy of the home taken before the replacement and the request the replacement's receipt holds.
  */
-async function replacementInterrupted(): Promise<{ backup: string; request: Restate; replacing: ReverieSnapshot }> {
+async function replacementInterrupted(): Promise<{ backup: string; request: Restate; replacing: FactsDbSnapshot }> {
   process.env.OMC_WIKI_HISTORY = '1';
   await run(snapshot([old1(), new1()]), { apply: true });
-  const backup = join(scratchDir('omc-reverie-backup-'), 'home');
+  const backup = join(scratchDir('omc-facts-db-backup-'), 'home');
   cpSync(home, backup, { recursive: true });
   const replacing = snapshot([old1(), new1()], [{ from: 'old1', to: 'new1' }]);
   await run(replacing, { apply: true });
-  const [id] = receiptIds('reverie-');
+  const [id] = receiptIds('facts-db-');
   const receipt = id === undefined ? null : readReceipt(libraryRoot(), id);
   if (receipt === null) throw new Error('the replacement left no receipt');
   return { backup, request: receipt.request as Restate, replacing };
 }
 
-describe('omc memory import --from reverie', () => {
+describe('omc memory import --from facts-db', () => {
   it('the preview lists the pages and writes nothing', async () => {
     const report = await run(snapshot([a1(), a2()]));
 
@@ -375,7 +375,7 @@ describe('omc memory import --from reverie', () => {
     expect(pageById('a2').filename).toBe(mappedName(source, 'a2'));
   });
 
-  it('an imported page is recognised by its reverie id after a rename', async () => {
+  it('an imported page is recognised by its facts database id after a rename', async () => {
     const source = snapshot([a1(), a2()]);
     await run(source, { apply: true });
     const dir = getWikiDir(libraryRoot());
@@ -404,7 +404,7 @@ describe('omc memory import --from reverie', () => {
 
     expect(resumed.written).toBe(1);
     expect(again.written).toBe(0);
-    const expected = mapReverieSnapshot(source).pages;
+    const expected = mapFactsDbSnapshot(source).pages;
     for (const page of expected) {
       const stored = pageById(page.frontmatter.imported_from?.id ?? '');
       expect(stored.content).toBe(page.content);
@@ -584,7 +584,7 @@ describe('omc memory import --from reverie', () => {
     process.env.OMC_WIKI_HISTORY = '1';
     const source = snapshot([old1('new1'), new1()], [{ from: 'old1', to: 'new1' }]);
     await run(source, { apply: true });
-    const [receipt] = receiptIds('reverie-');
+    const [receipt] = receiptIds('facts-db-');
     runWikiLifecycle(libraryRoot(), { action: 'undo', target: receipt, requestId: 'req-undo-by-user', reason: 'wrong replacement' });
 
     const again = await run(source, { apply: true, verify: true });
@@ -638,7 +638,7 @@ describe('omc memory import --from reverie', () => {
   });
 
   it('episodes and entities are imported as pages next to facts', async () => {
-    const episode: ReverieEpisode = {
+    const episode: FactsDbEpisode = {
       id: 'e1',
       key: stableKey('episode', 'e1', CREATED_A1),
       situation: 'Deploy failed',
@@ -650,7 +650,7 @@ describe('omc memory import --from reverie', () => {
       accessedAt: null,
       tags: [],
     };
-    const entity: ReverieEntity = { id: 'n1', name: 'Wojtek', entityType: 'person', createdAt: CREATED_A1 };
+    const entity: FactsDbEntity = { id: 'n1', name: 'Wojtek', entityType: 'person', createdAt: CREATED_A1 };
 
     const report = await run({ ...snapshot([a1()]), episodes: [episode], entities: [entity] }, { apply: true });
 
@@ -769,7 +769,7 @@ describe('omc memory import --from reverie', () => {
     expect(back.replacements.applied).toBe(1);
     expect(lifecycleOf('a1')).toBe('superseded');
     expect(supersededByOf('a1')).toBe(pageById('x1').filename);
-    expect(new Set(receiptIds('reverie-')).size).toBe(3);
+    expect(new Set(receiptIds('facts-db-')).size).toBe(3);
     expect(back.verifyDiffs).toEqual([]);
     await expectRepeatChangesNothing(replacing);
   });
@@ -907,7 +907,7 @@ describe('omc memory import --from reverie', () => {
     await run(current, { apply: true });
     runWikiLifecycle(libraryRoot(), {
       action: 'undo',
-      target: receiptIds('reverie-')[0],
+      target: receiptIds('facts-db-')[0],
       requestId: 'req-undo-row-19',
       reason: 'wrong replacement',
     });
@@ -930,7 +930,7 @@ describe('omc memory import --from reverie', () => {
     await run(snapshot([a1()]), { apply: true });
     runWikiLifecycle(libraryRoot(), {
       action: 'undo',
-      target: receiptIds('reverie-')[0],
+      target: receiptIds('facts-db-')[0],
       requestId: 'req-undo-row-21',
       reason: 'still needed',
     });
@@ -1026,7 +1026,7 @@ describe('omc memory import --from reverie', () => {
   });
 
   it('an excluded entry with a mention, a link and a replacement is not dropped, and --verify finds no difference', async () => {
-    const source: ReverieSnapshot = {
+    const source: FactsDbSnapshot = {
       ...snapshot([fact('a1', 'Alpha fact text', CREATED_A1, { supersededBy: 'a2', tags: ['hold'] }), a2()], [{ from: 'a1', to: 'a2' }]),
       entities: [{ id: 'e1', name: 'Gamma entity', entityType: 'project', createdAt: '2026-02-06T00:00:00.000Z' }],
       mentions: [{ memoryId: 'a1', entityId: 'e1', role: null }],
@@ -1044,7 +1044,7 @@ describe('omc memory import --from reverie', () => {
   });
 
   it('a mention of a row that is not in the database is still dropped beside an excluded entry with a mention', async () => {
-    const source: ReverieSnapshot = {
+    const source: FactsDbSnapshot = {
       ...snapshot([fact('a1', 'Alpha fact text', CREATED_A1, { tags: ['hold'] }), a2()]),
       entities: [{ id: 'e1', name: 'Gamma entity', entityType: 'project', createdAt: '2026-02-06T00:00:00.000Z' }],
       mentions: [
@@ -1143,7 +1143,7 @@ describe('omc memory import --from reverie', () => {
   it('an interruption after the page is written, before its receipt, is completed under the same request id', async () => {
     const { backup, request, replacing } = await replacementInterrupted();
     const wiki = getWikiDir(libraryRoot());
-    restoreFrom(backup, [reverieJournalFile(), join(wiki, mappedName(replacing, 'new1'))]);
+    restoreFrom(backup, [factsDbJournalFile(), join(wiki, mappedName(replacing, 'new1'))]);
     rmSync(join(wiki, RECEIPTS_DIR, `${request.requestId}.json`));
     writePending(old1().key, request);
 
@@ -1159,7 +1159,7 @@ describe('omc memory import --from reverie', () => {
 
   it('an interruption after the receipt, before the journal, records the state without touching the pages', async () => {
     const { backup, request, replacing } = await replacementInterrupted();
-    restoreFrom(backup, [reverieJournalFile()]);
+    restoreFrom(backup, [factsDbJournalFile()]);
     writePending(old1().key, request);
 
     const resumed = await run(replacing, { apply: true, verify: true });
@@ -1174,7 +1174,7 @@ describe('omc memory import --from reverie', () => {
   });
 });
 
-describe('omc memory import --from reverie: origin and approvals', () => {
+describe('omc memory import --from facts-db: origin and approvals', () => {
   it('--as-owner gives a new page the owner origin, and approves nothing', async () => {
     const report = await run(snapshot([a1()]), { apply: true, asOwner: true });
 
@@ -1380,18 +1380,18 @@ function shaOfLibraryFile(filename: string): string {
 }
 
 /** Imports the source and approves its pages, as the preview of the source shows them. */
-async function approveAll(source: ReverieSnapshot): Promise<void> {
+async function approveAll(source: FactsDbSnapshot): Promise<void> {
   const preview = await run(source);
   await run(source, { apply: true, approve: true, shown: preview.sums });
 }
 
-describe('omc memory import --from reverie: approvals through a replacement', () => {
+describe('omc memory import --from facts-db: approvals through a replacement', () => {
   beforeEach(() => {
     process.env.OMC_WIKI_HISTORY = '1';
   });
 
   /** Fact a1 is replaced by x1: the source holds both, and a1 names x1 as the fact that replaces it. */
-  function replacing(): ReverieSnapshot {
+  function replacing(): FactsDbSnapshot {
     return snapshot([a1To('x1'), x1()], [{ from: 'a1', to: 'x1' }]);
   }
 
@@ -1551,7 +1551,7 @@ describe('omc memory import --from reverie: approvals through a replacement', ()
     approveGlobalEntries([{ entryId: 'own-rule.md', sha256: shaOfLibraryFile('own-rule.md') }]);
     await approveAll(snapshot([a1()]));
     // The export holds a copy of the user page. The replacement of a1 names that copy, so a1 is replaced by the user page.
-    const source: ReverieSnapshot = {
+    const source: FactsDbSnapshot = {
       ...snapshot([a1To(copyId), fact(copyId, 'Own rule text', X1_CREATED)], [{ from: 'a1', to: copyId }]),
       exportRecords: new Map([[rowKey('fact', copyId), true]]),
     };
@@ -1579,18 +1579,18 @@ describe('omc memory import --from reverie: approvals through a replacement', ()
 });
 
 describe('links of the database', () => {
-  type Edge = ReverieSnapshot['edges'][number];
+  type Edge = FactsDbSnapshot['edges'][number];
 
   function edge(srcId: string, dstId: string, edgeType: string, createdAt = CREATED_A1): Edge {
     return { srcId, dstId, edgeType, weight: null, createdAt };
   }
 
   /** Fact a1 and fact a2 with the given edges. */
-  function linked(edges: Edge[]): ReverieSnapshot {
+  function linked(edges: Edge[]): FactsDbSnapshot {
     return { ...snapshot([a1(), a2()]), edges };
   }
 
-  /** The relations a page holds, found by the reverie id of the page. */
+  /** The relations a page holds, found by the facts database id of the page. */
   function relationsOf(id: string) {
     return pageById(id).frontmatter.relations ?? [];
   }
@@ -1599,12 +1599,12 @@ describe('links of the database', () => {
     process.env.OMC_WIKI_HISTORY = '1';
   });
 
-  it('a link is a relation of its source page, with source reverie and no quote, and the text of the page is still the imported text', async () => {
+  it('a link is a relation of its source page, with source facts-db and no quote, and the text of the page is still the imported text', async () => {
     const source = linked([edge('a1', 'a2', 'supports')]);
 
     const report = await run(source, { apply: true, verify: true });
 
-    expect(relationsOf('a1')).toEqual([{ rel: 'SUPPORTS', to: pageById('a2').filename, source: 'reverie', evidence: '' }]);
+    expect(relationsOf('a1')).toEqual([{ rel: 'SUPPORTS', to: pageById('a2').filename, source: 'facts-db', evidence: '' }]);
     expect(relationsOf('a2')).toEqual([]);
     expect(changedByHand(pageById('a1'))).toBe(false);
     expect(report.verifyDiffs).toEqual([]);
@@ -1680,7 +1680,7 @@ describe('links of the database', () => {
     expect(pageById('a1').frontmatter.updated).toBe(updated);
     expect(changedByHand(pageById('a1'))).toBe(false);
 
-    const revised: ReverieSnapshot = { ...snapshot([fact('a1', 'Alpha fact revised', CREATED_A1), a2()]), edges: [] };
+    const revised: FactsDbSnapshot = { ...snapshot([fact('a1', 'Alpha fact revised', CREATED_A1), a2()]), edges: [] };
     const report = await run(revised, { apply: true, verify: true });
 
     expect(actionOf(report, 'a1')).toBe('update');
@@ -1735,7 +1735,7 @@ describe('links of the database', () => {
   });
 
   it('the report counts every link of the database once: linked, or the reason it is not', async () => {
-    const source: ReverieSnapshot = {
+    const source: FactsDbSnapshot = {
       ...snapshot([a1(), a2()]),
       edges: [
         edge('a1', 'a2', 'supports'),
@@ -1761,7 +1761,7 @@ describe('links of the database', () => {
   });
 
   it('a fact links to its episode by a legacy link and an entry to its entity by an edge, and a repeat writes no second link', async () => {
-    const episode: ReverieEpisode = {
+    const episode: FactsDbEpisode = {
       id: 'e1',
       key: stableKey('episode', 'e1', CREATED_A1),
       situation: 'Deploy failed',
@@ -1773,8 +1773,8 @@ describe('links of the database', () => {
       accessedAt: null,
       tags: [],
     };
-    const entity: ReverieEntity = { id: 'n1', name: 'Wojtek', entityType: 'person', createdAt: CREATED_A1 };
-    const source: ReverieSnapshot = {
+    const entity: FactsDbEntity = { id: 'n1', name: 'Wojtek', entityType: 'person', createdAt: CREATED_A1 };
+    const source: FactsDbSnapshot = {
       ...snapshot([a1(), a2()]),
       episodes: [episode],
       entities: [entity],
@@ -1784,8 +1784,8 @@ describe('links of the database', () => {
 
     const report = await run(source, { apply: true, verify: true });
 
-    expect(relationsOf('a1')).toEqual([{ rel: 'REFERS_TO', to: pageById('n1').filename, source: 'reverie', evidence: '' }]);
-    expect(relationsOf('a2')).toEqual([{ rel: 'EVIDENCE', to: pageById('e1').filename, source: 'reverie', evidence: '' }]);
+    expect(relationsOf('a1')).toEqual([{ rel: 'REFERS_TO', to: pageById('n1').filename, source: 'facts-db', evidence: '' }]);
+    expect(relationsOf('a2')).toEqual([{ rel: 'EVIDENCE', to: pageById('e1').filename, source: 'facts-db', evidence: '' }]);
     expect(relationsOf('e1')).toEqual([]);
     expect(relationsOf('n1')).toEqual([]);
     expect(report.links).toEqual({
@@ -1800,8 +1800,8 @@ describe('links of the database', () => {
   });
 
   it('a link to an entity that has no creation time is counted as a missing end, and no page is written for the entity', async () => {
-    const entity: ReverieEntity = { id: 'n2', name: 'Nobody', entityType: 'person', createdAt: null };
-    const source: ReverieSnapshot = {
+    const entity: FactsDbEntity = { id: 'n2', name: 'Nobody', entityType: 'person', createdAt: null };
+    const source: FactsDbSnapshot = {
       ...snapshot([a1()]),
       entities: [entity],
       edges: [edge('a1', 'n2', 'refers_to')],
@@ -1830,7 +1830,7 @@ describe('links of the database', () => {
   it('an update of the text keeps the links of the page', async () => {
     const source = linked([edge('a1', 'a2', 'supports')]);
     await run(source, { apply: true });
-    const revised: ReverieSnapshot = { ...snapshot([fact('a1', 'Alpha fact revised', CREATED_A1), a2()]), edges: source.edges };
+    const revised: FactsDbSnapshot = { ...snapshot([fact('a1', 'Alpha fact revised', CREATED_A1), a2()]), edges: source.edges };
 
     const report = await run(revised, { apply: true, verify: true });
 
@@ -1840,7 +1840,7 @@ describe('links of the database', () => {
   });
 
   /** Fact a1 with an edge to a2, which the database does not hold yet: the edge is in a1's source from the start. */
-  function sourceWithoutTarget(): ReverieSnapshot {
+  function sourceWithoutTarget(): FactsDbSnapshot {
     return { ...snapshot([a1()]), edges: [edge('a1', 'a2', 'supports')] };
   }
 
@@ -1888,7 +1888,7 @@ describe('links of the database', () => {
     const approvedBefore = shaOfLibraryFile(file);
     expect(relationsOf('a1')).toHaveLength(1);
 
-    // The target leaves the database, and the edge stays in it, so a1 does not change in reverie.
+    // The target leaves the database, and the edge stays in it, so a1 does not change in the facts database.
     const report = await run(sourceWithoutTarget(), { apply: true });
 
     expect(relationsOf('a1')).toEqual([]);

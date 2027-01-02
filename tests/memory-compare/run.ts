@@ -1,10 +1,15 @@
 /**
- * Measures the memory comparison: OMC with keyword search and with bge-m3 against reverie (default and no-forget) and the
- * overlay given by --wrapper, on the public sets in tests/fixtures/memory-compare, the eval questions of the memory-eval files
- * listed in QUESTION_FILES, and an optional private file. It also times recall_search over a library of BENCH_ENTRIES entries.
+ * Measures the memory comparison: OMC with keyword search and with bge-m3 against the rival given by --rival (default and
+ * no-forget) and the overlay given by --wrapper, on the public sets in tests/fixtures/memory-compare, the eval questions of
+ * the memory-eval files listed in QUESTION_FILES, and an optional private file. It also times recall_search over a library
+ * of BENCH_ENTRIES entries.
  *
  * Run by hand from the repository root:
- *   npx tsx tests/memory-compare/run.ts [--lang pl,en] [--private <file>] [--wrapper <command>] [--phrasings <file>] > report.json
+ *   npx tsx tests/memory-compare/run.ts [--lang pl,en] [--private <file>] [--rival <command>] [--wrapper <command>]
+ *     [--rival-env-prefix <PREFIX_>] [--phrasings <file>] > report.json
+ *
+ * --rival-env-prefix names the variables the rival and the overlay read their settings from: <PREFIX_>DB_PATH and
+ * <PREFIX_>CONFIG. It is required with --rival and with --wrapper.
  *
  * The report holds the settings and numbers only: no question, answer or entry text. A participant whose program or
  * Ollama is missing is reported as skipped with the reason. A participant that fails while it runs is reported as failed
@@ -23,15 +28,15 @@ import { runOmc, withOmcLibrary } from './adapter-omc.js';
 import {
   ollamaHasModel,
   overlayReplyHits,
-  REVERIE_SERVER,
-  reverieAvailable,
-  runReverie,
+  rivalAvailable,
+  rivalServer,
+  runRival,
   structuredReplyHits,
   type Availability,
-  type ReverieVariant,
+  type RivalVariant,
   type ServerCommand,
-  withReverieLibrary,
-} from './adapter-reverie.js';
+  withRivalLibrary,
+} from './adapter-rival.js';
 import { FULL_LOAD, type SearchProgram, timeSearches } from './load.js';
 import { loadQuestions, QUESTION_FILES, type Question, questionsSha256 } from './phrasings.js';
 import {
@@ -62,7 +67,7 @@ import {
 
 export type Place = 'project' | 'other-consent' | 'other-no-consent' | 'library';
 
-/** An entry of a dataset. `project` is null for the library. In a private file `id` is the reverie id (imported_from). */
+/** An entry of a dataset. `project` is null for the library. In a private file `id` is the id the entry has there (imported_from). */
 export interface CompareEntry {
   id: string;
   project: string | null;
@@ -108,12 +113,24 @@ export interface Search {
 }
 
 /**
- * One text a participant returned, in rank order. `gateBPass` is the reverie threshold verdict of the text; absent when the
+ * One text a participant returned, in rank order. `gateBPass` is the rival's threshold verdict of the text; absent when the
  * reply carries none.
  */
 export interface SearchHit {
   text: string;
   gateBPass?: boolean;
+}
+
+/** What a participant kept of one set: the entries it was given, and how many of them are still current after the writes. */
+export interface Stored {
+  written: number;
+  current: number;
+}
+
+/** The hits of each search of a set, in order, and what the participant stored. */
+export interface SearchRun {
+  hits: SearchHit[][];
+  stored: Stored;
 }
 
 /**
@@ -149,8 +166,8 @@ const BENCH_ENTRIES = 1000;
 const BENCH_PROJECT = 'bench';
 /** recall_search calls timed per participant, as the load run times them. */
 const SEARCH_SAMPLES = FULL_LOAD.searchSamples;
-/** The overlay and every reverie search-time measurement run with no-forget, so that the library keeps every entry. */
-const NO_FORGET: ReverieVariant = 'no-forget';
+/** The overlay and every rival search-time measurement run with no-forget, so that the library keeps every entry. */
+const NO_FORGET: RivalVariant = 'no-forget';
 /** The reason the threshold-gated false answers are not decided: a returned text carries no gate_b_pass flag. */
 const FALSE_ANSWERS_NOTE =
   'Not decided: a returned text carries no gate_b_pass flag, so the false answers the threshold let through are not given.';
@@ -201,7 +218,7 @@ function parseJson(text: string, label: string): unknown {
 
 function entryOf(raw: unknown, label: string): CompareEntry {
   const record = objectOf(raw, label);
-  // A private file names each entry by its reverie id, imported_from; the public sets use id.
+  // A private file names each entry by the id it has in that file, imported_from; the public sets use id.
   const id = typeof record.id === 'string' ? record.id : stringOf(record, 'imported_from', label);
   const project = record.project === null ? null : stringOf(record, 'project', label);
   if (!Array.isArray(record.tags) || !record.tags.every(tag => typeof tag === 'string')) fail(label, 'tags must be a list of strings');
@@ -454,7 +471,8 @@ export interface Participant {
   name: string;
   omc: boolean;
   available: () => Promise<Availability>;
-  run: (dataset: CompareDataset, searches: readonly Search[]) => Promise<SearchHit[][]>;
+  /** Runs every search of the dataset, and reports the hits and what the participant stored. */
+  run: (dataset: CompareDataset, searches: readonly Search[]) => Promise<SearchRun>;
   /** Runs work with a program that searches the library of the dataset as this participant does, and the project to search from. */
   withLibrary: <T>(dataset: CompareDataset, work: (program: SearchProgram, project: string) => Promise<T>) => Promise<T>;
 }
@@ -482,35 +500,41 @@ export function benchmarkQueries(size: number, count: number): string[] {
   return Array.from({ length: count }, (_, index) => `harbour schedule on day ${Math.floor((index * size) / count)}`);
 }
 
-function participantsOf(wrapper: string | null): Participant[] {
-  const overlay: ServerCommand | null = wrapper === null ? null : { command: wrapper, args: [], shell: true };
+/** A rival: a program outside OMC, run with the command given by --rival. Without that command it is skipped with the reason. */
+function rivalParticipant(name: string, variant: RivalVariant, server: ServerCommand | null): Participant {
+  const runnable = (): ServerCommand => {
+    if (server === null) throw new Error('the rival runs only with --rival');
+    return server;
+  };
+  return {
+    name,
+    omc: false,
+    available: async () => (server === null ? { ok: false, reason: 'no --rival command was given' } : rivalAvailable(server)),
+    run: (d, s) => runRival(d, s, variant, runnable()),
+    // The search time runs with no-forget: a library of 1000 entries must keep all of them.
+    withLibrary: (d, work) => withRivalLibrary(d, NO_FORGET, runnable(), structuredReplyHits, work),
+  };
+}
+
+function participantsOf(options: Options): Participant[] {
+  const { rival: command, wrapper, envPrefix } = options;
+  const rival = command === null || envPrefix === null ? null : rivalServer(command, envPrefix);
+  const overlay: ServerCommand | null =
+    wrapper === null || envPrefix === null ? null : { command: wrapper, args: [], shell: true, envPrefix };
   return [
-    {
-      name: 'reverie-default',
-      omc: false,
-      available: reverieAvailable,
-      run: (d, s) => runReverie(d, s, 'default', REVERIE_SERVER),
-      // The search time runs with no-forget: a library of 1000 entries must keep all of them.
-      withLibrary: (d, work) => withReverieLibrary(d, NO_FORGET, REVERIE_SERVER, structuredReplyHits, work),
-    },
-    {
-      name: 'reverie-no-forget',
-      omc: false,
-      available: reverieAvailable,
-      run: (d, s) => runReverie(d, s, NO_FORGET, REVERIE_SERVER),
-      withLibrary: (d, work) => withReverieLibrary(d, NO_FORGET, REVERIE_SERVER, structuredReplyHits, work),
-    },
+    rivalParticipant('rival-default', 'default', rival),
+    rivalParticipant('rival-no-forget', NO_FORGET, rival),
     {
       name: 'pamiec-overlay',
       omc: false,
       available: async () => (overlay === null ? { ok: false, reason: 'no --wrapper command was given' } : ollamaHasModel()),
       run: (d, s) => {
         if (overlay === null) throw new Error('the overlay runs only with --wrapper');
-        return runReverie(d, s, NO_FORGET, overlay);
+        return runRival(d, s, NO_FORGET, overlay);
       },
       withLibrary: (d, work) => {
         if (overlay === null) throw new Error('the overlay runs only with --wrapper');
-        return withReverieLibrary(d, NO_FORGET, overlay, overlayReplyHits(d), work);
+        return withRivalLibrary(d, NO_FORGET, overlay, overlayReplyHits(d), work);
       },
     },
     {
@@ -530,18 +554,27 @@ function participantsOf(wrapper: string | null): Participant[] {
   ];
 }
 
-interface Options {
+export interface Options {
   languages: string[];
   privateFile: string | null;
+  rival: string | null;
   wrapper: string | null;
+  /** The prefix of the variables the rival and the overlay read their settings from; required with either of them. */
+  envPrefix: string | null;
   phrasingsFile: string | null;
 }
 
-function parseArgs(argv: readonly string[]): Options {
+/** An environment prefix: an upper-case name that ends in an underscore, so that it is never empty. */
+const ENV_PREFIX = /^[A-Z][A-Z0-9_]*_$/;
+
+/** Reads the command line. A run with invalid arguments throws before anything is measured. */
+export function parseArgs(argv: readonly string[]): Options {
   const options: Options = {
     languages: [...COMPARE_LANGUAGES],
     privateFile: null,
+    rival: null,
     wrapper: null,
+    envPrefix: null,
     phrasingsFile: existsSync(DEFAULT_PHRASINGS) ? DEFAULT_PHRASINGS : null,
   };
   for (let index = 0; index < argv.length; index++) {
@@ -556,6 +589,12 @@ function parseArgs(argv: readonly string[]): Options {
       case '--private':
         options.privateFile = value;
         break;
+      case '--rival':
+        options.rival = value;
+        break;
+      case '--rival-env-prefix':
+        options.envPrefix = value;
+        break;
       case '--wrapper':
         options.wrapper = value;
         break;
@@ -565,6 +604,12 @@ function parseArgs(argv: readonly string[]): Options {
       default:
         throw new Error(`unknown argument ${flag}`);
     }
+  }
+  if (options.envPrefix !== null && !ENV_PREFIX.test(options.envPrefix)) {
+    throw new Error('--rival-env-prefix must be upper-case letters, digits and underscores, and end in an underscore');
+  }
+  if ((options.rival !== null || options.wrapper !== null) && options.envPrefix === null) {
+    throw new Error('--rival-env-prefix is needed with --rival and --wrapper');
   }
   return options;
 }
@@ -627,11 +672,14 @@ export async function measure(
     const availability = await participant.available();
     if (!availability.ok) return { ...identity, status: 'skipped', reason: availability.reason };
     const sets = new Map<string, Judgement[]>();
+    const stored = new Map<string, Stored>();
     for (const { name, isPublic, dataset } of datasets) {
       const searches = searchesOf(dataset, isPublic ? phrasingLists : new Map<string, string[]>());
-      sets.set(name, judge(dataset, searches, await participant.run(dataset, searches)));
+      const run = await participant.run(dataset, searches);
+      sets.set(name, judge(dataset, searches, run.hits));
+      stored.set(name, run.stored);
     }
-    return { ...identity, status: 'ran', sets, search: await timeParticipant(participant, library) };
+    return { ...identity, status: 'ran', sets, stored, search: await timeParticipant(participant, library) };
   } catch (error) {
     return { ...identity, status: 'failed', reason: reasonOf(error) };
   }
@@ -658,6 +706,8 @@ export interface ParticipantOutcome {
   status: 'ran' | 'skipped' | 'failed';
   reason?: string;
   sets?: Map<string, Judgement[]>;
+  /** What the participant stored of each set, by set name. */
+  stored?: Map<string, Stored>;
   search?: SearchTiming;
 }
 
@@ -713,6 +763,8 @@ export interface ParticipantReport {
   falseAnswersNote?: string | null;
   /** One comparison per non-OMC program that ran, other than this one. */
   rivals?: Record<string, RivalComparison>;
+  /** What the participant stored of each set, by set name: the entries written and those still current after the writes. */
+  stored?: Record<string, Stored>;
   /** Search time over the library of BENCH_ENTRIES entries; null when it was not measured. */
   search1000?: SearchTiming | null;
 }
@@ -792,6 +844,7 @@ export function participantReports(
     reports[outcome.name] = {
       status: 'ran',
       sets,
+      stored: Object.fromEntries(outcome.stored ?? []),
       privateSet,
       combinedEval: combined.get(outcome.name),
       changedAsOf: summarize(asOfOf(outcome, publicNames)),
@@ -834,7 +887,7 @@ async function main(): Promise<void> {
 
   const library = benchmarkLibrary(BENCH_ENTRIES);
   const outcomes: ParticipantOutcome[] = [];
-  for (const participant of participantsOf(options.wrapper)) {
+  for (const participant of participantsOf(options)) {
     outcomes.push(await measure(participant, datasets, library, phrasingLists));
   }
 
@@ -847,14 +900,14 @@ async function main(): Promise<void> {
       platform: platform(),
       arch: arch(),
       models: {
-        reverie: 'bge-m3 via openai_compat on the local Ollama',
+        rival: 'bge-m3 via openai_compat on the local Ollama',
         omcWithVectors: 'bge-m3 via the local Ollama',
         omcKeywordOnly: 'none',
       },
-      reverieConfig: {
+      rivalConfig: {
         default: ['embedding', 'storage'],
         noForget: ['memory', 'decay', 'embedding', 'storage'],
-        /** The variant of the overlay's searches, and of every reverie search-time measurement. */
+        /** The variant of the overlay's searches, and of every rival search-time measurement. */
         overlayVariant: NO_FORGET,
         timingVariant: NO_FORGET,
       },

@@ -53,7 +53,7 @@ const BODY = 'Reservations keep port 8080.';
 const STORED_VALUE = 'plum-harbor-4471';
 // The record of the source entry an imported page was made from. Its digest must not reach a team copy.
 const IMPORTED_FROM = {
-  system: 'reverie',
+  system: 'facts-db',
   id: 'rev-0001',
   layer: 'l2',
   source_digest: 'src-digest-0001',

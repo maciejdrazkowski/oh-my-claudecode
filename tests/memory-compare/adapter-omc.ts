@@ -22,10 +22,10 @@ import { globalIndexPath, memoryIndexPath } from '../../src/hooks/wiki/memory-in
 import { memorySaveTool } from '../../src/tools/memory-save.js';
 import { recallSearchReply } from '../../src/tools/recall-tools.js';
 import { clearWorktreeCache } from '../../src/lib/worktree-paths.js';
-import { cleanupOnInterrupt } from './adapter-reverie.js';
+import { cleanupOnInterrupt } from './adapter-rival.js';
 import { TOP_K } from './metrics.js';
 import { recallRowHits, type SearchProgram } from './load.js';
-import type { CompareDataset, CompareEntry, Search, SearchHit } from './run.js';
+import type { CompareDataset, CompareEntry, Search, SearchHit, SearchRun, Stored } from './run.js';
 
 /** The reply shape the tool functions return: text parts and an error flag. */
 interface Reply {
@@ -152,10 +152,11 @@ function projectOf(entry: CompareEntry): string {
 /**
  * Saves every entry with keep_both, so that similar entries never stop a save, and approves it unless its place is
  * other-no-consent. Library entries go to the global library, the others to their project. The title is saved as the
- * entry's own title, and the body as its content.
+ * entry's own title, and the body as its content. Returns the entries written and the distinct active entries read back.
  */
-async function writeEntries(dataset: CompareDataset, roots: ReadonlyMap<string, string>): Promise<void> {
+async function writeEntries(dataset: CompareDataset, roots: ReadonlyMap<string, string>): Promise<Stored> {
   const anchor = checkoutOf(roots, LIBRARY_ANCHOR);
+  const active = new Set<string>();
   for (const entry of dataset.entries) {
     const library = entry.place === 'library';
     const root = checkoutOf(roots, repositoryOf(entry));
@@ -171,11 +172,13 @@ async function writeEntries(dataset: CompareDataset, roots: ReadonlyMap<string, 
       const id = savedId(reply);
       const record = readEntry(library ? globalWikiOf(anchor) : root, id);
       if (record === null) throw new Error('an entry cannot be read back');
+      if (record.lifecycle === 'active') active.add(record.path);
       if (entry.place === 'other-no-consent') return;
       if (library) approveGlobalEntry(id, record.sha256);
       else approveEntry(root, id, record.sha256);
     });
   }
+  return { written: dataset.entries.length, current: active.size };
 }
 
 /** The blocks of a recall_search reply: one hit per `[n] scope=` head, its text up to the next head or neighbor line. */
@@ -301,13 +304,13 @@ async function withOmcEnv<T>(home: string, embed: boolean, run: () => Promise<T>
 
 /**
  * Writes the dataset into a fresh OMC home, warms up every checkout and, with vectors, checks them; then runs work with
- * the checkouts by project name. The temporary home and checkouts are removed afterwards.
+ * the checkouts by project name and the stored counts. The temporary home and checkouts are removed afterwards.
  */
 async function prepareOmc<T>(
   dataset: CompareDataset,
   searches: readonly Search[],
   embed: boolean,
-  work: (roots: ReadonlyMap<string, string>) => Promise<T>,
+  work: (roots: ReadonlyMap<string, string>, stored: Stored) => Promise<T>,
 ): Promise<T> {
   const cwd = process.cwd();
   const roots = new Map<string, string>();
@@ -329,9 +332,9 @@ async function prepareOmc<T>(
     createCheckouts(dataset, searches, roots);
     return await withOmcEnv(created, embed, async () => {
       grantConsent(dataset, roots);
-      await writeEntries(dataset, roots);
+      const stored = await writeEntries(dataset, roots);
       await warmUp(roots, embed ? indexFilesOf(dataset, roots) : []);
-      return work(roots);
+      return work(roots, stored);
     });
   } finally {
     stopOnInterrupt();
@@ -339,12 +342,15 @@ async function prepareOmc<T>(
   }
 }
 
-/** Writes the dataset into a fresh OMC home and runs every search in order. Returns the hits of each search. */
-export function runOmc(dataset: CompareDataset, searches: readonly Search[], embed: boolean): Promise<SearchHit[][]> {
-  return prepareOmc(dataset, searches, embed, async roots => {
+/**
+ * Writes the dataset into a fresh OMC home and runs every search in order. Returns the hits of each search, and the stored
+ * counts.
+ */
+export function runOmc(dataset: CompareDataset, searches: readonly Search[], embed: boolean): Promise<SearchRun> {
+  return prepareOmc(dataset, searches, embed, async (roots, stored) => {
     const hits: SearchHit[][] = [];
     for (const search of searches) hits.push(await recall(search, roots));
-    return hits;
+    return { hits, stored };
   });
 }
 

@@ -1,24 +1,24 @@
 /**
- * Writes a copy of the reverie database that carries the changes of the memory library (`omc memory export --to reverie`).
+ * Writes a copy of the facts database that carries the changes of the memory library (`omc memory export --to facts-db`).
  *
  * The original is only read: it is copied with its log and journal into a private folder, the copy is changed inside one transaction,
  * and the finished copy is published once, under a new name that must not exist. Nothing is created beside the original.
  *
- * Rows follow the pages of the library and of the registered projects. A page the reverie import wrote keeps its row id
+ * Rows follow the pages of the library and of the registered projects. A page the import from the facts database wrote keeps its row id
  * (`imported_from.id`), and it changes its row only where the page changed in OMC since the import: its text, or its state (active,
  * replaced or withdrawn) as the import last set it in the journal. Any other page gets a row whose id is a digest of its file name and
  * creation time, so a repeat export gives the same id. A page the user deleted after the import is removed with its row.
  *
  * The copy keeps, in its table `omc_export`, the digest of each row the export wrote and the values the page had at that write; a later
- * write takes only the columns whose values changed since. Only a copy holds that table. The reverie reader
- * reports whether each recorded row still holds its digest, and the import reads that, so a change made in reverie is told from the
- * export's own write. A row with a digest is written or removed only while the reverie database still holds that digest, so a change
- * or a deletion made in reverie after the export is kept. A row without one follows the import's rules: an imported row is written only
+ * write takes only the columns whose values changed since. Only a copy holds that table. The facts database reader
+ * reports whether each recorded row still holds its digest, and the import reads that, so a change made in the facts database is told from the
+ * export's own write. A row with a digest is written or removed only while the facts database still holds that digest, so a change
+ * or a deletion made in the facts database after the export is kept. A row without one follows the import's rules: an imported row is written only
  * while it reads as the import read it, and a page the user wrote gets a row only when no row of its id exists. A row whose private block
  * the page does not have is kept. Otherwise the page is skipped, and neither the row nor the copy is written for it. A new row, and a row
- * whose text changed, lose their vector, so `reverie reindex` counts them again. Links to a removed row are removed with it.
+ * whose text changed, lose their vector, so the reindex command of the program that uses this database counts them again. Links to a removed row are removed with it.
  *
- * Foreign keys are not enforced on the copy. A replacement may name a row that the copy does not hold, as the reverie reader takes it.
+ * Foreign keys are not enforced on the copy. A replacement may name a row that the copy does not hold, as the facts database reader takes it.
  */
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -46,7 +46,7 @@ import { type FtsDatabase, openFtsDatabase } from '../../lib/fts-store.js';
 import { globalWikiOf } from '../memory/global.js';
 import { listProjects } from '../memory/projects.js';
 import { importText } from './imported.js';
-import { copyStable, ReverieDbError, readReverieDb, rowDigest, stableKey, toUtcIso } from './reverie-db.js';
+import { copyStable, FactsDbError, readFactsDb, rowDigest, stableKey, toUtcIso } from './facts-db.js';
 import {
   changedByHand,
   identityOf,
@@ -54,10 +54,10 @@ import {
   ownRowId,
   pendingLanded,
   readJournal,
-  reverieJournalFile,
+  factsDbJournalFile,
   selectSnapshot,
-} from './reverie-import.js';
-import { mapReverieSnapshot } from './reverie-map.js';
+} from './facts-db-import.js';
+import { mapFactsDbSnapshot } from './facts-db-map.js';
 
 type Db = FtsDatabase['db'];
 type Layer = 'fact' | 'episode' | 'entity';
@@ -73,7 +73,7 @@ interface Recorded {
   readonly written: Values;
 }
 
-const REVERIE = 'reverie';
+const FACTS_DB = 'facts-db';
 const LAYERS: readonly Layer[] = ['fact', 'episode', 'entity'];
 const TABLE: Readonly<Record<Layer, string>> = { fact: 'facts', episode: 'episodes', entity: 'entities' };
 const EPISODE_COLUMNS: readonly string[] = ['situation', 'action', 'outcome', 'preemptive'];
@@ -98,30 +98,30 @@ const PRIVATE_FILE_MODE = 0o600;
 const ID_TAIL_CHARS = 8;
 const NO_FILE = 'none';
 /**
- * The copy's table of records: the digest the export wrote for each row it wrote, and the values the page had at that write. The reverie
+ * The copy's table of records: the digest the export wrote for each row it wrote, and the values the page had at that write. The facts database
  * reader reads the digests when the table is there. An empty digest marks an imported row the export withdrew: it is written again once
  * its page is back.
  */
 const RECORD_TABLE_SQL = 'CREATE TABLE IF NOT EXISTS omc_export (layer TEXT NOT NULL, id TEXT NOT NULL, digest TEXT NOT NULL, written TEXT NOT NULL, PRIMARY KEY (layer, id))';
 const DIGEST_CHUNK_BYTES = 1024 * 1024;
 
-export type ReverieExportErrorCode = 'refused' | 'unreadable' | 'busy' | 'changed';
+export type FactsDbExportErrorCode = 'refused' | 'unreadable' | 'busy' | 'changed';
 
 /** The copy is not written. `code` says why in a form the caller can branch on. */
-export class ReverieExportError extends Error {
-  readonly code: ReverieExportErrorCode;
+export class FactsDbExportError extends Error {
+  readonly code: FactsDbExportErrorCode;
 
-  constructor(code: ReverieExportErrorCode, message: string) {
+  constructor(code: FactsDbExportErrorCode, message: string) {
     super(message);
-    this.name = 'ReverieExportError';
+    this.name = 'FactsDbExportError';
     this.code = code;
   }
 }
 
-export interface ReverieExportOptions {
+export interface FactsDbExportOptions {
   /** The project whose memory library is exported. */
   projectRoot: string;
-  /** The reverie database. It is only read: the copy is made from it. */
+  /** The facts database. It is only read: the copy is made from it. */
   dbPath: string;
   /** The copy to write. It must not exist, and must not be the database or its log. */
   outPath: string;
@@ -131,7 +131,7 @@ export interface ReverieExportOptions {
   beforePublish?: () => void;
 }
 
-export interface ReverieExportReport {
+export interface FactsDbExportReport {
   outPath: string;
   /** SHA-256 of the database with its log and journal, before and after the export: the same value means the original did not change. */
   sourceSha256: string;
@@ -149,7 +149,7 @@ export interface ReverieExportReport {
   withdrawn: number;
   /** Rows removed because the user deleted their page after the import. */
   removed: number;
-  /** Rows whose vector was cleared, so that `reverie reindex` counts them again. */
+  /** Rows whose vector was cleared, so that the reindex command of the program that uses this database counts them again. */
   vectorsMarked: number;
   /** Pages and rows left out, with the reason. */
   skipped: string[];
@@ -198,23 +198,23 @@ interface Counts {
   vectorsMarked: number;
 }
 
-/** What the journal of the import says, and what the reverie database holds now, by entry key. */
+/** What the journal of the import says, and what the facts database holds now, by entry key. */
 interface Context {
   /** The state of each imported entry as the import last set it, with a pending change taken into account. */
   readonly states: Record<string, PageState>;
   /** Journal entries whose page is gone from the library, with the source digests the import recorded for them. */
   readonly removed: ReadonlyMap<string, readonly string[]>;
-  /** The source digest of each row the reverie database holds now. */
+  /** The source digest of each row the facts database holds now. */
   readonly digests: ReadonlyMap<string, string>;
 }
 
 /**
- * Writes the copy. Throws ReverieExportError when the output is refused, a page, a project or the import journal cannot be read, the copy
+ * Writes the copy. Throws FactsDbExportError when the output is refused, a page, a project or the import journal cannot be read, the copy
  * cannot be taken from a steady database, or the original changed during the export. On any throw nothing is published at `outPath`.
  */
-export function exportReverieCopy(options: ReverieExportOptions): ReverieExportReport {
+export function exportFactsDbCopy(options: FactsDbExportOptions): FactsDbExportReport {
   const given = resolve(options.dbPath);
-  if (!existsSync(given)) throw new ReverieExportError('refused', `the reverie database does not exist: ${given}`);
+  if (!existsSync(given)) throw new FactsDbExportError('refused', `the facts database does not exist: ${given}`);
   // The log sits beside the real file, so a link is followed before the copy.
   const original = realpathSync.native(given);
   const out = resolve(options.outPath);
@@ -222,7 +222,7 @@ export function exportReverieCopy(options: ReverieExportOptions): ReverieExportR
   // Taken before anything is read, so a change made at any later point is seen by the check before publication.
   const sourceSha256 = digestOfDatabase(original);
   const snapshot = readSnapshot(original);
-  const mapping = mapReverieSnapshot(selectSnapshot(snapshot, process.env, []));
+  const mapping = mapFactsDbSnapshot(selectSnapshot(snapshot, process.env, []));
 
   const root = globalWikiOf(options.projectRoot);
   const library = readScope(root, 'the library');
@@ -230,7 +230,7 @@ export function exportReverieCopy(options: ReverieExportOptions): ReverieExportR
   const scopes: Scope[] = [library, ...projects.scopes];
   const journal = journalOrRefuse();
   if (!existsSync(library.dir) && hasEntries(journal)) {
-    throw new ReverieExportError('refused', `the library folder does not exist, but the reverie import journal has entries; no copy was written: ${library.dir}`);
+    throw new FactsDbExportError('refused', `the library folder does not exist, but the import from the facts database journal has entries; no copy was written: ${library.dir}`);
   }
   const present = new Set(scopes.flatMap((scope) => scope.pages.flatMap((page) => {
     const key = identityOf(page);
@@ -250,9 +250,9 @@ export function exportReverieCopy(options: ReverieExportOptions): ReverieExportR
 
   const counts: Counts = { created: 0, updated: 0, unchanged: 0, withdrawn: 0, removed: 0, vectorsMarked: 0 };
   let plan: Plan = { items: [], scoped: 0, pages: 0, skipped: [], unresolved: [] };
-  const workDir = mkdtempSync(join(realpathSync.native(tmpdir()), 'omc-reverie-export-'));
+  const workDir = mkdtempSync(join(realpathSync.native(tmpdir()), 'omc-facts-db-export-'));
   try {
-    const copy = join(workDir, 'reverie.db');
+    const copy = join(workDir, 'facts.db');
     try {
       copyStable(original, copy);
     } catch (error) {
@@ -260,7 +260,7 @@ export function exportReverieCopy(options: ReverieExportOptions): ReverieExportR
     }
     const handle = openFtsDatabase(copy, 'DELETE');
     try {
-      // The copy keeps the links as the reverie reader takes them: a replacement can name a row the copy does not hold, so foreign keys
+      // The copy keeps the links as the facts database reader takes them: a replacement can name a row the copy does not hold, so foreign keys
       // are not enforced here. Rows are deleted by hand, with the links that name them.
       handle.db.exec('PRAGMA foreign_keys = OFF');
       const target = targetOf(handle.db);
@@ -278,7 +278,7 @@ export function exportReverieCopy(options: ReverieExportOptions): ReverieExportR
     }
     options.beforePublish?.();
     if (digestOfDatabase(original) !== sourceSha256) {
-      throw new ReverieExportError('changed', 'the reverie database changed during the export; no copy was written');
+      throw new FactsDbExportError('changed', 'the facts database changed during the export; no copy was written');
     }
     publish(copy, out);
   } finally {
@@ -321,36 +321,36 @@ function samePath(a: string, b: string): boolean {
  */
 function refuseOutput(original: string, out: string): void {
   if (lstatSync(out, { throwIfNoEntry: false }) !== undefined) {
-    throw new ReverieExportError('refused', `--out already exists: ${out}`);
+    throw new FactsDbExportError('refused', `--out already exists: ${out}`);
   }
   for (const suffix of OUTPUT_SIDE_SUFFIXES) {
     if (lstatSync(`${out}${suffix}`, { throwIfNoEntry: false }) !== undefined) {
-      throw new ReverieExportError('refused', `a file named ${basename(out)}${suffix} exists beside --out; it would be read as part of the copy`);
+      throw new FactsDbExportError('refused', `a file named ${basename(out)}${suffix} exists beside --out; it would be read as part of the copy`);
     }
   }
   let parent: string;
   try {
     parent = realpathSync.native(dirname(out));
   } catch {
-    throw new ReverieExportError('refused', `the folder of --out does not exist: ${dirname(out)}`);
+    throw new FactsDbExportError('refused', `the folder of --out does not exist: ${dirname(out)}`);
   }
   const target = join(parent, basename(out));
   const source = realpathSync.native(original);
   const forbidden = SUFFIXES.map((suffix) => `${source}${suffix}`).concat(`${source}-shm`);
   if (forbidden.some((path) => samePath(path, target))) {
-    throw new ReverieExportError('refused', '--out points to the reverie database or its log');
+    throw new FactsDbExportError('refused', '--out points to the facts database or its log');
   }
 }
 
 /** The reader's failure as the export's: a busy or unreadable database is refused, and any other error is kept. */
 function asExportError(error: unknown): unknown {
-  if (!(error instanceof ReverieDbError)) return error;
-  return new ReverieExportError(error.code === 'busy' ? 'busy' : 'unreadable', error.message);
+  if (!(error instanceof FactsDbError)) return error;
+  return new FactsDbExportError(error.code === 'busy' ? 'busy' : 'unreadable', error.message);
 }
 
-function readSnapshot(path: string): ReturnType<typeof readReverieDb> {
+function readSnapshot(path: string): ReturnType<typeof readFactsDb> {
   try {
-    return readReverieDb(path);
+    return readFactsDb(path);
   } catch (error) {
     throw asExportError(error);
   }
@@ -373,7 +373,7 @@ function fileDigest(file: string): string {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return NO_FILE;
     if (code === 'EBUSY' || code === 'EPERM') {
-      throw new ReverieExportError('busy', `the reverie database is in use (${code}): ${file}`);
+      throw new FactsDbExportError('busy', `the facts database is in use (${code}): ${file}`);
     }
     throw error;
   }
@@ -408,11 +408,11 @@ function linkTo(temp: string, out: string): void {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'EEXIST') {
-      throw new ReverieExportError('refused', `--out appeared while the copy was written: ${out}`);
+      throw new FactsDbExportError('refused', `--out appeared while the copy was written: ${out}`);
     }
     // Windows reports a folder of exFAT or FAT32, which has no hard links, as EISDIR.
     if (code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS' || (process.platform === 'win32' && code === 'EISDIR')) {
-      throw new ReverieExportError('refused', `the folder of --out does not support hard links; choose another folder: ${dirname(out)}`);
+      throw new FactsDbExportError('refused', `the folder of --out does not support hard links; choose another folder: ${dirname(out)}`);
     }
     throw error;
   }
@@ -425,16 +425,16 @@ function readScope(root: WikiRoot, label: string): Scope {
     dir = getWikiDir(root);
     names = listPages(root);
   } catch (error) {
-    throw new ReverieExportError('unreadable', `${label} cannot be read: ${errorMessage(error)}`);
+    throw new FactsDbExportError('unreadable', `${label} cannot be read: ${errorMessage(error)}`);
   }
   const pages = names.map((name) => {
     let page: WikiPage | null;
     try {
       page = readPage(root, name);
     } catch (error) {
-      throw new ReverieExportError('unreadable', `${label} cannot be read: ${errorMessage(error)}`);
+      throw new FactsDbExportError('unreadable', `${label} cannot be read: ${errorMessage(error)}`);
     }
-    if (page === null) throw new ReverieExportError('unreadable', `${label}: the page ${name} cannot be read`);
+    if (page === null) throw new FactsDbExportError('unreadable', `${label}: the page ${name} cannot be read`);
     return page;
   });
   return { label, root, dir, pages };
@@ -449,7 +449,7 @@ function readProjectScopes(libraryDir: string): { scopes: Scope[]; skipped: stri
   try {
     projects = listProjects();
   } catch (error) {
-    throw new ReverieExportError('unreadable', `the project registry cannot be read: ${errorMessage(error)}`);
+    throw new FactsDbExportError('unreadable', `the project registry cannot be read: ${errorMessage(error)}`);
   }
   const seen = new Set<string>([libraryDir]);
   const scopes: Scope[] = [];
@@ -463,13 +463,13 @@ function readProjectScopes(libraryDir: string): { scopes: Scope[]; skipped: stri
           skipped.push(`project ${project.name} at ${checkout.path}: the folder does not exist, so its pages are not in the copy`);
           continue;
         }
-        throw new ReverieExportError('unreadable', `project ${project.name} cannot be read: ${errorMessage(error)}`);
+        throw new FactsDbExportError('unreadable', `project ${project.name} cannot be read: ${errorMessage(error)}`);
       }
       let dir: string;
       try {
         dir = getWikiDir(checkout.path);
       } catch (error) {
-        throw new ReverieExportError('unreadable', `project ${project.name} cannot be read: ${errorMessage(error)}`);
+        throw new FactsDbExportError('unreadable', `project ${project.name} cannot be read: ${errorMessage(error)}`);
       }
       if (seen.has(dir)) continue;
       seen.add(dir);
@@ -479,24 +479,24 @@ function readProjectScopes(libraryDir: string): { scopes: Scope[]; skipped: stri
   return { scopes, skipped };
 }
 
-/** Wiki claims are not rows of the reverie database, so the copy cannot carry them. Each scope that has some is named in `skipped`. */
+/** Wiki claims are not rows of the facts database, so the copy cannot carry them. Each scope that has some is named in `skipped`. */
 function claimsLeftOut(scopes: readonly Scope[]): string[] {
   return scopes.flatMap((scope) => {
     let count: number;
     try {
       count = listClaims(scope.root).length;
     } catch (error) {
-      throw new ReverieExportError('unreadable', `${scope.label}: its claims cannot be read: ${errorMessage(error)}`);
+      throw new FactsDbExportError('unreadable', `${scope.label}: its claims cannot be read: ${errorMessage(error)}`);
     }
-    return count === 0 ? [] : [`${scope.label}: ${count} wiki claims are not in the copy; the reverie database has no table for them`];
+    return count === 0 ? [] : [`${scope.label}: ${count} wiki claims are not in the copy; the facts database has no table for them`];
   });
 }
 
 function journalOrRefuse(): Journal {
   try {
-    return readJournal(reverieJournalFile());
+    return readJournal(factsDbJournalFile());
   } catch (error) {
-    throw new ReverieExportError('refused', errorMessage(error));
+    throw new FactsDbExportError('refused', errorMessage(error));
   }
 }
 
@@ -540,10 +540,10 @@ function inWindow(frontmatter: WikiPageFrontmatter, since: Date | null): boolean
   return times.length === 0 || Math.max(...times) >= since.getTime();
 }
 
-/** The reverie source of a page imported from reverie, or undefined for a page the user wrote. */
+/** The facts database source of a page imported from the facts database, or undefined for a page the user wrote. */
 function importedOf(page: WikiPage): WikiImportedFrom | undefined {
   const from = page.frontmatter.imported_from;
-  return from?.system === REVERIE ? from : undefined;
+  return from?.system === FACTS_DB ? from : undefined;
 }
 
 function targetOf(db: Db): Target {
@@ -608,7 +608,7 @@ function planOf(scopes: Scope[], since: Date | null, tables: ReadonlySet<string>
     if (!inWindow(fm, since)) continue;
     scoped++;
     if (!tables.has(TABLE[entry.layer])) {
-      skipped.push(`${entry.page.filename}: the reverie database has no ${TABLE[entry.layer]} table`);
+      skipped.push(`${entry.page.filename}: the facts database has no ${TABLE[entry.layer]} table`);
       continue;
     }
     const imported = importedOf(entry.page);
@@ -654,7 +654,7 @@ function applyOwnPage(target: Target, item: Item, counts: Counts, skipped: strin
   const current = rowOf(target, item.layer, item.id);
   const recorded = recordedOf(target, item.layer, item.id);
   if (!mayWriteOwn(current, recorded)) {
-    skipped.push(`${item.page.filename}: its row is changed or deleted in the reverie database, or was not written by the export; not written`);
+    skipped.push(`${item.page.filename}: its row is changed or deleted in the facts database, or was not written by the export; not written`);
     return;
   }
   if (item.lifecycle === 'withdrawn') {
@@ -672,8 +672,8 @@ function applyOwnPage(target: Target, item: Item, counts: Counts, skipped: strin
 
 /**
  * A page the import wrote. Only what the page changed in OMC since the import is written: the text, or the state. A row the export wrote
- * before is written while the reverie database still holds what the export wrote; any other row is written only while it is the one the
- * import read. Nothing is inserted for a row that the reverie database does not hold.
+ * before is written while the facts database still holds what the export wrote; any other row is written only while it is the one the
+ * import read. Nothing is inserted for a row that the facts database does not hold.
  */
 function applyImportedPage(target: Target, item: Item, key: string, ctx: Context, counts: Counts, skipped: string[]): void {
   const { page } = item;
@@ -689,9 +689,9 @@ function applyImportedPage(target: Target, item: Item, key: string, ctx: Context
       restoreImported(target, item, now, counts, skipped);
       return;
     }
-    // The export wrote this row: a later change of the page is written while the reverie database still holds what the export wrote.
+    // The export wrote this row: a later change of the page is written while the facts database still holds what the export wrote.
     if (current === undefined || !untouchedSinceExport(current, recorded.digest)) {
-      skipped.push(`${page.filename}: the row changed or was deleted in the reverie database; the change made in OMC is not exported`);
+      skipped.push(`${page.filename}: the row changed or was deleted in the facts database; the change made in OMC is not exported`);
       return;
     }
     if (now.kind === 'withdrawn') {
@@ -721,11 +721,11 @@ function applyImportedPage(target: Target, item: Item, key: string, ctx: Context
   }
   const digest = ctx.digests.get(key);
   if (current === undefined || digest === undefined) {
-    skipped.push(`${page.filename}: the row is not read from the reverie database; the change made in OMC is not exported`);
+    skipped.push(`${page.filename}: the row is not read from the facts database; the change made in OMC is not exported`);
     return;
   }
   if (digest !== page.frontmatter.imported_from?.source_digest) {
-    skipped.push(`${page.filename}: the row changed in the reverie database; the change made in OMC is not exported`);
+    skipped.push(`${page.filename}: the row changed in the facts database; the change made in OMC is not exported`);
     return;
   }
   if (stateChanged && now.kind === 'withdrawn') {
@@ -871,7 +871,7 @@ function hidesPrivateBlock(layer: Layer, current: Row, values: Values): boolean 
 }
 
 /**
- * Removes the rows of the pages the user deleted. A row is removed only while the reverie database still reads it as the import did;
+ * Removes the rows of the pages the user deleted. A row is removed only while the facts database still reads it as the import did;
  * a row that changed there, or that cannot be read, is kept and named in `skipped`.
  */
 function removeByKeys(target: Target, ctx: Context, skipped: string[]): number {
@@ -896,7 +896,7 @@ function removeByKeys(target: Target, ctx: Context, skipped: string[]): number {
         unchanged = digest !== undefined && digests.includes(digest);
       }
       if (!unchanged) {
-        skipped.push(`${layer} ${row.id}: its page was removed in OMC, but the row changed in the reverie database or cannot be read; the row is kept`);
+        skipped.push(`${layer} ${row.id}: its page was removed in OMC, but the row changed in the facts database or cannot be read; the row is kept`);
         continue;
       }
       if (deleteRow(target, layer, row.id)) removed++;
@@ -1049,7 +1049,7 @@ function upsert(target: Target, item: Item, current: Row | undefined, values: Va
     if (inPart(column, part)) wanted[column] = value;
   }
   if (current === undefined) {
-    // Only a page the user wrote gets a row here; an imported page never does, so a row the reverie database lacks stays lacking.
+    // Only a page the user wrote gets a row here; an imported page never does, so a row the facts database lacks stays lacking.
     if (part !== 'all') return 'unchanged';
     const row: Values = { id: item.id };
     for (const [column, value] of Object.entries(wanted)) {

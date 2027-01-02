@@ -1,10 +1,10 @@
 /**
- * The step the reverie import takes for the state of one page. Each case gives the database entry, the page now, and the state the
+ * The step the import from the facts database takes for the state of one page. Each case gives the database entry, the page now, and the state the
  * import last gave the page, and names the one step nextState takes.
  */
 import { describe, expect, it } from 'vitest';
 import type { PageState } from '../../../hooks/wiki/lifecycle.js';
-import { type SourceState, type StateInput, type StateStep, nextState } from '../reverie-state.js';
+import { type SourceState, type StateInput, type StateStep, nextState } from '../facts-db-state.js';
 
 const ACTIVE: PageState = { kind: 'active' };
 const WITHDRAWN: PageState = { kind: 'withdrawn' };
@@ -100,7 +100,7 @@ const cases: Array<{ name: string; input: StateInput; expected: StateStep }> = [
     expected: { kind: 'keep' },
   },
   {
-    name: 'keeps a replacement whose target left the database when the reverie id still matches',
+    name: 'keeps a replacement whose target left the database when the facts database id still matches',
     input: input(replacedSource('b-id', null), replacedBy('b.md'), replacedBy('b.md'), { pointedId: 'b-id' }),
     expected: { kind: 'keep' },
   },
