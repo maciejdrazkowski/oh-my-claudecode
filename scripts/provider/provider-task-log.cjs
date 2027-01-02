@@ -287,7 +287,8 @@ const gitCommonDirOf = (checkout, env, opts) => {
     return r.code === 0 && r.out ? r.out : null;
   };
   const absolute = run(['rev-parse', '--path-format=absolute', '--git-common-dir']);
-  if (absolute && !absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
+  if (!absolute) return null;
+  if (!absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
   const plain = run(['rev-parse', '--git-common-dir']);
   if (!plain || plain.includes('\n')) return null;
   return resolve(checkout, plain);
@@ -306,8 +307,8 @@ const projectIdentifier = (root, workspaceRoot, env, opts) => {
   let remoteUrl = '';
   const remote = git(['remote', 'get-url', 'origin'], root, env, opts);
   if (remote.code === 0) remoteUrl = remote.out;
-  // The primary root as getProjectIdentifier picks it: the canonical git root with forward slashes (a submodule, a bare repository),
-  // or for a linked worktree the parent of the common .git directory (realpath, forward slashes). Outside git it is root.
+  // The primary root as getProjectIdentifier picks it: the parent of a common .git directory (a linked worktree's primary checkout),
+  // else the canonical form of the given directory (a submodule, a bare repository). Outside git it is root.
   let primaryRoot = root;
   const gitRoot = realDirectory(root);
   const gitDir = gitCommonDirOf(gitRoot, env, opts);
@@ -316,7 +317,7 @@ const projectIdentifier = (root, workspaceRoot, env, opts) => {
     try { commonDir = realpathSync(gitDir).replace(/\\/g, '/'); } catch { commonDir = null; }
   }
   if (commonDir) {
-    primaryRoot = gitRoot.replace(/\\/g, '/');
+    primaryRoot = gitRoot;
     // Only a .git directory gives the primary root: a submodule's git directory (under .git/modules/) is skipped.
     if (basename(commonDir) === '.git' && !commonDir.includes('/.git/modules/')) primaryRoot = dirname(commonDir);
   }

@@ -12,6 +12,7 @@
 
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -1316,6 +1317,97 @@ describe('hook and provider state root', () => {
         if (label !== 'folder outside git') expect(basename(omcRoot), label).toBe(repositoryIdentifierOf(dir));
         expect(taskRow(id, { env })?.base_sha, label).toBe(BASE.slice(0, 12));
       }
+    });
+  });
+
+  describe('provider task journal with real git', () => {
+    const TEAM = 'ptask-real-git';
+    let fixtureDir: string;
+    let home: string;
+    let state: string;
+    let profilesFile: string;
+
+    beforeEach(() => {
+      fixtureDir = join(tempDir, 'provider-real-git');
+      home = join(fixtureDir, 'home');
+      state = join(fixtureDir, 'state');
+      mkdirSync(home, { recursive: true });
+      mkdirSync(join(state, 'tasks'), { recursive: true });
+      const keyFile = join(fixtureDir, 'fake.key');
+      writeFileSync(keyFile, 'FAKE-KEY-0123456789\n', { mode: 0o600 });
+      profilesFile = join(fixtureDir, 'providers.json');
+      const acme = {
+        baseUrl: 'https://llm.acme.example/anthropic',
+        apiKey: { file: keyFile },
+        shimNames: [],
+        stateDir: state,
+        models: {
+          opus: { id: 'acme-large[1m]' },
+          sonnet: { id: 'acme-large[1m]' },
+          haiku: { id: 'acme-small[1m]' },
+          default: 'sonnet',
+        },
+        modelIdPrefixes: ['acme-'],
+        roles: ['executor'],
+        limits: { maxSessions: 6 },
+      };
+      writeFileSync(profilesFile, JSON.stringify({ defaultProfile: 'acme', profiles: { acme } }));
+      writeFileSync(join(state, 'workers.jsonl'), `${JSON.stringify({
+        ts: new Date(Date.now() - 60_000).toISOString(),
+        point: 'team-worker',
+        team: TEAM,
+        name: `${TEAM}/executor`,
+        session_id: 'real-git-session',
+        started_with: { model: 'acme-small[1m]' },
+      })}\n`);
+    });
+
+    it('reads the worktree base of a submodule without an origin from the root getOmcRoot names, with real git', () => {
+      const { taskRow } = createRequire(join(REPO_ROOT, 'package.json'))(PROVIDER_TASK_LOG) as {
+        taskRow: (id: string, opts: { env: NodeJS.ProcessEnv }) => { base_sha: string | null } | null;
+      };
+      const central = join(fixtureDir, 'central');
+      const source = join(fixtureDir, 'submodule-source');
+      const parent = join(fixtureDir, 'parent');
+      initRepo(source);
+      initRepo(parent);
+      git(parent, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'mysub']);
+      const submodule = join(parent, 'mysub');
+      git(submodule, ['remote', 'remove', 'origin']);
+      // Worker branch: base commit BASE, then a worker commit. The leader moves on from the commit before BASE, so the merge-base
+      // with HEAD is that older commit and only worktrees.json names BASE.
+      const revParse = (ref: string): string => execFileSync('git', ['rev-parse', ref], { cwd: submodule, encoding: 'utf-8' }).trim();
+      const branch = `omc-team/${TEAM}/executor`;
+      git(submodule, ['checkout', '-q', '-b', branch]);
+      git(submodule, ['commit', '-q', '--allow-empty', '-m', 'base']);
+      const BASE = revParse('HEAD');
+      git(submodule, ['commit', '-q', '--allow-empty', '-m', 'worker']);
+      git(submodule, ['checkout', '-q', '-']);
+      git(submodule, ['commit', '-q', '--allow-empty', '-m', 'leader']);
+
+      const omcRoot = getCentralizedOmcRoot(submodule, central);
+      const worktrees = join(omcRoot, 'state', 'team', TEAM, 'worktrees.json');
+      mkdirSync(dirname(worktrees), { recursive: true });
+      writeFileSync(worktrees, JSON.stringify([{ workerName: 'executor', baseCommit: BASE }]));
+      expect(basename(omcRoot)).toBe(`${basename(submodule)}-${createHash('sha256').update(realpathSync.native(submodule)).digest('hex').slice(0, 16)}`);
+
+      const id = 'state-root-real-git-task';
+      writeFileSync(join(state, 'tasks', `${id}.json`), JSON.stringify({
+        id,
+        team: TEAM,
+        start: new Date(Date.now() - 60_000).toISOString(),
+        cwd: submodule,
+        verdict: { status: 'success' },
+      }));
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        HOME: home,
+        USERPROFILE: home,
+        OMC_PROVIDER_PROFILES_FILE: profilesFile,
+        OMC_STATE_DIR: central,
+      };
+      delete env.OMC_PROVIDER_TASK_GIT_BIN;
+      expect(taskRow(id, { env })?.base_sha).toBe(BASE.slice(0, 12));
     });
   });
 });

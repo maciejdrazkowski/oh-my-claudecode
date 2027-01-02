@@ -89,14 +89,15 @@ function gitEnv() { return { ...process.env, LC_ALL: 'C' }; }
 // or for git before 2.31 (no --path-format) the plain path resolved against the checkout.
 function gitCommonDirOf(checkout) {
   const absolute = gitOutputOf(checkout, ['rev-parse', '--path-format=absolute', '--git-common-dir'])?.trim();
-  if (absolute && !absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
+  if (!absolute) return null;
+  if (!absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
   const plain = gitOutputOf(checkout, ['rev-parse', '--git-common-dir'])?.trim();
   if (!plain || plain.includes('\n')) return null;
   return resolve(checkout, plain);
 }
 
 // The primary root of the repository `root` belongs to, as getProjectIdentifier picks it: the parent of a common .git directory
-// (a linked worktree's primary checkout), else the canonical git root (a submodule's git directory, a bare repository). Outside git it is `root`.
+// (a linked worktree's primary checkout), else the canonical form of the given directory (a submodule, a bare repository). Outside git it is `root`.
 function primaryGitRoot(root) {
   const gitRoot = nativeRealpath(root);
   const gitDir = gitCommonDirOf(gitRoot);
@@ -106,7 +107,7 @@ function primaryGitRoot(root) {
   }
   if (commonDir === null) return root;
   if (basename(commonDir) === '.git' && !commonDir.includes('/.git/modules/')) return dirname(commonDir);
-  return gitRoot.replace(/\\/g, '/');
+  return gitRoot;
 }
 
 /**
