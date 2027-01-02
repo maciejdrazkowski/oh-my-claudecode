@@ -371,7 +371,7 @@ describe('monitorTeamV2 pane-based stall inference', () => {
     }
   });
 
-  it('adds up the turns of a worker that takes a few turns between polls', async () => {
+  it('does not add up the turns of a worker that takes a few turns between polls', async () => {
     cwd = await mkdtemp(join(tmpdir(), 'omc-runtime-v2-monitor-turn-pace-'));
     isolateFixtureRoot(cwd);
     await writeConfigAndTask('in_progress');
@@ -385,8 +385,8 @@ describe('monitorTeamV2 pane-based stall inference', () => {
     const { monitorTeamV2 } = await import('../runtime-v2.js');
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
-      // Steady work adds up across polls: the count is the turns since the task started, flagged once it passes five.
-      const polls: Array<[number, number]> = [[0, 0], [3, 3], [6, 6], [9, 9], [9, 9], [16, 16], [16, 16], [18, 18]];
+      // Steady work, then a burst, then steady work again: only the burst is flagged.
+      const polls: Array<[number, number]> = [[0, 0], [3, 3], [6, 3], [9, 3], [9, 3], [16, 7], [16, 7], [18, 2]];
       for (const [index, [turnCount, expected]] of polls.entries()) {
         vi.setSystemTime(new Date(Date.UTC(2026, 11, 31, 11, 0, index)));
         const updatedAt = new Date().toISOString();

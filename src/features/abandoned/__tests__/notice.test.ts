@@ -134,6 +134,18 @@ describe('abandoned notices', () => {
     ]);
   });
 
+  it('shows a partly stopped team once, and keeps the entry waiting', async () => {
+    updateAbandonedState(() => [itemOf(TEAM_KEY, { state: 'waiting', evidence: 'partial:1' })], NOW, { file });
+
+    expect(await takeAbandonedNotices(NOW, { file })).toEqual([
+      '[OMC] Team api in /work/app lost its leader, but only some of its workers could be stopped. OMC tries the rest again while its cleanup runs. See: omc doctor processes',
+    ]);
+    expect(readAbandonedState(file).items[0]).toMatchObject({ state: 'waiting', notified_state: 'waiting', notified_at: at(NOW) });
+
+    updateAbandonedState((items) => items.map((item): AbandonedItem => ({ ...item, evidence: 'partial:2' })), NOW + 1, { file });
+    expect(await takeAbandonedNotices(NOW + 2, { file })).toEqual([]);
+  });
+
   it('shows at most five entries per call and the sixth on the next call', async () => {
     const six = Array.from({ length: 6 }, (_, index) =>
       itemOf(`team:instance-${index + 1}:${index + 1}:linux:boot-a:${index + 1}`, { name: `api-${index + 1}`, state: 'busy' }),

@@ -163,7 +163,7 @@ record, is a new offer and is listed again. A record whose unreadable host was c
 - A reservation is taken before tmux starts. While the process that took it is alive and the reservation is under ten minutes
   old, the same interruption cannot be resumed by another process. A reservation whose owner died before tmux started is
   free at once. A reservation whose owner died while tmux started the session (`launching`) is not free: the owner is gone but the
-  session can be running, so the entry is orphaned and holds for ten minutes after it was written, with no process holding it.
+  session can be running, so the entry stays `reserved` and holds for ten minutes from when it was marked; `resume` and `dismiss` report it as `another process is resuming it`, although no process holds it.
   A started resume (no owner in the entry) keeps its reservation until the record changes or ten minutes pass after the resume.
 - `dismiss` does not overwrite a reservation that holds: the entry stays `reserved`, and the session is reported as held. A
   reservation whose owner was gone before tmux started, or that is older than ten minutes, does not hold, so `dismiss` takes it like any other.

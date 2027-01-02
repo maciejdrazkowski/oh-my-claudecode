@@ -192,7 +192,7 @@ export function missingExcludedPaths(env: NodeJS.ProcessEnv = process.env): stri
 
 /**
  * The full-path entries of `OMC_MEMORY_PUBLISH_EXCLUDE` that are there but cannot be read, such as a permission error or a symlink loop.
- * publishExcludedBy counts such an entry as a match for every project, so every project is held back; a drain names the entry in its log.
+ * publishExcludedBy counts such an entry as a match for every project, so every project is held back; the drain command names the entry in a warning.
  */
 export function unreadableExcludedPaths(env: NodeJS.ProcessEnv = process.env): string[] {
   return excludeEntries(env).filter(entry => {

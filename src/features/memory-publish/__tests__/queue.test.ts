@@ -681,18 +681,6 @@ describe('drainPublishQueue', () => {
     expect(JSON.parse(readFileSync(join(publishQueueDir(project), name), 'utf8')).notionPage).toBe('page-9');
   });
 
-  it('names an exclude entry that cannot be read in the log, and holds the queued entries back', async () => {
-    enqueuePublish(project, [entry('a.md')]);
-    const loop = join(project, 'loop');
-    symlinkSync(loop, loop, 'junction');
-    const lines: string[] = [];
-    const sink = fakeSink('obsidian');
-    await drainPublishQueue(project, [sink], { sleep: noSleep, log: line => lines.push(line), env: { OMC_MEMORY_PUBLISH_EXCLUDE: loop } });
-    expect(lines[0]).toContain(`names ${loop}, which cannot be read`);
-    expect(sink.calls).toEqual([]);
-    expect(listPublishQueue(project)).toHaveLength(1);
-  });
-
   it('publishes every entry once and empties the queue', async () => {
     enqueuePublish(project, [entry('a.md'), entry('b.md')]);
     const sink = fakeSink('obsidian');

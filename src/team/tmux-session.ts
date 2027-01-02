@@ -4639,11 +4639,10 @@ function inputTextWaits(
   typed: string,
 ): boolean {
   if (field.kind !== "text") return false;
-  // A placeholder that shows up only after Enter is not our text, so it does not keep our text waiting.
+  // A paste placeholder that shows after Enter is our text still waiting, unless the field held other text before Enter.
   const placeholderWaits =
-    before.kind === "text" &&
-    before.text.includes(PASTED_TEXT_MARKER) &&
-    field.text.includes(PASTED_TEXT_MARKER);
+    field.text.includes(PASTED_TEXT_MARKER) &&
+    !(before.kind === "text" && !before.text.includes(PASTED_TEXT_MARKER));
   return (
     inputFieldHolds(field, typed) ||
     placeholderWaits ||
@@ -4721,8 +4720,9 @@ async function submitTypedText(
       sawReadable = true;
       last = field;
       if (inputTextWaits(last, before, typed)) sawWaiting = true;
-      // The text has left the field, so Enter has taken it or the checks below decide: the wait is over.
-      else if (before.kind === "text") break;
+      // The text has left the field. The wait is over once the pane shows that Enter sent it; until then the next frame decides.
+      else if (before.kind === "text" && (await submittedEvidence(paneId, identity, serverIdentityDependencies, typed)) === "sent")
+        return { kind: "submitted" };
     }
     // Unreadable in every frame after Enter: kept as `submitted`, which the choice dialog after Enter relies on.
     if (!sawReadable) return { kind: "submitted" };

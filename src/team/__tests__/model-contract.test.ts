@@ -1799,7 +1799,7 @@ describe('ACP worker launch: reasoning effort', () => {
   it('refuses an effort on a retry over ACP with the retry message', () => {
     const launch = buildAcpWorkerLaunchDescriptor('codex', workerConfig({ model: 'gpt-5.5' }), {});
     expect(refusalOf(() => withLaunchSettings(launch, { reasoningEffort: 'high' })).message).toBe(
-      'reasoning effort cannot be changed on a retry over ACP',
+      'Reasoning effort cannot be changed on a retry over ACP. Retry without an effort',
     );
   });
 

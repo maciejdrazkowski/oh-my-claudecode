@@ -59,6 +59,8 @@ interface Scenario {
   clearOnEnter?: (attempt: number) => boolean;
   /** A text Enter clears leaves no line on the screen: the pane shows no sign that it was sent. */
   sentLeavesNoTrace?: boolean;
+  /** Fake-clock ms after Enter before the line of the sent text reaches the history. Undefined: at once. */
+  historyAfterMs?: number;
   /** The first Enter leaves a paste placeholder in the field: a person pasted after our text. */
   pasteAfterEnter?: boolean;
   /** The first capture after the first Enter is unreadable: the pane draws a choice dialog for that one read. */
@@ -83,6 +85,8 @@ interface PaneState {
   unreadableFrames: number;
   /** A paste placeholder stands in the field after the first Enter. */
   pastedAfterEnter: boolean;
+  /** Lines of sent text that reach the history later, at the fake-clock time given by `shownAt`. */
+  delayedHistory: Array<{ line: string; shownAt: number }>;
   /** The typed hash in the pane record at each literal and each Enter, in order. */
   recordSeen: Array<string | undefined>;
 }
@@ -133,7 +137,7 @@ function requireState(): PaneState {
 
 function shownText(state: PaneState): string {
   const { visibleAfterMs, pasted } = state.scenario;
-  if (state.pastedAfterEnter && state.text === '') return PASTE_PLACEHOLDER;
+  if (state.pastedAfterEnter) return PASTE_PLACEHOLDER;
   if (visibleAfterMs === null) return '';
   if (visibleAfterMs !== undefined && Date.now() - state.typedAt < visibleAfterMs) return '';
   return pasted && state.text !== '' ? PASTE_PLACEHOLDER : state.text;
@@ -146,6 +150,7 @@ function captureScreen(): string {
   if (state.scenario.frame === false) return state.scenario.plain ?? '4242\n';
   return [
     ...state.history,
+    ...state.delayedHistory.filter(entry => Date.now() >= entry.shownAt).map(entry => entry.line),
     RULE,
     `${state.scenario.prompt ?? '❯'} ${shownText(state)}`,
     RULE,
@@ -179,7 +184,11 @@ function pressEnter(): void {
   state.recordSeen.push(recordedTypedHash());
   if (state.scenario.clearOnEnter?.(state.enters) ?? true) {
     // The agent keeps the sent text above the field, unless the scenario leaves no trace of it.
-    if (state.text !== '' && !state.scenario.sentLeavesNoTrace) state.history.push(`❯ ${state.text}`);
+    if (state.text !== '' && !state.scenario.sentLeavesNoTrace) {
+      const line = `❯ ${state.text}`;
+      if (state.scenario.historyAfterMs === undefined) state.history.push(line);
+      else state.delayedHistory.push({ line, shownAt: Date.now() + state.scenario.historyAfterMs });
+    }
     state.text = '';
   }
   if (state.enters === 1 && state.scenario.dialogAfterEnter) state.dialog = true;
@@ -214,6 +223,7 @@ function setupPane(scenario: Scenario = {}): PaneState {
     history: [...(scenario.history ?? [])],
     unreadableFrames: 0,
     pastedAfterEnter: false,
+    delayedHistory: [],
     recordSeen: [],
   };
   return pane.state;
@@ -388,6 +398,20 @@ const ROWS: Row[] = [
     name: 'typed text shows only after 1200 ms, first Enter ignored',
     scenario: { visibleAfterMs: 1_200, clearOnEnter: attemptNumber => attemptNumber === 2 },
     expected: CONFIRMED,
+    literals: 1,
+    enters: 2,
+  },
+  {
+    name: 'Enter clears the field, the sent text reaches the history 300 ms later',
+    scenario: { historyAfterMs: 300 },
+    expected: CONFIRMED,
+    literals: 1,
+    enters: 1,
+  },
+  {
+    name: 'first Enter ignored, a paste placeholder appears after it, the second Enter is still sent',
+    scenario: { visibleAfterMs: 1_200, clearOnEnter: () => false, pasteAfterEnter: true },
+    expected: NOT_SUBMITTED,
     literals: 1,
     enters: 2,
   },

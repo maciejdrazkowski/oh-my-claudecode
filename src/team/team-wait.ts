@@ -221,6 +221,11 @@ function isWaiterRunning(waiter: TeamWaitWaiter): boolean {
     && !isProcessIdentityDead({ pid: waiter.pid, process_started_at: waiter.process_started_at });
 }
 
+/** Only a proven dead process lets a waiter be taken over while this wait holds the file. An unknown identity is not proof. */
+function isProvenDeadWaiter(waiter: TeamWaitWaiter): boolean {
+  return isProcessIdentityDead({ pid: waiter.pid, process_started_at: waiter.process_started_at });
+}
+
 /** A live waiter that is neither this wait nor the one read at startup: a newer wait has taken the team. */
 function isNewerWaiter(waiter: TeamWaitWaiter | undefined, token: string, startupWaiter: string | undefined): boolean {
   return waiter !== undefined && waiter.token !== token && waiter.token !== startupWaiter && isWaiterRunning(waiter);
@@ -608,8 +613,8 @@ export async function waitForTeam(
     if (current.waiter && current.waiter.token !== token) {
       // Superseded once this wait held the file. Until then, a stopped waiter is taken over, and so is the live waiter
       // seen at startup when the startup write failed and left it in place.
-      // A dead waiter that replaced this one holds nothing: it is taken over below, as a stopped waiter is.
-      if (holding && isWaiterRunning(current.waiter)) return done('superseded', now(), null, [], []);
+      // While this wait holds the file, a waiter that is not proven dead has the team. A proven dead one is taken over below.
+      if (holding && !isProvenDeadWaiter(current.waiter)) return done('superseded', now(), null, [], []);
       if (!isWaiterRunning(current.waiter) || current.waiter.token === startupWaiter) {
         holding = await saveWaitState(cwd, team, instanceId, token, {
           kind: 'takeover',

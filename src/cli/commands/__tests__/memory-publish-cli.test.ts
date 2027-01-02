@@ -4,7 +4,7 @@
  * and `memory publish obsidian` (every page, in batches, into the project folder). The gbrain command is a fake shell script.
  */
 import { execFileSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import type { Command } from 'commander';
@@ -222,6 +222,19 @@ describe('memory publish drain', () => {
     vi.stubEnv('OMC_MEMORY_PUBLISH_EXCLUDE', basename(project));
     const code = await memoryPublishDrainCommand({ project });
     expect(code).toBe(0);
+    expect(calls()).toEqual([]);
+    expect(listPublishQueue(project)).toHaveLength(1);
+  });
+
+  it('names an exclude entry that cannot be read, and sends nothing to any project', async () => {
+    vi.stubEnv('OMC_MEMORY_PUBLISH', '1');
+    const loop = join(root, 'loop');
+    symlinkSync(loop, loop, 'junction');
+    vi.stubEnv('OMC_MEMORY_PUBLISH_EXCLUDE', loop);
+    const code = await memoryPublishDrainCommand({ project });
+    expect(code).toBe(0);
+    const errors = vi.mocked(console.error).mock.calls.map(call => String(call[0]));
+    expect(errors).toContain(`warning: OMC_MEMORY_PUBLISH_EXCLUDE names paths that cannot be read, so every project is held back: ${loop}`);
     expect(calls()).toEqual([]);
     expect(listPublishQueue(project)).toHaveLength(1);
   });

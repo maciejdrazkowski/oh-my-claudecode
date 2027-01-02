@@ -206,6 +206,9 @@ function seedWaitState(state: Record<string, unknown>): void {
   writeFileSync(absPath(cwd, TeamPaths.waitState(TEAM)), JSON.stringify({ schema_version: 1, reported: {}, ...state }));
 }
 
+/** A start identity in this platform's shape for a PID that is gone, so a waiter holding it is proven dead. */
+const DEAD_START_IDENTITY = process.platform === 'darwin' ? 'darwin:1:0' : `${process.platform}:1`;
+
 function readWaitStateFile(): { reported: Record<string, string>; waiter?: unknown } {
   return JSON.parse(readFileSync(absPath(cwd, TeamPaths.waitState(TEAM)), 'utf8'));
 }
@@ -700,11 +703,27 @@ describe('team wait: recovery, silence and closing', () => {
       workers: ['worker-1'],
       timeoutMinutes: 1,
       onSleep: (at) => {
-        if (at === T0 + TEAM_WAIT_POLL_MS) seedWaitState({ waiter: { token: 'dead-wait', pid: 999_999, process_started_at: null } });
+        if (at === T0 + TEAM_WAIT_POLL_MS) seedWaitState({ waiter: { token: 'dead-wait', pid: 999_999, process_started_at: DEAD_START_IDENTITY } });
       },
     });
 
     expect(result).toMatchObject({ ok: true, reason: 'timeout', waited_ms: MINUTE });
+  });
+
+  it('ends superseded when a waiter with an unknown identity replaces this wait, since its death is not proven', async () => {
+    const busy = snapshotOf([worker('worker-1')], [task('1', 'in_progress', 'worker-1')]);
+
+    const result = await runWait(cwd, {
+      snapshot: () => busy,
+      workers: ['worker-1'],
+      timeoutMinutes: 1,
+      onSleep: (at) => {
+        if (at === T0 + TEAM_WAIT_POLL_MS) seedWaitState({ waiter: { token: 'unknown-wait', pid: 999_999, process_started_at: null } });
+      },
+    });
+
+    expect(result).toMatchObject({ ok: true, reason: 'superseded', waited_ms: TEAM_WAIT_POLL_MS });
+    expect(readWaitStateFile().waiter).toMatchObject({ token: 'unknown-wait' });
   });
 
   it('ends with team_closed when the config says the team is shutting down', async () => {

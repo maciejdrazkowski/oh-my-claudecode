@@ -11,7 +11,7 @@ import { memorySwitch } from '../../../scripts/lib/memory-switch.cjs';
 import { claimDrain, releaseDrain } from '../../features/memory-publish/drainer.js';
 import { outwardEntry, publishOffRecord } from '../../features/memory-publish/guard.js';
 import { OBSIDIAN_MAX_PAGES, publishObsidianPages, type ObsidianPage, type ObsidianPublishResult } from '../../features/memory-publish/obsidian.js';
-import { drainMemorySwitch, listPublishQueue, missingExcludedPaths, projectSegment, publishQueueDir } from '../../features/memory-publish/queue.js';
+import { drainMemorySwitch, listPublishQueue, missingExcludedPaths, projectSegment, publishQueueDir, unreadableExcludedPaths } from '../../features/memory-publish/queue.js';
 import { runMemoryPublishDrain } from '../../features/memory-publish/run.js';
 import { commandMemoryRoot } from './memory.js';
 
@@ -137,6 +137,8 @@ export async function memoryPublishDrainCommand(options: MemoryPublishDrainOptio
   // A typing error in an excluded path leaves the project it means published.
   const missing = missingExcludedPaths();
   if (missing.length > 0) console.error(`warning: OMC_MEMORY_PUBLISH_EXCLUDE names paths that do not exist: ${missing.join(', ')}`);
+  const unreadable = unreadableExcludedPaths();
+  if (unreadable.length > 0) console.error(`warning: OMC_MEMORY_PUBLISH_EXCLUDE names paths that cannot be read, so every project is held back: ${unreadable.join(', ')}`);
   const directory = resolve(options.project ?? process.cwd());
   const project = publishRootOf(options.project);
   if (project === null) return 1;

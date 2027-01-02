@@ -84,6 +84,8 @@ function teamText(item: AbandonedItem): string | null {
       return `${team} lost its leader and was idle, so its workers were stopped. Reports, tasks and worktrees are kept. From a Claude session in that directory run: omc team takeover ${item.name}. Then: omc team wake ${item.name}`;
     case 'refused':
       return `${team} lost its leader, but its workers could not all be stopped (${item.evidence}). See: omc doctor processes`;
+    case 'waiting':
+      return /^partial:\d+$/.test(item.evidence) ? `${team} lost its leader, but only some of its workers could be stopped. OMC tries the rest again while its cleanup runs. See: omc doctor processes` : null;
     default:
       return null;
   }

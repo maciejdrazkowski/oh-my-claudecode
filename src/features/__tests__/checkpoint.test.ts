@@ -2021,4 +2021,23 @@ describe("background warm-up of the snapshot index", () => {
     expect(writes.some((call) => call.args.includes("write-tree"))).toBe(true);
     expect(writes.map((call) => call.detached)).toEqual(writes.map(() => false));
   });
+
+  it("runs the removal of OMC state entries from the snapshot index in the terminal's process group, so Ctrl+C reaches it", () => {
+    const dir = makeRepo();
+    mkdirSync(join(dir, ".omc"));
+    writeFileSync(join(dir, ".omc", "notes.md"), "state\n");
+    createCheckpoint(dir, "sandbox", { includeOmcState: true });
+    writeFileSync(join(dir, "new.txt"), "new\n");
+    gitCalls.calls = [];
+    gitCalls.on = true;
+    try {
+      createCheckpoint(dir, "plain");
+    } finally {
+      gitCalls.on = false;
+    }
+
+    const removals = gitCalls.calls.filter((call) => call.args.includes("update-index") && call.args.includes("--force-remove"));
+    expect(removals.length).toBeGreaterThan(0);
+    expect(removals.map((call) => call.detached)).toEqual(removals.map(() => false));
+  });
 });
