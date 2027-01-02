@@ -6,10 +6,12 @@
  *
  * Audio files named in the prompt are transcribed by the recognizer queue of src/voice/stt.ts (the configured
  * recognizer first, then the local ones on the PATH). Each transcript is added as untrusted data, cut to
- * OMC_MEDIA_MAX_CHARS characters, and cached under the project's .omc/state/media-cache by the file's SHA-256. Video
+ * OMC_MEDIA_MAX_CHARS characters, and cached under the project's .omc/state/media-cache by the file's SHA-256, unless the
+ * session is off-record (scripts/lib/off-record-gate.mjs): such a session reads the cache and writes none. Video
  * files get a 4x4 contact sheet of frames under .omc/artifacts/media (src/tools/media-frames.ts). With OMC_MEDIA_VIDEO_SPEECH=1
  * the audio of a video is transcribed below its sheet. The speech environment (speechEnv) keeps a remote OMC_VOICE_STT_URL
- * from getting the audio while OMC_MEDIA_ASK_REMOTE=1 and OMC_MEDIA_REMOTE is not 1.
+ * from getting the audio while OMC_MEDIA_ASK_REMOTE=1 and OMC_MEDIA_REMOTE is not 1; an off-record session is refused by the
+ * recognizer queue (src/voice/stt.ts) whatever those switches say. Local recognizers run in both cases.
  *
  * Behaviour follows openclaw's docs/nodes/media-understanding.md and docs/nodes/audio.md (MIT), and the contact sheet
  * with a frame by position follows oh-my-pi's prompts/system/video-attachment.md (MIT).
@@ -40,6 +42,8 @@ const isDeadlineReached = (deadlineAt) => Date.now() >= deadlineAt - DEADLINE_TO
 const BLOCK_SEPARATOR = '\n\n';
 // Named when remote recognition is off and no local recognizer worked: the user switch that turns it on.
 const REMOTE_OFF_LINE = '[Media] remote recognition is off: set OMC_MEDIA_REMOTE=1 to send the audio to OMC_VOICE_STT_URL';
+// Named when an off-record session holds back the remote recognizer and no local recognizer worked: no switch turns it on.
+const OFF_RECORD_REMOTE_LINE = '[Media] off-record session: the audio is not sent to OMC_VOICE_STT_URL';
 const AUDIO_CUT_NOTE =
   '[audio cut: the video has more audio than one read takes (600 s or OMC_MEDIA_MAX_BYTES); the rest was not transcribed]';
 const VIDEO_SPEECH_LABEL = '[Video speech]';
@@ -138,11 +142,11 @@ async function describeAudio(item, { settings, speech, deadlineAt, omcRoot, room
       truncated = transcript.truncated === true;
       // Empty text is not cached, so a later prompt tries the recognizers again. A cut transcript is not cached either: the
       // cache keeps no notice, so a later prompt would read it as the whole recording.
-      if (text !== '' && !truncated) cacheQuietly(omcRoot, sha, text);
+      if (!speech.offRecord && text !== '' && !truncated) cacheQuietly(omcRoot, sha, text);
     }
   } catch (error) {
     if (isDeadlineReached(deadlineAt)) return DEADLINE_LINE;
-    const hint = recognizing && speech.blocked ? `\n${REMOTE_OFF_LINE}` : '';
+    const hint = recognizing && speech.blocked ? `\n${speech.offRecord ? OFF_RECORD_REMOTE_LINE : REMOTE_OFF_LINE}` : '';
     return `[Audio] transcription failed: ${oneLine(error)}${hint}`;
   }
   if (truncated) {
@@ -204,11 +208,11 @@ async function videoTranscript(item, { media, settings, speech, deadlineAt, omcR
     const notes = [];
     if (audioCut) notes.push(AUDIO_CUT_NOTE);
     if (transcript.truncated === true) notes.push(TRUNCATED_NOTE);
-    if (transcript.text !== '' && notes.length === 0) cacheQuietly(omcRoot, sha, transcript.text);
+    if (!speech.offRecord && transcript.text !== '' && notes.length === 0) cacheQuietly(omcRoot, sha, transcript.text);
     return { text: transcript.text, notes };
   } catch (error) {
     if (isDeadlineReached(deadlineAt)) return { line: DEADLINE_LINE };
-    const hint = recognizing && speech.blocked ? `\n${REMOTE_OFF_LINE}` : '';
+    const hint = recognizing && speech.blocked ? `\n${speech.offRecord ? OFF_RECORD_REMOTE_LINE : REMOTE_OFF_LINE}` : '';
     return { line: `${VIDEO_SPEECH_LABEL} transcription failed: ${oneLine(error)}${hint}` };
   } finally {
     rmSync(wav, { force: true });
@@ -254,8 +258,7 @@ export async function mediaContext(data, maxChars = Infinity) {
     // read as keyword-detector.mjs reads them when it writes the marker.
     const prompt = process.env.OMC_PRIVATE_TAGS === '1' ? stripPrivate(data.prompt) : data.prompt;
     speech.offRecord = isOffRecordEgress({ sessionId: data.session_id || data.sessionId, prompt });
-    // In an off-record session OMC_MEDIA_REMOTE=1 would not help, so no line names it.
-    if (speech.offRecord) speech.blocked = false;
+    // In an off-record session OMC_MEDIA_REMOTE=1 would not help, so a held-back line names the session, not the switch.
     const videoSpeech = process.env.OMC_MEDIA_VIDEO_SPEECH === '1';
     // The .omc of the repository or workspace, or of the project outside git (never the home directory).
     const omcRoot = await projectOmcRoot(project);

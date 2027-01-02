@@ -61,7 +61,7 @@ let savedHistory: string | undefined;
 let savedGuard: string | undefined;
 
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), 'entries-')));
+  base = realpathSync.native(mkdtempSync(join(tmpdir(), 'entries-')));
   savedHome = process.env.HOME;
   savedUserProfile = process.env.USERPROFILE;
   savedStateDir = process.env.OMC_STATE_DIR;
@@ -429,6 +429,64 @@ describe('memory entries', () => {
     expect(text).toContain('custom:\n  - name: Alias');
   });
 
+  it('a replacement under another title keeps the tags, aliases, category, confidence and sources it leaves out, and undo gives them back', () => {
+    const dir = project('other-title-fields');
+    const old = createEntry(dir, {
+      title: 'Keep all',
+      body: 'first',
+      tags: ['ops'],
+      category: 'reference',
+      aliases: ['Kept name'],
+      sources: ['session-1'],
+      confidence: 'high',
+      decidedOn: '2026-06-01',
+    });
+    expect(readEntry(dir, old.id)).toMatchObject({
+      tags: ['ops'], category: 'reference', aliases: ['Kept name'], sources: ['session-1'], confidence: 'high',
+    });
+
+    const next = replaceEntry(dir, old.id, { title: 'Keep all v2', body: 'second', decidedOn: '2027-01-10' },
+      optionsFor(readEntry(dir, old.id)!, 'req-other-fields'));
+    expect(readEntry(dir, next.id)).toMatchObject({
+      content: expect.stringContaining('second'),
+      tags: ['ops'],
+      category: 'reference',
+      aliases: ['Kept name'],
+      sources: ['session-1'],
+      confidence: 'high',
+    });
+
+    runWikiLifecycle(dir, { action: 'undo', target: 'req-other-fields', requestId: 'req-undo-other-fields', reason: 'wrong text' });
+    expect(readEntry(dir, old.id)).toMatchObject({
+      lifecycle: 'active',
+      tags: ['ops'],
+      category: 'reference',
+      aliases: ['Kept name'],
+      sources: ['session-1'],
+      confidence: 'high',
+    });
+  });
+
+  it('a replacement under the same title keeps the aliases, sources and confidence it leaves out, and an empty aliases list clears the aliases', () => {
+    const dir = project('same-title-other-fields');
+    const old = createEntry(dir, {
+      title: 'Keep more', body: 'first', aliases: ['More name'], sources: ['session-1'], confidence: 'high', decidedOn: '2026-06-01',
+    });
+    const kept = replaceEntry(dir, old.id, { title: 'Keep more', body: 'second', decidedOn: '2027-01-10' },
+      optionsFor(readEntry(dir, old.id)!, 'req-same-other'));
+    expect(kept.id).toBe(old.id);
+    expect(readEntry(dir, kept.id)).toMatchObject({
+      content: expect.stringContaining('second'), aliases: ['More name'], sources: ['session-1'], confidence: 'high',
+    });
+
+    replaceEntry(dir, kept.id, { title: 'Keep more', body: 'third', aliases: [], decidedOn: '2027-01-11' },
+      optionsFor(readEntry(dir, kept.id)!, 'req-same-clear'));
+    expect(readEntry(dir, kept.id)).toMatchObject({ aliases: [], sources: ['session-1'], confidence: 'high' });
+
+    runWikiLifecycle(dir, { action: 'undo', target: 'req-same-clear', requestId: 'req-undo-same-clear', reason: 'cleared by mistake' });
+    expect(readEntry(dir, kept.id)).toMatchObject({ aliases: ['More name'], content: expect.stringContaining('second') });
+  });
+
   it('undo reverts both entries of a replacement', () => {
     const dir = project('undo');
     const old = createEntry(dir, { title: 'Use port 8080', body: 'old', decidedOn: '2026-01-01' });
@@ -680,6 +738,69 @@ describe('memory entries', () => {
     expect(readEntry(dir, same.id)?.sources).toEqual(['session-3', noteSource]);
   });
 
+  it('stores the note an entry was moved from as a source, and reads it back', () => {
+    const dir = project('moved-note');
+    const ref = createEntry(dir, { title: 'Moved rule', body: 'Use a TTL.', sources: ['session-1'], movedFromNote: 'note:1' });
+
+    expect(readEntry(dir, ref.id)).toMatchObject({ movedFromNote: 'note:1', sources: ['session-1', 'moved-note:note:1'] });
+  });
+
+  it('a replacement under another title keeps the note an entry was moved from, and a replacement under the same title takes another one', () => {
+    const dir = project('moved-replace');
+    const old = createEntry(dir, { title: 'Moved first', body: 'First text.', movedFromNote: 'note:1', decidedOn: '2026-06-01' });
+    const kept = replaceEntry(dir, old.id, { title: 'Moved second', body: 'Second text.', decidedOn: '2027-01-10' },
+      optionsFor(readEntry(dir, old.id)!, 'req-moved-kept'));
+    expect(readEntry(dir, kept.id)).toMatchObject({ movedFromNote: 'note:1', sources: ['moved-note:note:1'] });
+
+    const moved = replaceEntry(dir, kept.id, { title: 'Moved second', body: 'Third text.', movedFromNote: 'note:2', decidedOn: '2027-01-11' },
+      optionsFor(readEntry(dir, kept.id)!, 'req-moved-other'));
+    expect(moved.id).toBe(kept.id);
+    expect(readEntry(dir, moved.id)).toMatchObject({ movedFromNote: 'note:2', sources: ['moved-note:note:2'] });
+  });
+
+  it('undo of a replacement under the same title gives back the note the entry was moved from', () => {
+    const dir = project('moved-undo');
+    const old = createEntry(dir, { title: 'Moved undo', body: 'First text.', movedFromNote: 'note:1', decidedOn: '2026-06-01' });
+    replaceEntry(dir, old.id, { title: 'Moved undo', body: 'Second text.', movedFromNote: 'note:2', decidedOn: '2027-01-10' },
+      optionsFor(readEntry(dir, old.id)!, 'req-moved-undo-edit'));
+    expect(readEntry(dir, old.id)?.movedFromNote).toBe('note:2');
+
+    runWikiLifecycle(dir, { action: 'undo', target: 'req-moved-undo-edit', requestId: 'req-moved-undo', reason: 'wrong note' });
+    expect(readEntry(dir, old.id)).toMatchObject({ movedFromNote: 'note:1', validFrom: '2026-06-01' });
+  });
+
+  it('a repeat with the same request id returns the stored replacement, and another note under that id is refused', () => {
+    const dir = project('moved-repeat');
+    const old = createEntry(dir, { title: 'Moved repeat', body: 'First text.', decidedOn: '2026-06-01' });
+    const options = optionsFor(readEntry(dir, old.id)!, 'req-moved-repeat');
+    const replacement = { title: 'Moved repeat', body: 'Second text.', movedFromNote: 'note:3', decidedOn: '2027-01-10' };
+    replaceEntry(dir, old.id, replacement, options);
+    replaceEntry(dir, old.id, replacement, options);
+    expect(readEntry(dir, old.id)).toMatchObject({ movedFromNote: 'note:3', revision: 2 });
+
+    expect(() => replaceEntry(dir, old.id, { ...replacement, movedFromNote: 'note:4' }, options))
+      .toThrow(/requestId req-moved-repeat was already used for a different request/);
+  });
+
+  it('reads no moved note from an old page, and keeps a moved-note source it cannot read', () => {
+    const dir = project('moved-read');
+    mkdirSync(wikiDirOf(dir), { recursive: true });
+    writeFileSync(join(wikiDirOf(dir), 'old-decision.md'), OLD_PAGE);
+    expect(readEntry(dir, 'old-decision.md')?.movedFromNote).toBeUndefined();
+
+    writeFileSync(join(wikiDirOf(dir), 'broken-moved.md'), OLD_PAGE.replace('sources: []', 'sources: ["moved-note:note 1"]'));
+    expect(readEntry(dir, 'broken-moved.md')).toMatchObject({ movedFromNote: undefined, sources: ['moved-note:note 1'] });
+  });
+
+  it('refuses a moved note id that does not read back, and writes nothing', () => {
+    const dir = project('moved-refuse');
+    expect(() => createEntry(dir, { title: 'Moved refuse', body: 'x', movedFromNote: 'note 1' }))
+      .toThrow('movedFromNote: use 1 to 128 characters');
+    expect(() => createEntry(dir, { title: 'Moved raw', body: 'x', sources: ['moved-note:note:1'] }))
+      .toThrow('is given as movedFromNote');
+    expect(listEntries(dir)).toEqual([]);
+  });
+
   it('a replacement under the same title keeps an aliases block this version cannot read', () => {
     const dir = project('same-title-aliases');
     mkdirSync(wikiDirOf(dir), { recursive: true });
@@ -730,6 +851,24 @@ describe('memory entries', () => {
     runWikiLifecycle(dir, { action: 'undo', target: 'req-steps-a', requestId: 'req-undo-steps-a', reason: 'wrong second' });
 
     expect(readEntry(dir, old.id)).toMatchObject({ lifecycle: 'active', validFrom: '2026-01-01' });
+    expect(readEntry(dir, old.id)?.content).toContain('First text.');
+  });
+
+  it('undoes two replacements under different titles, newest first, and holds the first entry again', () => {
+    const dir = project('two-titles');
+    const old = createEntry(dir, { title: 'Port first', body: 'First text.', decidedOn: '2026-01-01' });
+    const second = replaceEntry(dir, old.id, { title: 'Port second', body: 'Second text.', decidedOn: '2026-06-01' },
+      optionsFor(readEntry(dir, old.id)!, 'req-titles-a'));
+    replaceEntry(dir, second.id, { title: 'Port third', body: 'Third text.', decidedOn: '2026-12-01' },
+      optionsFor(readEntry(dir, second.id)!, 'req-titles-b'));
+
+    runWikiLifecycle(dir, { action: 'undo', target: 'req-titles-b', requestId: 'req-undo-titles-b', reason: 'wrong third' });
+    expect(listEntries(dir).map(entry => entry.id).sort()).toEqual([old.id, second.id].sort());
+    expect(readEntry(dir, second.id)).toMatchObject({ lifecycle: 'active', validUntil: undefined });
+
+    runWikiLifecycle(dir, { action: 'undo', target: 'req-titles-a', requestId: 'req-undo-titles-a', reason: 'wrong second' });
+    expect(listEntries(dir).map(entry => entry.id)).toEqual([old.id]);
+    expect(readEntry(dir, old.id)).toMatchObject({ lifecycle: 'active', validFrom: '2026-01-01', validUntil: undefined });
     expect(readEntry(dir, old.id)?.content).toContain('First text.');
   });
 

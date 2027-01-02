@@ -13,6 +13,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { atomicWriteFileSync, ensureDirSync } from '../../lib/atomic-write.js';
 import type { WikiCategory, WikiLifecycle } from '../../hooks/wiki/types.js';
+import { importText } from './imported.js';
 
 export const MEMORY_JSONL_VERSION = 1;
 /** A line longer than this is refused before it is parsed. */
@@ -226,7 +227,9 @@ function parseForeign(raw: Record<string, unknown>): Result<MemoryEntry> {
   const entry: MemoryEntry = {
     id: isId(id) ? id : `ext-${digest}`,
     origin: 'imported',
-    title: titleOf(content),
+    // Read from the text the private-tag switch leaves, as withoutPrivateBlocks reads it, so a line that starts with a private block
+    // keeps a title. The id stays a digest of the raw content.
+    title: titleOf(importText(content)) || titleOf(content),
     body: content,
   };
   if (created !== undefined) entry.created = created;
@@ -332,6 +335,35 @@ function asImported(entry: MemoryEntry): MemoryEntry {
   delete stored.recall;
   delete stored.recall_summary;
   return stored;
+}
+
+/** The fields whose kind is text or a list of texts. */
+const TEXT_FIELDS = Object.keys(FIELD_KIND).filter((key) => {
+  const kind: FieldKind = FIELD_KIND[key as keyof MemoryEntry];
+  return kind === 'text' || kind === 'texts';
+});
+
+/**
+ * The entry an import stores. With OMC_PRIVATE_TAGS=1 the text of each text field passes importText, as in the other imports; a field
+ * left empty is removed. Returns null when the title or the body is empty afterwards, as the provider, Claude auto memory and watch imports
+ * skip an empty text. Without the switch the text is unchanged.
+ */
+export function withoutPrivateBlocks(entry: MemoryEntry, env: NodeJS.ProcessEnv = process.env): MemoryEntry | null {
+  const kept: Record<string, unknown> = { ...entry };
+  for (const key of TEXT_FIELDS) {
+    const value = kept[key];
+    if (typeof value === 'string') {
+      const text = importText(value, env);
+      if (text.trim() === '') delete kept[key];
+      else kept[key] = text;
+    } else if (Array.isArray(value)) {
+      const texts = (value as string[]).map((item) => importText(item, env)).filter((text) => text.trim() !== '');
+      if (texts.length === 0) delete kept[key];
+      else kept[key] = texts;
+    }
+  }
+  if (!isText(kept.title) || !isText(kept.body)) return null;
+  return kept as MemoryEntry;
 }
 
 function differingFields(stored: MemoryEntry, incoming: MemoryEntry): string[] {

@@ -11,10 +11,22 @@ import { buildMemoryBundle, skillPathOf } from '../collect.js';
 import { getMemoryPath, loadProjectMemory, saveProjectMemory } from '../../../hooks/project-memory/storage.js';
 import { runWikiLifecycle } from '../../../hooks/wiki/lifecycle.js';
 import { readHistoryRows, readSnapshotBytes, sha256Hex } from '../../../hooks/wiki/history.js';
-import { deletePage, getWikiDir, parseFrontmatter, readAllPages, readPage, writePage } from '../../../hooks/wiki/storage.js';
+import { deletePage, getWikiDir, parseFrontmatter, readAllPages, readPage, withWikiLock, writePage } from '../../../hooks/wiki/storage.js';
+import { type Claim, readClaim, writeClaimUnsafe } from '../../../hooks/wiki/claims.js';
 import { getOmcRoot } from '../../../lib/worktree-paths.js';
 import { elementsOf, KIND_DIR, parseDocument, refreshBundleIndex, renderConcept, rootIndexData, sha256, writeBundleDir } from '../bundle.js';
-import { importMemoryBundle } from '../import.js';
+import {
+  ELEMENT_KINDS,
+  GLOBAL_STORE,
+  importMemoryBundle,
+  kindsSharedWith,
+  STORE_OF_KIND,
+  storeSharedWith,
+  storesLeftOutOfSync,
+  type SyncConsent,
+} from '../import.js';
+import { MEMORY_STORES, type MemoryStore } from '../../memory/stores.js';
+import { lintBundle } from '../lint.js';
 import { readBundleDir } from '../index.js';
 import { note, tempDir, writeProjectMemory, writeText } from './test-helpers.js';
 
@@ -82,6 +94,96 @@ function fixtureProject(root: string): Promise<void> {
     });
   });
 }
+
+describe('wiki claims in the memory bundle', () => {
+  let src: string;
+
+  beforeEach(() => {
+    src = tempDir('omc-bundle-claims-src-');
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+  });
+
+  function claimOf(id: string, text: string, extra: Partial<Claim['frontmatter']> = {}): Claim {
+    return {
+      text,
+      frontmatter: {
+        format: 1, id, revision: 1, lifecycle: 'active', subject: 'shared.md', claim_kind: 'fact', assertion_origin: 'source',
+        evidence: ['ev-1'], recorded_at: '2026-12-01T10:00:00.000Z', updated_at: '2026-12-01T10:00:00.000Z', ...extra,
+      },
+    };
+  }
+
+  function writeClaim(project: string, claim: Claim): void {
+    withWikiLock(project, () => writeClaimUnsafe(project, claim));
+  }
+
+  it('carries no claim by default, and carries each claim as a claim element when the claims are included', async () => {
+    writeClaim(src, claimOf('c1', 'The build uses pnpm'));
+
+    const plain = await buildMemoryBundle({ projectRoot: src, bundleId: 'plain' });
+    expect([...plain.keys()].filter((path) => path.startsWith('wiki/claim-'))).toEqual([]);
+
+    const included = await buildMemoryBundle({ projectRoot: src, bundleId: 'claims', includeClaims: true });
+    expect(elementsOf(included).filter((element) => element.kind === 'claim').map((element) => element.id)).toEqual(['claim-c1']);
+    expect(lintBundle(included).issues.filter((issue) => issue.severity === 'critical')).toEqual([]);
+  });
+
+  it('imports a claim as its record, and takes no recall summary from the bundle', async () => {
+    writeClaim(src, claimOf('c1', 'The build uses pnpm', { recall_summary: 'approved on the source device' }));
+    const files = await buildMemoryBundle({ projectRoot: src, bundleId: 'claims', includeClaims: true });
+
+    const dest = tempDir('omc-bundle-claims-dest-');
+    const report = await importMemoryBundle({ projectRoot: dest, files });
+    expect(report.refused).toBeUndefined();
+    expect(readClaim(dest, 'c1')?.text).toBe('The build uses pnpm');
+    expect(readClaim(dest, 'c1')?.frontmatter).toMatchObject({ subject: 'shared.md', claim_kind: 'fact', lifecycle: 'active' });
+    expect(readClaim(dest, 'c1')?.frontmatter.recall_summary).toBeUndefined();
+  });
+
+  it('keeps the local recall summary of a claim that the bundle changes', async () => {
+    writeClaim(src, claimOf('c1', 'old text'));
+    const dest = tempDir('omc-bundle-claims-local-');
+    writeClaim(dest, claimOf('c1', 'old text', { recall_summary: 'local summary' }));
+    writeClaim(src, claimOf('c1', 'new text'));
+    const files = await buildMemoryBundle({ projectRoot: src, bundleId: 'claims', includeClaims: true });
+
+    expect((await importMemoryBundle({ projectRoot: dest, files })).refused).toBeUndefined();
+    expect(readClaim(dest, 'c1')?.text).toBe('new text');
+    expect(readClaim(dest, 'c1')?.frontmatter.recall_summary).toBe('local summary');
+  });
+
+  it('refuses a bundle whose claim record does not parse, before it writes anything', async () => {
+    await writeProjectMemory(src, [note('written only if the bundle is accepted')]);
+    writeClaim(src, claimOf('c1', 'The build uses pnpm'));
+    const files = await buildMemoryBundle({ projectRoot: src, bundleId: 'claims', includeClaims: true });
+    const broken = new Map(files);
+    broken.set('wiki/claim-c1.md', files.get('wiki/claim-c1.md')?.replace('"id":"c1"', '"id":"x y"') ?? '');
+
+    const dest = tempDir('omc-bundle-claims-broken-');
+    const report = await importMemoryBundle({ projectRoot: dest, files: broken });
+    expect(report.code).toBe(2);
+    expect(report.refused).toMatch(/claim/);
+    expect(readClaim(dest, 'c1')).toBeNull();
+    expect((await loadProjectMemory(dest))?.customNotes ?? []).toEqual([]);
+  });
+
+  it('lints an element of a kind this version does not know as critical, which is how an older version refuses a claim', async () => {
+    writeClaim(src, claimOf('c1', 'The build uses pnpm'));
+    const files = await buildMemoryBundle({ projectRoot: src, bundleId: 'claims', includeClaims: true });
+    const future = new Map(files);
+    future.set('wiki/claim-c1.md', files.get('wiki/claim-c1.md')?.replace('  kind: "claim"', '  kind: "claim-from-a-later-version"') ?? '');
+
+    const lint = lintBundle(future);
+    expect(lint.code).toBe(2);
+    expect(lint.issues).toContainEqual(expect.objectContaining({ code: 'frontmatter', severity: 'critical', path: 'wiki/claim-c1.md' }));
+  });
+});
 
 describe('omc memory export, lint and import', () => {
   let logged: string[];
@@ -1755,5 +1857,88 @@ describe('omc memory bundle root index with team keys', () => {
     expect(rootIndexData(files)?.bundle_id).toBe('bundle-keys');
     expect(rootIndexData(files)).not.toHaveProperty('team_keys');
     expect(files.get('index.md')).not.toContain(KEY);
+  });
+});
+
+describe('the sync scope of the memory bundle and the register of stores', () => {
+  const NONE: SyncConsent = { history: false, claims: false, global: false };
+  const ALL: SyncConsent = { history: true, claims: true, global: true };
+  /** The kinds that travel with no consent: every kind but the claims. */
+  const WITHOUT_CLAIMS = ['directive', 'note', 'notepad', 'observation', 'skill', 'summary', 'wiki'];
+
+  /** The register with one store added: a copy of the notepad entry under the given id and sync answer. */
+  function withAdded(id: string, sync: MemoryStore['sync']): MemoryStore[] {
+    const template = MEMORY_STORES.find((store) => store.id === 'notepad');
+    if (template === undefined) throw new Error('no notepad store in the register');
+    return [...MEMORY_STORES, { ...template, id, sync }];
+  }
+
+  /** The register with the sync answer of one of its stores replaced. */
+  function withSync(id: string, sync: MemoryStore['sync']): MemoryStore[] {
+    return MEMORY_STORES.map((store) => (store.id === id ? { ...store, sync } : store));
+  }
+
+  it('gives every element kind a register store that is synced with yes or ask', () => {
+    for (const kind of ELEMENT_KINDS) {
+      const store = MEMORY_STORES.find((entry) => entry.id === STORE_OF_KIND[kind]);
+      expect(store?.sync.kind, `${kind} -> ${STORE_OF_KIND[kind]}`).toMatch(/^(yes|ask)$/);
+    }
+    expect(MEMORY_STORES.find((entry) => entry.id === GLOBAL_STORE)?.sync.kind).toBe('ask');
+  });
+
+  it('names no store of the register: each store answered yes or ask is carried by the bundle or the global library', () => {
+    expect(storesLeftOutOfSync()).toEqual([]);
+  });
+
+  it('names a store added with a yes answer that no element kind carries, and syncs no more kinds for it', () => {
+    expect(storesLeftOutOfSync(withAdded('new-store', { kind: 'yes' }))).toEqual(['new-store']);
+    expect([...kindsSharedWith(ALL, withAdded('new-store', { kind: 'yes' }))].sort()).toEqual(['claim', ...WITHOUT_CLAIMS].sort());
+  });
+
+  it('names a store added with an ask answer that no element kind carries', () => {
+    expect(storesLeftOutOfSync(withAdded('new-store', { kind: 'ask' }))).toEqual(['new-store']);
+  });
+
+  it('does not name a store added with a no answer, whose reason the register already gives', () => {
+    expect(storesLeftOutOfSync(withAdded('new-store', { kind: 'no', reason: 'test' }))).toEqual([]);
+  });
+
+  it('leaves the kinds that travel unchanged when a store is added to the register', () => {
+    expect([...kindsSharedWith(NONE, withAdded('new-store', { kind: 'yes' }))].sort()).toEqual(WITHOUT_CLAIMS);
+    expect([...kindsSharedWith(NONE, withAdded('new-store', { kind: 'ask' }))].sort()).toEqual(WITHOUT_CLAIMS);
+  });
+
+  it('sends the claims only with their consent', () => {
+    expect(kindsSharedWith(NONE).has('claim')).toBe(false);
+    expect(kindsSharedWith({ ...NONE, claims: true }).has('claim')).toBe(true);
+  });
+
+  it('shares the global library only with its consent', () => {
+    expect(storeSharedWith(GLOBAL_STORE, NONE)).toBe(false);
+    expect(storeSharedWith(GLOBAL_STORE, { ...NONE, global: true })).toBe(true);
+  });
+
+  it('shares no store the register answers no, whatever the consents', () => {
+    expect(storeSharedWith(GLOBAL_STORE, ALL, withSync(GLOBAL_STORE, { kind: 'no', reason: 'test' }))).toBe(false);
+  });
+
+  it('needs the claims consent for the claims even where the register answers yes', () => {
+    expect(storeSharedWith('wiki-claims', NONE, withSync('wiki-claims', { kind: 'yes' }))).toBe(false);
+    expect(storeSharedWith('wiki-claims', { ...NONE, claims: true }, withSync('wiki-claims', { kind: 'yes' }))).toBe(true);
+  });
+
+  it('carries elements of the kinds whose register stores are synced, and every kind a project holds', async () => {
+    const src = realpathSync.native(tempDir('omc-bundle-register-'));
+    await fixtureProject(src);
+    writeText(join(src, '.omc', 'notepad.md'), 'notes for the session\n');
+
+    const files = await buildMemoryBundle({ projectRoot: src, bundleId: 'register' });
+    const kinds = [...new Set(elementsOf(files).map((element) => element.kind))].sort();
+    expect(kinds).toEqual(['directive', 'note', 'notepad', 'skill', 'wiki']);
+
+    for (const kind of kinds) {
+      const id = STORE_OF_KIND[kind];
+      expect(MEMORY_STORES.find((store) => store.id === id)?.sync.kind, `${kind} -> ${id}`).toMatch(/^(yes|ask)$/);
+    }
   });
 });

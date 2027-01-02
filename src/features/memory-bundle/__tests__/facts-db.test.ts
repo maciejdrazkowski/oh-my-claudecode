@@ -1,5 +1,5 @@
 /**
- * readReverieDb on databases built with the schema of the reverie migrations (schema versions 1 to 5), on the engine of this
+ * readFactsDb on databases built with the schema of the facts database migrations (schema versions 1 to 5), on the engine of this
  * process and on node:sqlite. The files beside the database must keep their names and bytes through a read, including a WAL
  * database whose log has not been checkpointed and a database with a write still in progress.
  */
@@ -23,7 +23,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { loadSqliteEngine } from '../../../../scripts/lib/sqlite-engine.mjs';
-import { ReverieDbError, readReverieDb, rowDigest, rowKey, toUtcIso } from '../reverie-db.js';
+import { FactsDbError, readFactsDb, rowDigest, rowKey, toUtcIso } from '../facts-db.js';
 
 type Writer = import('better-sqlite3').Database;
 
@@ -64,7 +64,7 @@ const TEMP_VARS = ['TMPDIR', 'TMP', 'TEMP'] as const;
 const BETTER_SQLITE3_FAILURE = 'OMC_TEST_BETTER_SQLITE3_LOAD_FAILURE';
 const NODE_SQLITE_AVAILABLE = Number(process.versions.node.split('.')[0]) >= 22;
 
-// The schema of each reverie migration, copied from internal/db/schema.sql and internal/db/migrations.go.
+// The schema of each facts database migration, copied from internal/db/schema.sql and internal/db/migrations.go.
 const MIGRATION_1 = `
 CREATE TABLE IF NOT EXISTS clusters (
   id TEXT PRIMARY KEY,
@@ -315,7 +315,7 @@ const NODE_MODES: readonly { label: string; forceNodeSqlite: boolean }[] = [
 ];
 
 for (const mode of NODE_MODES) {
-  describe.skipIf(mode.forceNodeSqlite && !NODE_SQLITE_AVAILABLE)(`readReverieDb on ${mode.label}`, () => {
+  describe.skipIf(mode.forceNodeSqlite && !NODE_SQLITE_AVAILABLE)(`readFactsDb on ${mode.label}`, () => {
     let base = '';
     let path = '';
     let savedFailure: string | undefined;
@@ -331,7 +331,7 @@ for (const mode of NODE_MODES) {
       return db;
     };
 
-    /** Applies the migrations up to `version` (WAL, as reverie opens its database), then the seed rows. */
+    /** Applies the migrations up to `version` (WAL, as the writer of the facts database opens it), then the seed rows. */
     const buildSchema = (db: Writer, version: number, seed: string): void => {
       db.pragma('journal_mode = WAL');
       db.exec(SCHEMA_MIGRATIONS_TABLE);
@@ -354,8 +354,8 @@ for (const mode of NODE_MODES) {
     };
 
     beforeEach(() => {
-      base = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-reverie-db-')));
-      path = join(base, 'reverie.db');
+      base = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-facts-db-')));
+      path = join(base, 'facts.db');
       savedFailure = process.env[BETTER_SQLITE3_FAILURE];
       if (mode.forceNodeSqlite) process.env[BETTER_SQLITE3_FAILURE] = '1';
       if (mode.forceNodeSqlite) expect(loadSqliteEngine({ requireFts5: false }).engine).toBe('node:sqlite');
@@ -384,7 +384,7 @@ for (const mode of NODE_MODES) {
       writer.close();
       const before = contentsOf(base);
 
-      const snapshot = readReverieDb(path);
+      const snapshot = readFactsDb(path);
 
       expect(contentsOf(base)).toEqual(before);
       expect(snapshot.schemaVersion).toBe(5);
@@ -479,7 +479,7 @@ for (const mode of NODE_MODES) {
       createDb(path, 5, `
         INSERT INTO facts (id, content, content_hash, valid_from, superseded_by, created_at)
         VALUES ('fact-self', 'Self', 'hash-self', '2026-12-31 10:00:00', 'fact-self', '2026-12-31 10:00:00');`);
-      expect(readReverieDb(path).chains).toEqual({ broken: [], cycles: [['fact-self']] });
+      expect(readFactsDb(path).chains).toEqual({ broken: [], cycles: [['fact-self']] });
     });
 
     it('keeps the stable key when the same fact id and created time are in another database', () => {
@@ -488,8 +488,8 @@ for (const mode of NODE_MODES) {
         VALUES ('fact-same', 'Same', 'hash-same', '2026-12-31 10:00:00', '2026-12-31 10:00:00');`;
       createDb(path, 5, seed);
       createDb(other, 5, seed);
-      const [first] = readReverieDb(path).facts;
-      const [second] = readReverieDb(other).facts;
+      const [first] = readFactsDb(path).facts;
+      const [second] = readFactsDb(other).facts;
       expect(first?.key).toBe(second?.key);
       expect(first?.key).toBe(expectedKey('fact', 'fact-same', '2026-12-31T10:00:00.000Z'));
     });
@@ -504,7 +504,7 @@ for (const mode of NODE_MODES) {
         ${version >= 2 ? `UPDATE facts SET tags = '["stare"]' WHERE id = 'fact-old';` : ''}`;
       createDb(path, version, seed);
 
-      const snapshot = readReverieDb(path);
+      const snapshot = readFactsDb(path);
 
       expect(snapshot.schemaVersion).toBe(version);
       expect(snapshot.facts).toMatchObject([{ id: 'fact-old', tags: version === 1 ? [] : ['stare'] }]);
@@ -529,10 +529,10 @@ for (const mode of NODE_MODES) {
       writer.exec('DROP TABLE entity_mentions');
       writer.close();
 
-      const thrown = errorOf(() => readReverieDb(path));
-      expect(thrown).toBeInstanceOf(ReverieDbError);
-      expect((thrown as ReverieDbError).code).toBe('unknown-schema');
-      expect((thrown as ReverieDbError).message).toMatch(/entity_mentions/);
+      const thrown = errorOf(() => readFactsDb(path));
+      expect(thrown).toBeInstanceOf(FactsDbError);
+      expect((thrown as FactsDbError).code).toBe('unknown-schema');
+      expect((thrown as FactsDbError).message).toMatch(/entity_mentions/);
     });
 
     it('refuses a database without a facts table', () => {
@@ -541,10 +541,10 @@ for (const mode of NODE_MODES) {
       writer.exec('DROP TABLE facts');
       writer.close();
 
-      const thrown = errorOf(() => readReverieDb(path));
-      expect(thrown).toBeInstanceOf(ReverieDbError);
-      expect((thrown as ReverieDbError).code).toBe('unknown-schema');
-      expect((thrown as ReverieDbError).message).toMatch(/facts/);
+      const thrown = errorOf(() => readFactsDb(path));
+      expect(thrown).toBeInstanceOf(FactsDbError);
+      expect((thrown as FactsDbError).code).toBe('unknown-schema');
+      expect((thrown as FactsDbError).message).toMatch(/table facts is needed/);
     });
 
     it('refuses a database whose facts table lacks a column the import reads', () => {
@@ -553,10 +553,10 @@ for (const mode of NODE_MODES) {
       writer.exec('ALTER TABLE facts DROP COLUMN valid_from');
       writer.close();
 
-      const thrown = errorOf(() => readReverieDb(path));
-      expect(thrown).toBeInstanceOf(ReverieDbError);
-      expect((thrown as ReverieDbError).code).toBe('unknown-schema');
-      expect((thrown as ReverieDbError).message).toMatch(/valid_from/);
+      const thrown = errorOf(() => readFactsDb(path));
+      expect(thrown).toBeInstanceOf(FactsDbError);
+      expect((thrown as FactsDbError).code).toBe('unknown-schema');
+      expect((thrown as FactsDbError).message).toMatch(/valid_from/);
     });
 
     it('keeps a fact and an episode whose accessed_at is not a date, with no access time, and notes both', () => {
@@ -566,7 +566,7 @@ for (const mode of NODE_MODES) {
         INSERT INTO episodes (id, situation, content_hash, created_at, accessed_at)
         VALUES ('episode-odd-access', 'Odd', 'hash-ep-odd-access', '2026-12-31 10:00:00', '');`);
 
-      const snapshot = readReverieDb(path);
+      const snapshot = readFactsDb(path);
 
       expect(snapshot.facts).toMatchObject([{ id: 'fact-odd-access', accessedAt: null }]);
       expect(snapshot.episodes).toMatchObject([{ id: 'episode-odd-access', accessedAt: null }]);
@@ -584,7 +584,7 @@ for (const mode of NODE_MODES) {
       expect(existsSync(`${path}-wal`)).toBe(true);
       const before = contentsOf(base);
 
-      const snapshot = readReverieDb(path);
+      const snapshot = readFactsDb(path);
 
       expect(contentsOf(base)).toEqual(before);
       expect(snapshot.facts.map((fact) => fact.id)).toHaveLength(6);
@@ -605,7 +605,7 @@ for (const mode of NODE_MODES) {
         const link = join(base, 'linked.db');
         symlinkSync(path, link);
 
-        const snapshot = readReverieDb(link);
+        const snapshot = readFactsDb(link);
 
         expect(snapshot.facts.map((fact) => fact.id)).toContain('fact-log-only');
         expect(snapshot.facts).toHaveLength(7);
@@ -623,7 +623,7 @@ for (const mode of NODE_MODES) {
       ).run();
       const before = contentsOf(base);
 
-      const snapshot = readReverieDb(path);
+      const snapshot = readFactsDb(path);
 
       expect(contentsOf(base)).toEqual(before);
       expect(snapshot.facts.map((fact) => fact.id)).not.toContain('fact-pending');
@@ -648,7 +648,7 @@ for (const mode of NODE_MODES) {
       expect(readFileSync(`${path}-journal`)[0]).toBe(0xd9);
       const before = contentsOf(base);
 
-      const snapshot = readReverieDb(path);
+      const snapshot = readFactsDb(path);
 
       expect(contentsOf(base)).toEqual(before);
       expect(snapshot.facts.filter((fact) => fact.id.startsWith('fact-hot'))).toEqual([]);
@@ -667,7 +667,7 @@ for (const mode of NODE_MODES) {
       record.run('fact', 'fact-gone', 'a row that is not in the database');
       writer.close();
 
-      expect(readReverieDb(path).exportRecords).toEqual(new Map([
+      expect(readFactsDb(path).exportRecords).toEqual(new Map([
         [rowKey('fact', 'fact-a'), true],
         [rowKey('fact', 'fact-b'), false],
       ]));
@@ -682,26 +682,26 @@ for (const mode of NODE_MODES) {
       );
       writer.close();
 
-      expect(() => readReverieDb(path)).toThrow(ReverieDbError);
-      expect(() => readReverieDb(path)).toThrow('schema version 6 is not supported');
+      expect(() => readFactsDb(path)).toThrow(FactsDbError);
+      expect(() => readFactsDb(path)).toThrow('schema version 6 is not supported');
     });
 
     it('refuses a database without a schema_migrations table', () => {
       const writer = openWriter(path);
       writer.exec('CREATE TABLE facts (id TEXT PRIMARY KEY)');
       writer.close();
-      const thrown = errorOf(() => readReverieDb(path));
-      expect(thrown).toBeInstanceOf(ReverieDbError);
-      expect((thrown as ReverieDbError).code).toBe('unknown-schema');
+      const thrown = errorOf(() => readFactsDb(path));
+      expect(thrown).toBeInstanceOf(FactsDbError);
+      expect((thrown as FactsDbError).code).toBe('unknown-schema');
     });
 
     it('refuses a missing file and a file that is not a database', () => {
-      const missing = errorOf(() => readReverieDb(join(base, 'missing.db')));
-      expect((missing as ReverieDbError).code).toBe('missing');
+      const missing = errorOf(() => readFactsDb(join(base, 'missing.db')));
+      expect((missing as FactsDbError).code).toBe('missing');
       writeFileSync(path, 'this is not a SQLite database, just text padding to fill a page of bytes\n'.repeat(64));
-      const unreadable = errorOf(() => readReverieDb(path));
-      expect(unreadable).toBeInstanceOf(ReverieDbError);
-      expect((unreadable as ReverieDbError).code).toBe('unreadable');
+      const unreadable = errorOf(() => readFactsDb(path));
+      expect(unreadable).toBeInstanceOf(FactsDbError);
+      expect((unreadable as FactsDbError).code).toBe('unreadable');
     });
 
     it('reads the database again when it changes after the copy, even when its size and time stay the same', () => {
@@ -713,7 +713,7 @@ for (const mode of NODE_MODES) {
       copies.frozen = { path, stat };
       copies.after = { from: path, run: () => writeFileSync(path, readFileSync(changed)) };
 
-      const snapshot = readReverieDb(path);
+      const snapshot = readFactsDb(path);
 
       expect(snapshot.facts.find((fact) => fact.id === 'fact-c')?.content).toBe('Tea at 19:00');
     });
@@ -729,9 +729,9 @@ for (const mode of NODE_MODES) {
         mkdirSync(tempRoot);
         copies.refused = { from: path, code };
 
-        const thrown = inTempDir(tempRoot, () => errorOf(() => readReverieDb(path))) as ReverieDbError;
+        const thrown = inTempDir(tempRoot, () => errorOf(() => readFactsDb(path))) as FactsDbError;
 
-        expect(thrown).toBeInstanceOf(ReverieDbError);
+        expect(thrown).toBeInstanceOf(FactsDbError);
         expect(thrown.code).toBe(expected);
         if (expected === 'unreadable') expect(thrown.message).toContain(code);
         expect(readdirSync(tempRoot)).toEqual([]);
@@ -743,7 +743,7 @@ for (const mode of NODE_MODES) {
       const tempRoot = join(base, 'tmp');
       mkdirSync(tempRoot);
 
-      inTempDir(tempRoot, () => readReverieDb(path));
+      inTempDir(tempRoot, () => readFactsDb(path));
 
       expect(readdirSync(tempRoot)).toEqual([]);
     });
@@ -753,7 +753,7 @@ for (const mode of NODE_MODES) {
       const tempRoot = join(base, 'tmp');
       mkdirSync(tempRoot);
 
-      const thrown = inTempDir(tempRoot, () => errorOf(() => readReverieDb(path))) as ReverieDbError;
+      const thrown = inTempDir(tempRoot, () => errorOf(() => readFactsDb(path))) as FactsDbError;
 
       expect(thrown.code).toBe('unreadable');
       expect(readdirSync(tempRoot)).toEqual([]);
@@ -768,18 +768,18 @@ for (const mode of NODE_MODES) {
       mkdirSync(outside);
       writeFileSync(join(outside, 'keep.txt'), 'outside\n');
 
-      const stale = join(tempRoot, 'omc-reverie-read-stale');
+      const stale = join(tempRoot, 'omc-facts-db-read-stale');
       mkdirSync(stale);
-      writeFileSync(join(stale, 'reverie.db'), 'an earlier copy\n');
+      writeFileSync(join(stale, 'facts.db'), 'an earlier copy\n');
       utimesSync(stale, old, old);
-      mkdirSync(join(tempRoot, 'omc-reverie-read-fresh'));
-      symlinkSync(outside, join(tempRoot, 'omc-reverie-read-link'), 'junction');
+      mkdirSync(join(tempRoot, 'omc-facts-db-read-fresh'));
+      symlinkSync(outside, join(tempRoot, 'omc-facts-db-read-link'), 'junction');
       mkdirSync(join(tempRoot, 'unrelated'));
       utimesSync(join(tempRoot, 'unrelated'), old, old);
 
-      inTempDir(tempRoot, () => readReverieDb(path));
+      inTempDir(tempRoot, () => readFactsDb(path));
 
-      expect(readdirSync(tempRoot).sort()).toEqual(['omc-reverie-read-fresh', 'omc-reverie-read-link', 'unrelated']);
+      expect(readdirSync(tempRoot).sort()).toEqual(['omc-facts-db-read-fresh', 'omc-facts-db-read-link', 'unrelated']);
       expect(readFileSync(join(outside, 'keep.txt'), 'utf8')).toBe('outside\n');
     });
   });

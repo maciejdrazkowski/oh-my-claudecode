@@ -16,7 +16,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, delimiter, dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { getOmcRoot, getProjectIdentifier, clearWorktreeCache, validateWorkingDirectory } from '../lib/worktree-paths.js';
 import { teamIdentityCwd, teamOmcRoot, teamStateRoot } from '../team/state-paths.js';
@@ -901,6 +901,198 @@ describe('team state anchored at the repository root', () => {
 });
 
 /**
+ * A linked worktree without an origin takes the identity of its primary checkout on git before 2.31, which has no
+ * --path-format=absolute. The TypeScript resolver and state-root.mjs must name the same centralized state directory.
+ */
+describe.skipIf(process.platform === 'win32')('linked worktree identity on git without --path-format', () => {
+  const STATE_ROOT_MJS = join(REPO_ROOT, 'scripts', 'lib', 'state-root.mjs');
+  const MJS_PROGRAM = `const { repositoryIdentifierOfRoot } = await import(${JSON.stringify(STATE_ROOT_MJS)});\nconsole.log(repositoryIdentifierOfRoot(process.argv[1]));`;
+  const GIT_IDENTITY_ENV = {
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@test.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@test.com',
+  };
+  let tempDir: string;
+  let primary: string;
+  let linked: string;
+  let previousPath: string | undefined;
+  let previousStateDir: string | undefined;
+
+  beforeEach(() => {
+    previousPath = process.env.PATH;
+    previousStateDir = process.env.OMC_STATE_DIR;
+    delete process.env.OMC_STATE_DIR;
+    tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-old-git-identity-')));
+    primary = join(tempDir, 'primary');
+    linked = join(tempDir, 'linked');
+    mkdirSync(primary, { recursive: true });
+    const gitEnv = { ...process.env, ...GIT_IDENTITY_ENV };
+    execFileSync('git', ['init', '-q'], { cwd: primary, stdio: 'pipe' });
+    execFileSync('git', ['commit', '-q', '--allow-empty', '-m', 'init'], { cwd: primary, stdio: 'pipe', env: gitEnv });
+    execFileSync('git', ['worktree', 'add', '-q', '-b', 'linked-branch', linked], { cwd: primary, stdio: 'pipe', env: gitEnv });
+    // A git wrapper first on PATH: it echoes --path-format=absolute as an unknown option, as git before 2.31 does, and runs
+    // git without that flag. The real git is looked up before PATH changes.
+    const realGit = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf-8' }).trim();
+    const binDir = join(tempDir, 'old-git-bin');
+    mkdirSync(binDir);
+    writeFileSync(
+      join(binDir, 'git'),
+      [
+        '#!/bin/sh',
+        'left=$#',
+        'while [ "$left" -gt 0 ]; do',
+        '  arg=$1',
+        '  shift',
+        '  left=$((left - 1))',
+        '  if [ "$arg" = "--path-format=absolute" ]; then',
+        '    echo "unknown option: --path-format=absolute"',
+        '  else',
+        '    set -- "$@" "$arg"',
+        '  fi',
+        'done',
+        `exec "${realGit}" "$@"`,
+        '',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    process.env.PATH = `${binDir}${delimiter}${previousPath ?? ''}`;
+    clearWorktreeCache();
+  });
+
+  afterEach(() => {
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
+    if (previousStateDir === undefined) delete process.env.OMC_STATE_DIR;
+    else process.env.OMC_STATE_DIR = previousStateDir;
+    clearWorktreeCache();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('gives a linked worktree the identity of its primary checkout in TypeScript and in state-root.mjs', () => {
+    const expected = getProjectIdentifier(primary);
+    expect(getProjectIdentifier(linked)).toBe(expected);
+    const identityOf = (dir: string): string => execFileSync(NODE, ['--input-type=module', '-e', MJS_PROGRAM, dir], {
+      encoding: 'utf-8',
+      env: buildHookEnv(),
+      timeout: 15000,
+    }).trim();
+    expect(identityOf(linked)).toBe(expected);
+    expect(identityOf(primary)).toBe(expected);
+  });
+
+  it('names one centralized state root for the primary checkout and its linked worktree', () => {
+    const env = { ...process.env, OMC_STATE_DIR: join(tempDir, 'central') };
+    expect(getOmcRoot(linked, env)).toBe(getOmcRoot(primary, env));
+    expect(getOmcRoot(linked, env).startsWith(join(tempDir, 'central'))).toBe(true);
+  });
+});
+
+/**
+ * The project identity of a repository is one value in getProjectIdentifier (src/lib/worktree-paths.ts), in repositoryIdentifierOfRoot
+ * (state-root.mjs) and in projectIdentifier (provider-task-log.cjs), for a plain checkout, a linked worktree, a linked worktree whose
+ * git directory is reached through a symlink, a symlink to a checkout, a checkout with an origin and a submodule.
+ */
+describe.skipIf(process.platform === 'win32')('project identity across the TypeScript, state-root.mjs and provider-task-log.cjs resolvers', () => {
+  const STATE_ROOT_MJS = join(REPO_ROOT, 'scripts', 'lib', 'state-root.mjs');
+  const PROVIDER_TASK_LOG = join(REPO_ROOT, 'scripts', 'provider', 'provider-task-log.cjs');
+  const MJS_PROGRAM = `const { repositoryIdentifierOfRoot } = await import(${JSON.stringify(STATE_ROOT_MJS)});\nconsole.log(repositoryIdentifierOfRoot(process.argv[1]));`;
+  const CJS_PROGRAM = `console.log(require(${JSON.stringify(PROVIDER_TASK_LOG)}).projectIdentifier(process.argv[1], null, process.env, {}));`;
+  const GIT_IDENTITY_ENV = {
+    GIT_AUTHOR_NAME: 'test',
+    GIT_AUTHOR_EMAIL: 'test@test.com',
+    GIT_COMMITTER_NAME: 'test',
+    GIT_COMMITTER_EMAIL: 'test@test.com',
+  };
+  let tempDir: string;
+
+  beforeEach(() => {
+    tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-identity-layouts-')));
+    clearWorktreeCache();
+  });
+
+  afterEach(() => {
+    clearWorktreeCache();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  const git = (args: string[], cwd: string): void => {
+    execFileSync('git', args, { cwd, stdio: 'pipe', env: { ...process.env, ...GIT_IDENTITY_ENV } });
+  };
+  const makeRepo = (name: string): string => {
+    const repo = join(tempDir, name);
+    mkdirSync(repo, { recursive: true });
+    git(['init', '-q'], repo);
+    git(['commit', '-q', '--allow-empty', '-m', 'init'], repo);
+    return repo;
+  };
+  // The identity of one directory from each resolver: TypeScript, state-root.mjs, provider-task-log.cjs.
+  const identityOf = (dir: string): string => {
+    const ts = getProjectIdentifier(dir);
+    const mjs = execFileSync(NODE, ['--input-type=module', '-e', MJS_PROGRAM, dir], {
+      encoding: 'utf-8',
+      env: buildHookEnv(),
+      timeout: 15000,
+    }).trim();
+    const cjs = execFileSync(NODE, ['-e', CJS_PROGRAM, dir], {
+      encoding: 'utf-8',
+      env: buildHookEnv(),
+      timeout: 15000,
+    }).trim();
+    expect(mjs, `state-root.mjs names ${dir}`).toBe(ts);
+    expect(cjs, `provider-task-log.cjs names ${dir}`).toBe(ts);
+    return ts;
+  };
+
+  it('gives a plain checkout one identity in the three resolvers', () => {
+    expect(identityOf(makeRepo('primary'))).toMatch(/^primary-[0-9a-f]{16}$/);
+  });
+
+  it('gives a checkout with an origin one identity, the hash of the origin URL', () => {
+    const primary = makeRepo('primary');
+    git(['remote', 'add', 'origin', 'https://example.com/acme/repo.git'], primary);
+    const linked = join(tempDir, 'linked');
+    git(['worktree', 'add', '-q', '-b', 'linked-branch', linked], primary);
+    expect(identityOf(linked)).toBe(identityOf(primary));
+  });
+
+  it('gives a linked worktree the identity of its primary checkout', () => {
+    const primary = makeRepo('primary');
+    const linked = join(tempDir, 'linked');
+    git(['worktree', 'add', '-q', '-b', 'linked-branch', linked], primary);
+    expect(identityOf(linked)).toBe(identityOf(primary));
+  });
+
+  it('gives a linked worktree whose git directory is reached through a symlink the identity of its primary checkout', () => {
+    const primary = makeRepo('primary');
+    const alias = join(tempDir, 'alias');
+    symlinkSync(primary, alias, 'dir');
+    const linked = join(tempDir, 'linked');
+    git(['worktree', 'add', '-q', '-b', 'linked-branch', linked], primary);
+    // The worktree names its git directory through the symlink, as a `.git` file written from a symlinked path does.
+    writeFileSync(join(linked, '.git'), `gitdir: ${join(alias, '.git', 'worktrees', 'linked')}\n`);
+    expect(identityOf(linked)).toBe(identityOf(primary));
+  });
+
+  it('gives a symlink to a checkout the identity of the checkout', () => {
+    const primary = makeRepo('primary');
+    const alias = join(tempDir, 'alias');
+    symlinkSync(primary, alias, 'dir');
+    expect(identityOf(alias)).toBe(identityOf(primary));
+  });
+
+  it('gives a submodule its own identity, apart from the superproject', () => {
+    const library = makeRepo('library');
+    const superproject = makeRepo('super');
+    git(['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', library, 'sub'], superproject);
+    git(['commit', '-q', '-m', 'add submodule'], superproject);
+    const submodule = join(superproject, 'sub');
+    expect(identityOf(submodule)).toMatch(/^sub-[0-9a-f]{16}$/);
+    expect(identityOf(submodule)).not.toBe(identityOf(superproject));
+  });
+});
+
+/**
  * OMC_STATE_TMP_ROOTS_SENSITIVE=1 makes subdirectories of /tmp and /private/tmp sensitive for a workspace marker
  * (isSensitiveStateLocation in src/lib/worktree-paths.ts). The hook copy state-root.mjs reads the switch, and state-root.cjs
  * delegates to it, so a hook that runs without a built dist picks the state root the CLI picks.
@@ -1020,6 +1212,7 @@ describe.skipIf(process.platform === 'win32')('workspace walk stops at $HOME', (
   const findFrom = (program: string, start: string, home: string): string => {
     process.env.HOME = home;
     process.env.USERPROFILE = home;
+    // An inherited OMC_DISABLE_MULTIREPO would turn the walk off and make these assertions test nothing.
     const env = buildHookEnv();
     delete env.OMC_DISABLE_MULTIREPO;
     return execFileSync(NODE, ['--input-type=module', '-e', program, start], {
@@ -1141,7 +1334,9 @@ describe('hook and provider state root', () => {
     beforeAll(async () => {
       // The home .omc and the repository identifier of the state-root module the journal mirrors, loaded by path so the .mjs stays out of the type check.
       const stateRootPath = join(REPO_ROOT, 'scripts', 'lib', 'state-root.mjs');
-      ({ userOmcDir, repositoryIdentifierOf } = await import(pathToFileURL(stateRootPath).href));
+      const stateRoot = await import(pathToFileURL(stateRootPath).href);
+      userOmcDir = stateRoot.userOmcDir;
+      repositoryIdentifierOf = (directory) => stateRoot.repositoryIdentifierOfRoot(stateRoot.gitTopOf(directory) ?? resolve(directory));
     });
 
     // The worker branch is at TIP, BASE (the worktree baseCommit) is its ancestor and the merge-base with HEAD is OTHER, so the row's
@@ -1439,10 +1634,11 @@ describe('project identifier of a checkout spelled in another form', () => {
   };
 
   const hookIdentifierOf = async (directory: string): Promise<string> => {
-    const { repositoryIdentifierOf } = (await import(pathToFileURL(STATE_ROOT_MJS).href)) as {
-      repositoryIdentifierOf: (directory: string) => string;
+    const { gitTopOf, repositoryIdentifierOfRoot } = (await import(pathToFileURL(STATE_ROOT_MJS).href)) as {
+      gitTopOf: (directory: string) => string | null;
+      repositoryIdentifierOfRoot: (root: string) => string;
     };
-    return repositoryIdentifierOf(directory);
+    return repositoryIdentifierOfRoot(gitTopOf(directory) ?? resolve(directory));
   };
 
   beforeEach(() => {

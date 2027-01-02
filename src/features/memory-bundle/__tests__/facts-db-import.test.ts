@@ -1,6 +1,6 @@
 /**
- * Import of a reverie database into the global library: the preview writes nothing, a repeat run writes nothing, a page changed by hand is
- * never overwritten, a name held by another page is left alone, a page is found by its reverie id after a rename, an interrupted run
+ * Import of a facts database into the global library: the preview writes nothing, a repeat run writes nothing, a page changed by hand is
+ * never overwritten, a name held by another page is left alone, a page is found by its facts database id after a rename, an interrupted run
  * resumes to the same pages, off-record refuses the write, an accessed_at change only touches the journal, an entry that left the database
  * is withdrawn only through the journal, replacements are applied once, excluded tags are left out, --verify reports what differs.
  * The state of a page follows the database, the page and the state the import last set: a state the user set is kept, and an interrupted
@@ -22,24 +22,60 @@ import {
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, join, relative, resolve } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addBlacklistEntry } from '../../../lib/memory-guard/blacklist.js';
-import { getWikiDir, listPages, readAllPages, writePage, writePageUnsafe } from '../../../hooks/wiki/storage.js';
+import { getWikiDir, listPages, readAllPages, readPage, writePage, writePageUnsafe } from '../../../hooks/wiki/storage.js';
 import { RECEIPTS_DIR, readReceipt, runWikiLifecycle, type WikiLifecycleInput } from '../../../hooks/wiki/lifecycle.js';
+import { linkPage } from '../../../hooks/wiki/relations.js';
 import { globalIndexPath, searchGlobalLibrary } from '../../../hooks/wiki/memory-index.js';
+import { servablePage } from '../../../hooks/memory-recall/candidates.js';
 import { WIKI_SCHEMA_VERSION, type WikiPage } from '../../../hooks/wiki/types.js';
-import { approvedHashesUnder, GLOBAL_STORAGE_KEY } from '../../memory/approvals.js';
+import {
+  approvalStorePath,
+  approveGlobalEntries,
+  approvedHashesUnder,
+  GLOBAL_STORAGE_KEY,
+  isGlobalApproved,
+  moveGlobalApprovals,
+  revokeGlobalApproval,
+} from '../../memory/approvals.js';
 import { globalWikiOf } from '../../memory/global.js';
 import {
-  type ReverieEntity,
-  type ReverieEpisode,
-  type ReverieFact,
-  type ReverieSnapshot,
-  type ReverieSupersession,
+  type FactsDbEntity,
+  type FactsDbEpisode,
+  type FactsDbFact,
+  type FactsDbSnapshot,
+  type FactsDbSupersession,
+  rowKey,
   stableKey,
-} from '../reverie-db.js';
-import { importReverieDb, type ReverieImportOptions, type ReverieImportReport, reverieJournalFile } from '../reverie-import.js';
-import { mapReverieSnapshot } from '../reverie-map.js';
+} from '../facts-db.js';
+import {
+  changedByHand,
+  importFactsDb,
+  type FactsDbImportOptions,
+  type FactsDbImportReport,
+  ownRowId,
+  factsDbJournalFile,
+} from '../facts-db-import.js';
+import { mapFactsDbSnapshot } from '../facts-db-map.js';
+
+/** Runs before each write of the library approvals, so a test can change an approval between the read that chose it and the write. */
+let beforeLibraryApprovalsWrite: (() => void) | null = null;
+
+vi.mock('../../memory/approvals.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../memory/approvals.js')>();
+  return {
+    ...actual,
+    approveGlobalEntries: (entries: Parameters<typeof actual.approveGlobalEntries>[0]) => {
+      beforeLibraryApprovalsWrite?.();
+      return actual.approveGlobalEntries(entries);
+    },
+    moveGlobalApprovals: (moves: Parameters<typeof actual.moveGlobalApprovals>[0]) => {
+      beforeLibraryApprovalsWrite?.();
+      return actual.moveGlobalApprovals(moves);
+    },
+  };
+});
 
 type Restate = Extract<WikiLifecycleInput, { action: 'restate' }>;
 
@@ -60,7 +96,7 @@ const D1_CREATED = '2026-01-06T00:00:00.000Z';
 const X1_CREATED = '2026-02-02T00:00:00.000Z';
 const Y1_CREATED = '2026-02-10T00:00:00.000Z';
 const ENV_KEYS = ['OMC_HOME', 'HOME', 'USERPROFILE', 'OMC_MEMORY', 'OMC_MEMORY_GUARD', 'OMC_WIKI_HISTORY', 'OMC_PRIVATE_TAGS', 'OMC_EMBED_URL'] as const;
-const DB = 'fake-reverie.db';
+const DB = 'fake-facts.db';
 const OLDER_DB = 'older-copy.db';
 
 let home: string;
@@ -70,8 +106,8 @@ const scratch: string[] = [];
 
 beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
-  home = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-reverie-home-')));
-  project = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-reverie-project-')));
+  home = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-facts-db-home-')));
+  project = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-facts-db-project-')));
   process.env.OMC_HOME = home;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
@@ -99,7 +135,7 @@ function scratchDir(prefix: string): string {
   return dir;
 }
 
-function fact(id: string, content: string, createdAt: string, extra: Partial<ReverieFact> = {}): ReverieFact {
+function fact(id: string, content: string, createdAt: string, extra: Partial<FactsDbFact> = {}): FactsDbFact {
   return {
     id,
     key: stableKey('fact', id, createdAt),
@@ -118,10 +154,10 @@ function fact(id: string, content: string, createdAt: string, extra: Partial<Rev
 }
 
 function snapshot(
-  facts: ReverieFact[],
-  supersessions: ReverieSupersession[] = [],
+  facts: FactsDbFact[],
+  supersessions: FactsDbSupersession[] = [],
   cycles: string[][] = [],
-): ReverieSnapshot {
+): FactsDbSnapshot {
   return {
     schemaVersion: 5,
     facts,
@@ -140,20 +176,20 @@ function snapshot(
   };
 }
 
-const a1 = (): ReverieFact => fact('a1', 'Alpha fact text', CREATED_A1);
-const a2 = (): ReverieFact => fact('a2', 'Beta fact text', CREATED_A2);
+const a1 = (): FactsDbFact => fact('a1', 'Alpha fact text', CREATED_A1);
+const a2 = (): FactsDbFact => fact('a2', 'Beta fact text', CREATED_A2);
 /** Fact a1, which names `supersededBy` as the fact that replaces it (null when none). */
-const a1To = (supersededBy: string | null = null): ReverieFact => fact('a1', 'Alpha fact text', CREATED_A1, { supersededBy });
-const b1 = (supersededBy: string | null = null): ReverieFact => fact('b1', 'Beta rule text', B1_CREATED, { supersededBy });
-const c1 = (): ReverieFact => fact('c1', 'Gamma rule text', C1_CREATED);
-const d1 = (supersededBy: string | null = null): ReverieFact => fact('d1', 'Delta rule text', D1_CREATED, { supersededBy });
-const x1 = (content = 'Target rule text', extra: Partial<ReverieFact> = {}): ReverieFact => fact('x1', content, X1_CREATED, extra);
-const y1 = (): ReverieFact => fact('y1', 'Other rule text', Y1_CREATED);
-const old1 = (supersededBy: string | null = null): ReverieFact => fact('old1', 'Old rule text', OLD1_CREATED, { supersededBy });
-const new1 = (): ReverieFact => fact('new1', 'New rule text', NEW1_CREATED);
+const a1To = (supersededBy: string | null = null): FactsDbFact => fact('a1', 'Alpha fact text', CREATED_A1, { supersededBy });
+const b1 = (supersededBy: string | null = null): FactsDbFact => fact('b1', 'Beta rule text', B1_CREATED, { supersededBy });
+const c1 = (): FactsDbFact => fact('c1', 'Gamma rule text', C1_CREATED);
+const d1 = (supersededBy: string | null = null): FactsDbFact => fact('d1', 'Delta rule text', D1_CREATED, { supersededBy });
+const x1 = (content = 'Target rule text', extra: Partial<FactsDbFact> = {}): FactsDbFact => fact('x1', content, X1_CREATED, extra);
+const y1 = (): FactsDbFact => fact('y1', 'Other rule text', Y1_CREATED);
+const old1 = (supersededBy: string | null = null): FactsDbFact => fact('old1', 'Old rule text', OLD1_CREATED, { supersededBy });
+const new1 = (): FactsDbFact => fact('new1', 'New rule text', NEW1_CREATED);
 
-function run(source: ReverieSnapshot, extra: Partial<ReverieImportOptions> = {}): Promise<ReverieImportReport> {
-  return importReverieDb({
+function run(source: FactsDbSnapshot, extra: Partial<FactsDbImportOptions> = {}): Promise<FactsDbImportReport> {
+  return importFactsDb({
     projectRoot: project,
     dbPath: join(project, DB),
     apply: false,
@@ -174,8 +210,8 @@ function pageById(id: string): WikiPage {
   return found;
 }
 
-function mappedName(source: ReverieSnapshot, id: string): string {
-  const found = mapReverieSnapshot(source).pages.find((page) => page.frontmatter.imported_from?.id === id);
+function mappedName(source: FactsDbSnapshot, id: string): string {
+  const found = mapFactsDbSnapshot(source).pages.find((page) => page.frontmatter.imported_from?.id === id);
   if (found === undefined) throw new Error(`the mapping gives no page for ${id}`);
   return found.filename;
 }
@@ -208,19 +244,19 @@ function diskBytes(): Record<string, string> {
   for (const name of existsSync(receipts) ? readdirSync(receipts) : []) {
     files[`${RECEIPTS_DIR}/${name}`] = readFileSync(join(receipts, name), 'utf8');
   }
-  files.journal = readFileSync(reverieJournalFile(), 'utf8');
+  files.journal = readFileSync(factsDbJournalFile(), 'utf8');
   return files;
 }
 
 /** A second identical run writes nothing: no page, index, log, receipt or journal byte changes. */
-async function expectRepeatChangesNothing(source: ReverieSnapshot, extra: Partial<ReverieImportOptions> = {}): Promise<void> {
+async function expectRepeatChangesNothing(source: FactsDbSnapshot, extra: Partial<FactsDbImportOptions> = {}): Promise<void> {
   const before = diskBytes();
   const again = await run(source, { apply: true, ...extra });
   expect(again.written).toBe(0);
   expect(diskBytes()).toEqual(before);
 }
 
-function actionOf(report: ReverieImportReport, id: string): string | undefined {
+function actionOf(report: FactsDbImportReport, id: string): string | undefined {
   return report.items.find((item) => item.id === id)?.action;
 }
 
@@ -234,7 +270,7 @@ function receiptIds(prefix: string): string[] {
 }
 
 function journalOf(): JournalFile {
-  return JSON.parse(readFileSync(reverieJournalFile(), 'utf8')) as JournalFile;
+  return JSON.parse(readFileSync(factsDbJournalFile(), 'utf8')) as JournalFile;
 }
 
 function journalKeysOfDb(): string[] {
@@ -244,7 +280,7 @@ function journalKeysOfDb(): string[] {
 /** Writes a pending state change into the journal, as an interrupted run leaves it. */
 function writePending(key: string, request: Restate): void {
   const journal = { ...journalOf(), pending: { key, request } };
-  writeFileSync(reverieJournalFile(), `${JSON.stringify(journal, null, 2)}\n`);
+  writeFileSync(factsDbJournalFile(), `${JSON.stringify(journal, null, 2)}\n`);
 }
 
 /** Copies the files back from a copy of the home directory, keeping their place under the home. */
@@ -274,20 +310,20 @@ function userPage(filename: string, title: string, content: string): WikiPage {
  * Imports the two pages of a replacement, copies the home, and then imports the replacement of the first page by the second. Returns the
  * copy of the home taken before the replacement and the request the replacement's receipt holds.
  */
-async function replacementInterrupted(): Promise<{ backup: string; request: Restate; replacing: ReverieSnapshot }> {
+async function replacementInterrupted(): Promise<{ backup: string; request: Restate; replacing: FactsDbSnapshot }> {
   process.env.OMC_WIKI_HISTORY = '1';
   await run(snapshot([old1(), new1()]), { apply: true });
-  const backup = join(scratchDir('omc-reverie-backup-'), 'home');
+  const backup = join(scratchDir('omc-facts-db-backup-'), 'home');
   cpSync(home, backup, { recursive: true });
   const replacing = snapshot([old1(), new1()], [{ from: 'old1', to: 'new1' }]);
   await run(replacing, { apply: true });
-  const [id] = receiptIds('reverie-');
+  const [id] = receiptIds('facts-db-');
   const receipt = id === undefined ? null : readReceipt(libraryRoot(), id);
   if (receipt === null) throw new Error('the replacement left no receipt');
   return { backup, request: receipt.request as Restate, replacing };
 }
 
-describe('omc memory import --from reverie', () => {
+describe('omc memory import --from facts-db', () => {
   it('the preview lists the pages and writes nothing', async () => {
     const report = await run(snapshot([a1(), a2()]));
 
@@ -339,7 +375,7 @@ describe('omc memory import --from reverie', () => {
     expect(pageById('a2').filename).toBe(mappedName(source, 'a2'));
   });
 
-  it('an imported page is recognised by its reverie id after a rename', async () => {
+  it('an imported page is recognised by its facts database id after a rename', async () => {
     const source = snapshot([a1(), a2()]);
     await run(source, { apply: true });
     const dir = getWikiDir(libraryRoot());
@@ -368,7 +404,7 @@ describe('omc memory import --from reverie', () => {
 
     expect(resumed.written).toBe(1);
     expect(again.written).toBe(0);
-    const expected = mapReverieSnapshot(source).pages;
+    const expected = mapFactsDbSnapshot(source).pages;
     for (const page of expected) {
       const stored = pageById(page.frontmatter.imported_from?.id ?? '');
       expect(stored.content).toBe(page.content);
@@ -548,7 +584,7 @@ describe('omc memory import --from reverie', () => {
     process.env.OMC_WIKI_HISTORY = '1';
     const source = snapshot([old1('new1'), new1()], [{ from: 'old1', to: 'new1' }]);
     await run(source, { apply: true });
-    const [receipt] = receiptIds('reverie-');
+    const [receipt] = receiptIds('facts-db-');
     runWikiLifecycle(libraryRoot(), { action: 'undo', target: receipt, requestId: 'req-undo-by-user', reason: 'wrong replacement' });
 
     const again = await run(source, { apply: true, verify: true });
@@ -602,7 +638,7 @@ describe('omc memory import --from reverie', () => {
   });
 
   it('episodes and entities are imported as pages next to facts', async () => {
-    const episode: ReverieEpisode = {
+    const episode: FactsDbEpisode = {
       id: 'e1',
       key: stableKey('episode', 'e1', CREATED_A1),
       situation: 'Deploy failed',
@@ -614,7 +650,7 @@ describe('omc memory import --from reverie', () => {
       accessedAt: null,
       tags: [],
     };
-    const entity: ReverieEntity = { id: 'n1', name: 'Wojtek', entityType: 'person', createdAt: CREATED_A1 };
+    const entity: FactsDbEntity = { id: 'n1', name: 'Wojtek', entityType: 'person', createdAt: CREATED_A1 };
 
     const report = await run({ ...snapshot([a1()]), episodes: [episode], entities: [entity] }, { apply: true });
 
@@ -733,7 +769,7 @@ describe('omc memory import --from reverie', () => {
     expect(back.replacements.applied).toBe(1);
     expect(lifecycleOf('a1')).toBe('superseded');
     expect(supersededByOf('a1')).toBe(pageById('x1').filename);
-    expect(new Set(receiptIds('reverie-')).size).toBe(3);
+    expect(new Set(receiptIds('facts-db-')).size).toBe(3);
     expect(back.verifyDiffs).toEqual([]);
     await expectRepeatChangesNothing(replacing);
   });
@@ -871,7 +907,7 @@ describe('omc memory import --from reverie', () => {
     await run(current, { apply: true });
     runWikiLifecycle(libraryRoot(), {
       action: 'undo',
-      target: receiptIds('reverie-')[0],
+      target: receiptIds('facts-db-')[0],
       requestId: 'req-undo-row-19',
       reason: 'wrong replacement',
     });
@@ -894,7 +930,7 @@ describe('omc memory import --from reverie', () => {
     await run(snapshot([a1()]), { apply: true });
     runWikiLifecycle(libraryRoot(), {
       action: 'undo',
-      target: receiptIds('reverie-')[0],
+      target: receiptIds('facts-db-')[0],
       requestId: 'req-undo-row-21',
       reason: 'still needed',
     });
@@ -990,7 +1026,7 @@ describe('omc memory import --from reverie', () => {
   });
 
   it('an excluded entry with a mention, a link and a replacement is not dropped, and --verify finds no difference', async () => {
-    const source: ReverieSnapshot = {
+    const source: FactsDbSnapshot = {
       ...snapshot([fact('a1', 'Alpha fact text', CREATED_A1, { supersededBy: 'a2', tags: ['hold'] }), a2()], [{ from: 'a1', to: 'a2' }]),
       entities: [{ id: 'e1', name: 'Gamma entity', entityType: 'project', createdAt: '2026-02-06T00:00:00.000Z' }],
       mentions: [{ memoryId: 'a1', entityId: 'e1', role: null }],
@@ -1008,7 +1044,7 @@ describe('omc memory import --from reverie', () => {
   });
 
   it('a mention of a row that is not in the database is still dropped beside an excluded entry with a mention', async () => {
-    const source: ReverieSnapshot = {
+    const source: FactsDbSnapshot = {
       ...snapshot([fact('a1', 'Alpha fact text', CREATED_A1, { tags: ['hold'] }), a2()]),
       entities: [{ id: 'e1', name: 'Gamma entity', entityType: 'project', createdAt: '2026-02-06T00:00:00.000Z' }],
       mentions: [
@@ -1107,7 +1143,7 @@ describe('omc memory import --from reverie', () => {
   it('an interruption after the page is written, before its receipt, is completed under the same request id', async () => {
     const { backup, request, replacing } = await replacementInterrupted();
     const wiki = getWikiDir(libraryRoot());
-    restoreFrom(backup, [reverieJournalFile(), join(wiki, mappedName(replacing, 'new1'))]);
+    restoreFrom(backup, [factsDbJournalFile(), join(wiki, mappedName(replacing, 'new1'))]);
     rmSync(join(wiki, RECEIPTS_DIR, `${request.requestId}.json`));
     writePending(old1().key, request);
 
@@ -1123,7 +1159,7 @@ describe('omc memory import --from reverie', () => {
 
   it('an interruption after the receipt, before the journal, records the state without touching the pages', async () => {
     const { backup, request, replacing } = await replacementInterrupted();
-    restoreFrom(backup, [reverieJournalFile()]);
+    restoreFrom(backup, [factsDbJournalFile()]);
     writePending(old1().key, request);
 
     const resumed = await run(replacing, { apply: true, verify: true });
@@ -1138,7 +1174,7 @@ describe('omc memory import --from reverie', () => {
   });
 });
 
-describe('omc memory import --from reverie: origin and approvals', () => {
+describe('omc memory import --from facts-db: origin and approvals', () => {
   it('--as-owner gives a new page the owner origin, and approves nothing', async () => {
     const report = await run(snapshot([a1()]), { apply: true, asOwner: true });
 
@@ -1287,9 +1323,636 @@ describe('omc memory import --from reverie: origin and approvals', () => {
     expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).size).toBe(0);
     expect(lifecycleOf('a1')).toBeUndefined();
   });
+
+  it('--approve gives no approval to a page whose replacement is blocked, and a repeat run changes nothing', async () => {
+    process.env.OMC_WIKI_HISTORY = '1';
+    const replacing = snapshot([a1To('x1'), x1()], [{ from: 'a1', to: 'x1' }]);
+    await writePage(libraryRoot(), userPage(mappedName(replacing, 'x1'), 'Mine', 'My own text'));
+    const preview = await run(replacing);
+    const report = await run(replacing, { apply: true, approve: true, shown: preview.sums });
+
+    expect(actionOf(report, 'x1')).toBe('name-taken');
+    expect(report.replacements.blocked).toEqual([expect.objectContaining({ from: 'a1' })]);
+    expect(lifecycleOf('a1')).toBeUndefined();
+    expect(report.approved).toBe(0);
+    expect(report.failures).toEqual([]);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).size).toBe(0);
+    await expectRepeatChangesNothing(replacing, { approve: true, shown: preview.sums });
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).size).toBe(0);
+  });
+
+  it('the sums of a page the run does not approve are marked held, and the approval covers only the others', async () => {
+    process.env.OMC_WIKI_HISTORY = '1';
+    const replacing = snapshot([a1To('x1'), x1('Target rule text', { tags: ['hold'] }), a2()], [{ from: 'a1', to: 'x1' }]);
+    const preview = await run(replacing, { excludeTags: ['hold'] });
+    const sumOf = (id: string) => preview.sums.find((sum) => sum.filename === mappedName(replacing, id));
+
+    expect(sumOf('a1')).toEqual({ filename: mappedName(replacing, 'a1'), sha256: expect.any(String), held: true });
+    expect(sumOf('a2')).toEqual({ filename: mappedName(replacing, 'a2'), sha256: expect.any(String) });
+
+    const report = await run(replacing, { apply: true, approve: true, shown: preview.sums, excludeTags: ['hold'] });
+
+    expect(report.approved).toBe(1);
+    expect(report.failures).toEqual([]);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).has(mappedName(replacing, 'a1'))).toBe(false);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).get(mappedName(replacing, 'a2'))).toBe(shaOfLibraryFile(mappedName(replacing, 'a2')));
+  });
+
+  it('--as-owner gives the owner origin only to a new page whose text the preview showed under its name', async () => {
+    const head = 'Alpha fact text '.repeat(4);
+    const previewed = snapshot([fact('a1', head, CREATED_A1)]);
+    const preview = await run(previewed, { asOwner: true });
+    const changed = snapshot([fact('a1', `${head}changed after the preview`, CREATED_A1)]);
+    expect(mappedName(changed, 'a1')).toBe(mappedName(previewed, 'a1'));
+
+    const report = await run(changed, { apply: true, asOwner: true, approve: true, shown: preview.sums });
+
+    expect(report.written).toBe(1);
+    expect(pageById('a1').frontmatter.origin).toBe('imported');
+    expect(report.approved).toBe(0);
+    expect(report.failures).toEqual([expect.objectContaining({ id: mappedName(changed, 'a1'), action: 'approve' })]);
+  });
 });
 
 /** The sha256 of a library file's bytes: the sum an approval holds for that file. */
 function shaOfLibraryFile(filename: string): string {
   return createHash('sha256').update(readFileSync(join(getWikiDir(libraryRoot()), filename))).digest('hex');
 }
+
+/** Imports the source and approves its pages, as the preview of the source shows them. */
+async function approveAll(source: FactsDbSnapshot): Promise<void> {
+  const preview = await run(source);
+  await run(source, { apply: true, approve: true, shown: preview.sums });
+}
+
+describe('omc memory import --from facts-db: approvals through a replacement', () => {
+  beforeEach(() => {
+    process.env.OMC_WIKI_HISTORY = '1';
+  });
+
+  /** Fact a1 is replaced by x1: the source holds both, and a1 names x1 as the fact that replaces it. */
+  function replacing(): FactsDbSnapshot {
+    return snapshot([a1To('x1'), x1()], [{ from: 'a1', to: 'x1' }]);
+  }
+
+  it('without --approve, the page replaced to keeps its approval for the bytes the replacement leaves', async () => {
+    await approveAll(snapshot([a1(), x1()]));
+    const target = pageById('x1').filename;
+    const replacedFile = pageById('a1').filename;
+    const before = shaOfLibraryFile(target);
+    const replacedBefore = shaOfLibraryFile(replacedFile);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).get(target)).toBe(before);
+
+    const report = await run(replacing(), { apply: true });
+
+    expect(supersedesOf('x1')).toEqual([replacedFile]);
+    expect(shaOfLibraryFile(target)).not.toBe(before);
+    expect(isGlobalApproved(target, shaOfLibraryFile(target))).toBe(true);
+    // The replaced page is superseded and not served, whatever its approval; its approval is given to the bytes it has now, as the target's is.
+    expect(lifecycleOf('a1')).toBe('superseded');
+    expect(servablePage(pageById('a1'), Date.now())).toBe(false);
+    expect(shaOfLibraryFile(replacedFile)).not.toBe(replacedBefore);
+    expect(isGlobalApproved(replacedFile, shaOfLibraryFile(replacedFile))).toBe(true);
+    expect(report.approvalsKept).toBe(2);
+    expect(report.approved).toBe(0);
+    expect(report.failures).toEqual([]);
+  });
+
+  it('with --approve, the page replaced to keeps its approval, and only the page approved as shown counts as approved', async () => {
+    await approveAll(snapshot([a1(), x1()]));
+    const target = pageById('x1').filename;
+    const source = snapshot([a1To('x1'), x1(), a2()], [{ from: 'a1', to: 'x1' }]);
+    const preview = await run(source);
+
+    const report = await run(source, { apply: true, approve: true, shown: preview.sums });
+
+    expect(supersedesOf('x1')).toEqual([pageById('a1').filename]);
+    expect(isGlobalApproved(target, shaOfLibraryFile(target))).toBe(true);
+    expect(isGlobalApproved(pageById('a2').filename, shaOfLibraryFile(pageById('a2').filename))).toBe(true);
+    expect(report.approved).toBe(1);
+    expect(report.approvalsKept).toBe(2);
+    expect(report.failures).toEqual([]);
+  });
+
+  it('undoing the replacement gives the approval back to the page it replaced to, for the bytes the undo leaves', async () => {
+    await approveAll(snapshot([a1(), x1()]));
+    const target = pageById('x1').filename;
+    await run(replacing(), { apply: true });
+    const replaced = shaOfLibraryFile(target);
+
+    const report = await run(snapshot([a1(), x1()]), { apply: true });
+
+    expect(actionOf(report, 'a1')).toBe('restore');
+    expect(supersedesOf('x1')).toEqual([]);
+    expect(shaOfLibraryFile(target)).not.toBe(replaced);
+    expect(isGlobalApproved(target, shaOfLibraryFile(target))).toBe(true);
+    expect(isGlobalApproved(pageById('a1').filename, shaOfLibraryFile(pageById('a1').filename))).toBe(true);
+    expect(report.approvalsKept).toBe(2);
+    expect(report.failures).toEqual([]);
+  });
+
+  it('an approval revoked before the replacement does not come back', async () => {
+    await approveAll(snapshot([a1(), x1()]));
+    const target = pageById('x1').filename;
+    expect(revokeGlobalApproval(target)).toBe(true);
+
+    const report = await run(replacing(), { apply: true });
+
+    expect(supersedesOf('x1')).toEqual([pageById('a1').filename]);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).has(target)).toBe(false);
+    // Only the replaced page is given its approval back; the revoked target is not.
+    expect(isGlobalApproved(pageById('a1').filename, shaOfLibraryFile(pageById('a1').filename))).toBe(true);
+    expect(report.approvalsKept).toBe(1);
+  });
+
+  it('an approval revoked while the run writes does not come back with the replacement', async () => {
+    await approveAll(snapshot([a1(), x1()]));
+    const target = pageById('x1').filename;
+    const source = snapshot([a1To('x1'), x1(), a2()], [{ from: 'a1', to: 'x1' }]);
+
+    const report = await run(source, {
+      apply: true,
+      // The page batch is written before the states are set, so the approval is revoked between the two.
+      afterBatch: () => {
+        revokeGlobalApproval(target);
+      },
+    });
+
+    expect(supersedesOf('x1')).toEqual([pageById('a1').filename]);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).has(target)).toBe(false);
+    expect(report.approvalsKept).toBe(1);
+    expect(report.failures).toEqual([]);
+  });
+
+  it('a page whose imported text this run changes gets no approval from the replacement', async () => {
+    await approveAll(snapshot([a1(), x1()]));
+    const target = pageById('x1').filename;
+    const revised = snapshot([a1To('x1'), x1('Target rule revised')], [{ from: 'a1', to: 'x1' }]);
+
+    const report = await run(revised, { apply: true });
+
+    expect(actionOf(report, 'x1')).toBe('update');
+    expect(supersedesOf('x1')).toEqual([pageById('a1').filename]);
+    expect(isGlobalApproved(target, shaOfLibraryFile(target))).toBe(false);
+    expect(report.approvalsKept).toBe(1);
+  });
+
+  it('a page changed by hand after its approval gets no approval from the replacement', async () => {
+    await approveAll(snapshot([a1(), x1()]));
+    const target = pageById('x1').filename;
+    const path = join(getWikiDir(libraryRoot()), target);
+    writeFileSync(path, readFileSync(path, 'utf8').replace('Target rule text', 'Hand edited rule'));
+
+    const report = await run(replacing(), { apply: true });
+
+    expect(isGlobalApproved(target, shaOfLibraryFile(target))).toBe(false);
+    // Only a replaced page is given its approval; the changed target is not.
+    expect(report.approvalsKept).toBe(1);
+  });
+
+  it('an approval revoked just before the move is not given back', async () => {
+    await approveAll(snapshot([a1(), x1()]));
+    const target = pageById('x1').filename;
+    // The run keeps the approvals of the replaced pages in one write, and the revoke lands just before that write.
+    beforeLibraryApprovalsWrite = () => {
+      revokeGlobalApproval(target);
+    };
+    const report = await run(replacing(), { apply: true }).finally(() => {
+      beforeLibraryApprovalsWrite = null;
+    });
+
+    expect(supersedesOf('x1')).toEqual([pageById('a1').filename]);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).has(target)).toBe(false);
+    expect(isGlobalApproved(target, shaOfLibraryFile(target))).toBe(false);
+    expect(report.approvalsKept).toBe(1);
+    expect(report.failures).toEqual([]);
+  });
+
+  it('a move gives a new sha256 only to an approval that still holds the one it was read with', async () => {
+    await approveAll(snapshot([a1(), x1()]));
+    const target = pageById('x1').filename;
+    const read = shaOfLibraryFile(target);
+    const other = 'e'.repeat(64);
+    approveGlobalEntries([{ entryId: target, sha256: other }]);
+
+    expect(moveGlobalApprovals([{ entryId: target, fromSha256: read, sha256: 'f'.repeat(64) }])).toEqual([]);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).get(target)).toBe(other);
+
+    const moved = moveGlobalApprovals([{ entryId: target, fromSha256: other, sha256: 'f'.repeat(64) }]);
+    expect(moved.map((approval) => approval.entryId)).toEqual([target]);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).get(target)).toBe('f'.repeat(64));
+  });
+
+  it('a user page that a replacement names keeps its approval when the replacement writes its back link', async () => {
+    await writePage(libraryRoot(), userPage('own-rule.md', 'Own rule', 'Own rule text'));
+    const ownPage = readPage(libraryRoot(), 'own-rule.md');
+    if (ownPage === null) throw new Error('the user page was not written');
+    const copyId = ownRowId(ownPage);
+    approveGlobalEntries([{ entryId: 'own-rule.md', sha256: shaOfLibraryFile('own-rule.md') }]);
+    await approveAll(snapshot([a1()]));
+    // The export holds a copy of the user page. The replacement of a1 names that copy, so a1 is replaced by the user page.
+    const source: FactsDbSnapshot = {
+      ...snapshot([a1To(copyId), fact(copyId, 'Own rule text', X1_CREATED)], [{ from: 'a1', to: copyId }]),
+      exportRecords: new Map([[rowKey('fact', copyId), true]]),
+    };
+
+    const report = await run(source, { apply: true });
+
+    expect(lifecycleOf('a1')).toBe('superseded');
+    expect(readPage(libraryRoot(), 'own-rule.md')?.frontmatter.supersedes).toEqual([pageById('a1').filename]);
+    expect(isGlobalApproved('own-rule.md', shaOfLibraryFile('own-rule.md'))).toBe(true);
+    expect(isGlobalApproved(pageById('a1').filename, shaOfLibraryFile(pageById('a1').filename))).toBe(true);
+    expect(report.approvalsKept).toBe(2);
+    expect(report.failures).toEqual([]);
+  });
+
+  it('a damaged approval store is listed as a failure, and the pages are still written', async () => {
+    await approveAll(snapshot([a1()]));
+    writeFileSync(approvalStorePath(), '{ "schemaVersion": 1, "approvals": ');
+
+    const report = await run(snapshot([a1(), x1()]), { apply: true });
+
+    expect(report.written).toBe(1);
+    expect(listPages(libraryRoot())).toHaveLength(2);
+    expect(report.failures).toEqual([expect.objectContaining({ id: '-', action: 'approve' })]);
+  });
+});
+
+describe('links of the database', () => {
+  type Edge = FactsDbSnapshot['edges'][number];
+
+  function edge(srcId: string, dstId: string, edgeType: string, createdAt = CREATED_A1): Edge {
+    return { srcId, dstId, edgeType, weight: null, createdAt };
+  }
+
+  /** Fact a1 and fact a2 with the given edges. */
+  function linked(edges: Edge[]): FactsDbSnapshot {
+    return { ...snapshot([a1(), a2()]), edges };
+  }
+
+  /** The relations a page holds, found by the facts database id of the page. */
+  function relationsOf(id: string) {
+    return pageById(id).frontmatter.relations ?? [];
+  }
+
+  beforeEach(() => {
+    process.env.OMC_WIKI_HISTORY = '1';
+  });
+
+  it('a link is a relation of its source page, with source facts-db and no quote, and the text of the page is still the imported text', async () => {
+    const source = linked([edge('a1', 'a2', 'supports')]);
+
+    const report = await run(source, { apply: true, verify: true });
+
+    expect(relationsOf('a1')).toEqual([{ rel: 'SUPPORTS', to: pageById('a2').filename, source: 'facts-db', evidence: '' }]);
+    expect(relationsOf('a2')).toEqual([]);
+    expect(changedByHand(pageById('a1'))).toBe(false);
+    expect(report.verifyDiffs).toEqual([]);
+    expect(report.links).toEqual({
+      source: 1,
+      linked: 1,
+      created: 1,
+      removed: 0,
+      notLinked: { missingEnd: 0, selfLink: 0, unknownKind: 0, notSynced: 0, duplicate: 0, failed: 0 },
+    });
+    await expectRepeatChangesNothing(source);
+  });
+
+  it('a loop of links keeps both links, and a link from an entry to itself is not written', async () => {
+    const source = linked([edge('a1', 'a2', 'supports'), edge('a2', 'a1', 'supports'), edge('a2', 'a2', 'supports')]);
+
+    const report = await run(source, { apply: true });
+
+    expect(relationsOf('a1')).toEqual([expect.objectContaining({ rel: 'SUPPORTS', to: pageById('a2').filename })]);
+    expect(relationsOf('a2')).toEqual([expect.objectContaining({ rel: 'SUPPORTS', to: pageById('a1').filename })]);
+    expect(report.links).toMatchObject({ source: 3, linked: 2, notLinked: { selfLink: 1 } });
+  });
+
+  it('a link to a row the database does not hold is written nowhere and is counted as a missing end', async () => {
+    const source = linked([edge('a1', 'ghost', 'supports')]);
+
+    const report = await run(source, { apply: true });
+
+    expect(relationsOf('a1')).toEqual([]);
+    expect(report.failures).toEqual([]);
+    expect(report.links).toMatchObject({ source: 1, linked: 0, notLinked: { missingEnd: 1 } });
+  });
+
+  it('a second import writes no second link', async () => {
+    const source = linked([edge('a1', 'a2', 'supports')]);
+    await run(source, { apply: true });
+
+    const again = await run(source, { apply: true });
+
+    expect(relationsOf('a1')).toHaveLength(1);
+    expect(again.links).toMatchObject({ source: 1, linked: 1, created: 0, removed: 0 });
+    expect(again.written).toBe(0);
+  });
+
+  it('a link the database no longer holds is removed, and a link made in OMC on another page is kept', async () => {
+    await run(linked([edge('a1', 'a2', 'supports')]), { apply: true });
+    // The link is made by hand on a2, and the link of the database on a1 is gone.
+    linkPage(libraryRoot(), {
+      page: pageById('a2').filename,
+      rel: 'contradicts',
+      to: pageById('a1').filename,
+      evidence: 'Beta fact text',
+    });
+
+    const report = await run(linked([]), { apply: true });
+
+    expect(relationsOf('a1')).toEqual([]);
+    expect(relationsOf('a2')).toEqual([
+      expect.objectContaining({ rel: 'CONTRADICTS', source: 'memory_entry', evidence: 'Beta fact text' }),
+    ]);
+    expect(report.links).toMatchObject({ source: 0, removed: 1 });
+  });
+
+  it('a link made in OMC leaves the page imported: the next import updates its text and keeps the link', async () => {
+    await run(linked([]), { apply: true });
+    const updated = pageById('a1').frontmatter.updated;
+    linkPage(libraryRoot(), {
+      page: pageById('a1').filename,
+      rel: 'supports',
+      to: pageById('a2').filename,
+      evidence: 'Alpha fact text',
+    });
+    expect(pageById('a1').frontmatter.updated).toBe(updated);
+    expect(changedByHand(pageById('a1'))).toBe(false);
+
+    const revised: FactsDbSnapshot = { ...snapshot([fact('a1', 'Alpha fact revised', CREATED_A1), a2()]), edges: [] };
+    const report = await run(revised, { apply: true, verify: true });
+
+    expect(actionOf(report, 'a1')).toBe('update');
+    expect(pageById('a1').content).toContain('Alpha fact revised');
+    expect(relationsOf('a1')).toEqual([
+      expect.objectContaining({ rel: 'SUPPORTS', source: 'memory_entry', evidence: 'Alpha fact text' }),
+    ]);
+    expect(report.verifyDiffs).toEqual([]);
+  });
+
+  it('an entry that left the database loses its links from the database, and keeps the links made in OMC', async () => {
+    await run(linked([edge('a2', 'a1', 'supports')]), { apply: true });
+    linkPage(libraryRoot(), {
+      page: pageById('a2').filename,
+      rel: 'contradicts',
+      to: pageById('a1').filename,
+      evidence: 'Beta fact text',
+    });
+    expect(relationsOf('a2')).toHaveLength(2);
+
+    const report = await run(snapshot([a1()]), { apply: true });
+
+    expect(actionOf(report, 'a2')).toBe('withdraw');
+    expect(relationsOf('a2')).toEqual([
+      expect.objectContaining({ rel: 'CONTRADICTS', source: 'memory_entry', evidence: 'Beta fact text' }),
+    ]);
+    expect(report.links).toMatchObject({ linked: 0, removed: 1 });
+  });
+
+  it('a name outside the link rules is refused when linked by hand, and the import does not link it', async () => {
+    const report = await run(linked([edge('a1', 'a2', 'RELATED_TO')]), { apply: true });
+
+    expect(report.links).toMatchObject({ linked: 0, notLinked: { unknownKind: 1 } });
+    expect(relationsOf('a1')).toEqual([]);
+    expect(() => linkPage(libraryRoot(), {
+      page: pageById('a1').filename,
+      rel: 'RELATED_TO',
+      to: pageById('a2').filename,
+      evidence: 'Alpha fact text',
+    })).toThrow('relation name not allowed: RELATED_TO');
+    expect(relationsOf('a1')).toEqual([]);
+  });
+
+  it('a kind that is not a relation name is not linked: it stays in imported_from.edges and is counted', async () => {
+    const source = linked([edge('a1', 'a2', 'is part of'), edge('a1', 'a2', 'RELATED_TO')]);
+
+    const report = await run(source, { apply: true });
+
+    expect(relationsOf('a1')).toEqual([]);
+    expect(JSON.stringify(pageById('a1').frontmatter.imported_from?.edges)).toContain('is part of');
+    expect(report.links).toMatchObject({ source: 2, linked: 0, notLinked: { unknownKind: 2 } });
+  });
+
+  it('a legacy fact link whose kind is not a relation name is not linked: it stays in imported_from.edges and is counted', async () => {
+    const episode: FactsDbEpisode = {
+      id: 'e1',
+      key: stableKey('episode', 'e1', CREATED_A1),
+      situation: 'Deploy failed',
+      action: 'Rolled back',
+      outcome: null,
+      preemptive: null,
+      contentHash: 'hash-e1',
+      createdAt: CREATED_A1,
+      accessedAt: null,
+      tags: [],
+    };
+    const source: FactsDbSnapshot = {
+      ...snapshot([a1(), a2()]),
+      episodes: [episode],
+      legacyLinks: [{ factId: 'a1', episodeId: 'e1', linkType: 'is part of' }],
+    };
+
+    const report = await run(source, { apply: true });
+
+    expect(relationsOf('a1')).toEqual([]);
+    expect(relationsOf('e1')).toEqual([]);
+    expect(JSON.stringify(pageById('a1').frontmatter.imported_from?.edges)).toContain('is part of');
+    expect(report.links).toMatchObject({ source: 1, linked: 0, notLinked: { unknownKind: 1 } });
+  });
+
+  it('the report counts every link of the database once: linked, or the reason it is not', async () => {
+    const source: FactsDbSnapshot = {
+      ...snapshot([a1(), a2()]),
+      edges: [
+        edge('a1', 'a2', 'supports'),
+        edge('a1', 'a2', 'supports', CREATED_A2),
+        edge('a2', 'a2', 'supports'),
+        edge('a1', 'ghost', 'supports'),
+        edge('a1', 'a2', 'is part of'),
+      ],
+      legacyLinks: [{ factId: 'a1', episodeId: 'ep1', linkType: 'evidence' }],
+    };
+
+    const report = await run(source, { apply: true });
+
+    expect(report.links).toEqual({
+      source: 6,
+      linked: 1,
+      created: 1,
+      removed: 0,
+      notLinked: { missingEnd: 2, selfLink: 1, unknownKind: 1, notSynced: 0, duplicate: 1, failed: 0 },
+    });
+    const { linked: holds, notLinked } = report.links;
+    expect(holds + Object.values(notLinked).reduce((sum, count) => sum + count, 0)).toBe(report.links.source);
+  });
+
+  it('a fact links to its episode by a legacy link and an entry to its entity by an edge, and a repeat writes no second link', async () => {
+    const episode: FactsDbEpisode = {
+      id: 'e1',
+      key: stableKey('episode', 'e1', CREATED_A1),
+      situation: 'Deploy failed',
+      action: 'Rolled back',
+      outcome: null,
+      preemptive: null,
+      contentHash: 'hash-e1',
+      createdAt: CREATED_A1,
+      accessedAt: null,
+      tags: [],
+    };
+    const entity: FactsDbEntity = { id: 'n1', name: 'Wojtek', entityType: 'person', createdAt: CREATED_A1 };
+    const source: FactsDbSnapshot = {
+      ...snapshot([a1(), a2()]),
+      episodes: [episode],
+      entities: [entity],
+      edges: [edge('a1', 'n1', 'refers_to')],
+      legacyLinks: [{ factId: 'a2', episodeId: 'e1', linkType: 'evidence' }],
+    };
+
+    const report = await run(source, { apply: true, verify: true });
+
+    expect(relationsOf('a1')).toEqual([{ rel: 'REFERS_TO', to: pageById('n1').filename, source: 'facts-db', evidence: '' }]);
+    expect(relationsOf('a2')).toEqual([{ rel: 'EVIDENCE', to: pageById('e1').filename, source: 'facts-db', evidence: '' }]);
+    expect(relationsOf('e1')).toEqual([]);
+    expect(relationsOf('n1')).toEqual([]);
+    expect(report.links).toEqual({
+      source: 2,
+      linked: 2,
+      created: 2,
+      removed: 0,
+      notLinked: { missingEnd: 0, selfLink: 0, unknownKind: 0, notSynced: 0, duplicate: 0, failed: 0 },
+    });
+    expect(report.verifyDiffs).toEqual([]);
+    await expectRepeatChangesNothing(source);
+  });
+
+  it('a link to an entity that has no creation time is counted as a missing end, and no page is written for the entity', async () => {
+    const entity: FactsDbEntity = { id: 'n2', name: 'Nobody', entityType: 'person', createdAt: null };
+    const source: FactsDbSnapshot = {
+      ...snapshot([a1()]),
+      entities: [entity],
+      edges: [edge('a1', 'n2', 'refers_to')],
+    };
+
+    const report = await run(source, { apply: true });
+
+    expect(report.written).toBe(1);
+    expect(readAllPages(libraryRoot()).map((page) => page.frontmatter.imported_from?.id)).toEqual(['a1']);
+    expect(relationsOf('a1')).toEqual([]);
+    expect(report.failures).toEqual([]);
+    expect(report.links).toMatchObject({ source: 1, linked: 0, notLinked: { missingEnd: 1 } });
+  });
+
+  it('a link whose end was changed by hand is not written, and is counted as not in sync', async () => {
+    await run(linked([]), { apply: true });
+    const path = join(getWikiDir(libraryRoot()), pageById('a2').filename);
+    writeFileSync(path, `${readFileSync(path, 'utf-8')}\nEdited by hand.\n`);
+
+    const report = await run(linked([edge('a1', 'a2', 'supports')]), { apply: true });
+
+    expect(relationsOf('a1')).toEqual([]);
+    expect(report.links).toMatchObject({ linked: 0, notLinked: { notSynced: 1 } });
+  });
+
+  it('an update of the text keeps the links of the page', async () => {
+    const source = linked([edge('a1', 'a2', 'supports')]);
+    await run(source, { apply: true });
+    const revised: FactsDbSnapshot = { ...snapshot([fact('a1', 'Alpha fact revised', CREATED_A1), a2()]), edges: source.edges };
+
+    const report = await run(revised, { apply: true, verify: true });
+
+    expect(actionOf(report, 'a1')).toBe('update');
+    expect(relationsOf('a1')).toHaveLength(1);
+    expect(report.verifyDiffs).toEqual([]);
+  });
+
+  /** Fact a1 with an edge to a2, which the database does not hold yet: the edge is in a1's source from the start. */
+  function sourceWithoutTarget(): FactsDbSnapshot {
+    return { ...snapshot([a1()]), edges: [edge('a1', 'a2', 'supports')] };
+  }
+
+  it('an edge added and then removed between approved pages keeps their approval, without --approve', async () => {
+    await approveAll(linked([]));
+    const file = pageById('a1').filename;
+
+    const added = await run(linked([edge('a1', 'a2', 'supports')]), { apply: true });
+
+    expect(added.written).toBe(1);
+    expect(relationsOf('a1')).toHaveLength(1);
+    expect(isGlobalApproved(file, shaOfLibraryFile(file))).toBe(true);
+    expect(added.approved).toBe(0);
+    expect(added.approvalsKept).toBe(1);
+
+    const removed = await run(linked([]), { apply: true });
+
+    expect(removed.written).toBe(1);
+    expect(relationsOf('a1')).toEqual([]);
+    expect(isGlobalApproved(file, shaOfLibraryFile(file))).toBe(true);
+    expect(removed.approved).toBe(0);
+    expect(removed.approvalsKept).toBe(1);
+    expect(removed.failures).toEqual([]);
+  });
+
+  it('a link added by a repeat import keeps the approval of an approved page, given to the bytes the link leaves', async () => {
+    await approveAll(sourceWithoutTarget());
+    const file = pageById('a1').filename;
+    const approvedBefore = shaOfLibraryFile(file);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).get(file)).toBe(approvedBefore);
+
+    const report = await run(linked([edge('a1', 'a2', 'supports')]), { apply: true });
+
+    expect(relationsOf('a1')).toEqual([expect.objectContaining({ rel: 'SUPPORTS', to: pageById('a2').filename })]);
+    expect(shaOfLibraryFile(file)).not.toBe(approvedBefore);
+    expect(isGlobalApproved(file, shaOfLibraryFile(file))).toBe(true);
+    expect(report.approved).toBe(0);
+    expect(report.approvalsKept).toBe(1);
+    expect(report.failures).toEqual([]);
+  });
+
+  it('a link removed by a repeat import keeps the approval of an approved page, given to the bytes the removal leaves', async () => {
+    await approveAll(linked([edge('a1', 'a2', 'supports')]));
+    const file = pageById('a1').filename;
+    const approvedBefore = shaOfLibraryFile(file);
+    expect(relationsOf('a1')).toHaveLength(1);
+
+    // The target leaves the database, and the edge stays in it, so a1 does not change in the facts database.
+    const report = await run(sourceWithoutTarget(), { apply: true });
+
+    expect(relationsOf('a1')).toEqual([]);
+    expect(report.links).toMatchObject({ removed: 1 });
+    expect(shaOfLibraryFile(file)).not.toBe(approvedBefore);
+    expect(isGlobalApproved(file, shaOfLibraryFile(file))).toBe(true);
+    expect(report.approved).toBe(0);
+    // The entry a2 leaves the database with the link: its page is withdrawn, and its approval is kept as well.
+    expect(report.approvalsKept).toBe(2);
+    expect(report.failures).toEqual([]);
+  });
+
+  it('a link added by a repeat import gives no approval to a page that was not approved', async () => {
+    await run(sourceWithoutTarget(), { apply: true });
+
+    const report = await run(linked([edge('a1', 'a2', 'supports')]), { apply: true });
+
+    expect(relationsOf('a1')).toHaveLength(1);
+    expect(approvedHashesUnder(GLOBAL_STORAGE_KEY).size).toBe(0);
+    expect(report.approved).toBe(0);
+  });
+
+  it('a page whose text was changed by hand after its approval gets no approval from a link', async () => {
+    await approveAll(sourceWithoutTarget());
+    const file = pageById('a1').filename;
+    const approvedBefore = shaOfLibraryFile(file);
+    const path = join(getWikiDir(libraryRoot()), file);
+    writeFileSync(path, readFileSync(path, 'utf8').replace('Alpha fact text', 'Hand edited text'));
+    const edited = shaOfLibraryFile(file);
+    expect(edited).not.toBe(approvedBefore);
+
+    const report = await run(linked([edge('a1', 'a2', 'supports')]), { apply: true });
+
+    expect(actionOf(report, 'a1')).toBe('changed-by-hand');
+    expect(relationsOf('a1')).toEqual([]);
+    expect(shaOfLibraryFile(file)).toBe(edited);
+    expect(isGlobalApproved(file, shaOfLibraryFile(file))).toBe(false);
+    expect(report.approved).toBe(0);
+  });
+});

@@ -93,19 +93,6 @@ describe('publish guard', () => {
     expect(listPublishQueue(project)).toEqual([]);
   });
 
-  it('keeps a queued entry whose source marker cannot be read, and sends nothing until the next attempt', async () => {
-    enqueuePublish(project, [entry({ key: 'held.md', sources: ['session-unreadable'] })]);
-    vi.stubEnv('OMC_OFF_RECORD', '1');
-    // A file where the off-record directory belongs: the marker can be neither read nor shown absent.
-    writeFileSync(join(home, 'off-record'), '');
-    const sink = recordingSink('obsidian');
-    const report = await drainPublishQueue(project, [sink], { sleep: async () => {}, log: () => {} });
-    expect(sink.sent).toEqual([]);
-    expect(report.stopped.obsidian).toBe('a source of the item is off-record and its marker cannot be read');
-    expect(report.skipped).toBe(0);
-    expect(listPublishQueue(project)).toHaveLength(1);
-  });
-
   it('keeps a queued entry while the current session is off-record, and sends it once the switch is off', async () => {
     vi.stubEnv('OMC_MEMORY_PUBLISH_GBRAIN', '');
     enqueuePublish(project, [entry({ key: 'kept.md' })]);
@@ -122,6 +109,25 @@ describe('publish guard', () => {
     setOffRecord({ sessionId: 'session-now', offRecord: false });
     await drainPublishQueue(project, [sink], { sleep: async () => {}, log: () => {} });
     expect(sink.sent).toEqual(['kept.md']);
+    expect(listPublishQueue(project)).toEqual([]);
+  });
+
+  it('keeps a queued entry while the off-record marker of its source cannot be read, and sends it once the marker can be read', async () => {
+    vi.stubEnv('OMC_MEMORY_PUBLISH_GBRAIN', '');
+    enqueuePublish(project, [entry({ key: 'held.md', sources: ['session-unreadable'] })]);
+    vi.stubEnv('OMC_OFF_RECORD', '1');
+    // A file where the marker folder belongs: the marker of the source cannot be read, so it is not known to be absent.
+    writeFileSync(join(home, 'off-record'), '');
+    const sink = recordingSink('obsidian');
+    const report = await drainPublishQueue(project, [sink], { sleep: async () => {}, log: () => {} });
+    expect(sink.sent).toEqual([]);
+    expect(report.stopped.obsidian).toBe('the off-record marker of a source cannot be read');
+    expect(report.skipped).toBe(0);
+    expect(listPublishQueue(project)).toHaveLength(1);
+
+    rmSync(join(home, 'off-record'));
+    await drainPublishQueue(project, [sink], { sleep: async () => {}, log: () => {} });
+    expect(sink.sent).toEqual(['held.md']);
     expect(listPublishQueue(project)).toEqual([]);
   });
 

@@ -1,5 +1,5 @@
 /**
- * Read-only source for the import from a reverie memory database (schema versions 1 to 5).
+ * Read-only source for the import from a facts database (schema versions 1 to 5).
  *
  * The original is never opened. The database, its log and its journal (when there are any) are copied into a private temporary directory, the
  * copy is read inside one deferred transaction, and the directory is removed afterwards. The copy is kept only when neither file
@@ -40,7 +40,7 @@ const DEFAULT_LEGACY_LINK_TYPE = 'evidence';
 const COPY_ATTEMPTS = 5;
 const COPY_RETRY_MS = 100;
 const TRANSIENT_FS_CODES: ReadonlySet<string> = new Set(['EBUSY', 'EPERM', 'EACCES', 'ENOENT']);
-const COPY_DIR_PREFIX = 'omc-reverie-read-';
+const COPY_DIR_PREFIX = 'omc-facts-db-read-';
 /** The files SQLite keeps beside a database: its write-ahead log and its rollback journal. */
 const SIDE_SUFFIXES: readonly string[] = ['-wal', '-journal'];
 const STALE_COPY_MS = 60 * 60 * 1000;
@@ -67,20 +67,20 @@ const MENTION_COLUMNS: readonly string[] = ['memory_id', 'entity_id', 'role'];
 const EDGE_COLUMNS: readonly string[] = ['src_id', 'dst_id', 'edge_type', 'weight', 'created_at'];
 const LEGACY_LINK_COLUMNS: readonly string[] = ['fact_id', 'episode_id', 'link_type'];
 
-export type ReverieDbErrorCode = 'missing' | 'busy' | 'unreadable' | 'unknown-schema';
+export type FactsDbErrorCode = 'missing' | 'busy' | 'unreadable' | 'unknown-schema';
 
 /** The database cannot be read for the import; `code` says why in a form the caller can branch on. */
-export class ReverieDbError extends Error {
-  readonly code: ReverieDbErrorCode;
+export class FactsDbError extends Error {
+  readonly code: FactsDbErrorCode;
 
-  constructor(code: ReverieDbErrorCode, message: string) {
+  constructor(code: FactsDbErrorCode, message: string) {
     super(message);
-    this.name = 'ReverieDbError';
+    this.name = 'FactsDbError';
     this.code = code;
   }
 }
 
-export interface ReverieFact {
+export interface FactsDbFact {
   id: string;
   /** Stable key from the fact id and the UTC created time; it does not depend on the database file. */
   key: string;
@@ -98,7 +98,7 @@ export interface ReverieFact {
   tags: string[];
 }
 
-export interface ReverieEpisode {
+export interface FactsDbEpisode {
   id: string;
   key: string;
   situation: string | null;
@@ -111,21 +111,21 @@ export interface ReverieEpisode {
   tags: string[];
 }
 
-export interface ReverieEntity {
+export interface FactsDbEntity {
   id: string;
   name: string;
   entityType: string;
   createdAt: string | null;
 }
 
-export interface ReverieMention {
+export interface FactsDbMention {
   memoryId: string;
   entityId: string;
   role: string | null;
 }
 
 /** A row of memory_edges (schema 5 and later). */
-export interface ReverieEdge {
+export interface FactsDbEdge {
   srcId: string;
   dstId: string;
   edgeType: string;
@@ -134,19 +134,19 @@ export interface ReverieEdge {
 }
 
 /** A row of fact_episode_links (schema 1 to 4). A NULL link type is read as 'evidence'. */
-export interface ReverieLegacyLink {
+export interface FactsDbLegacyLink {
   factId: string;
   episodeId: string;
   linkType: string;
 }
 
 /** A replacement: `from` is the replaced fact, and `to` is the fact that replaces it (`from.superseded_by`). */
-export interface ReverieSupersession {
+export interface FactsDbSupersession {
   from: string;
   to: string;
 }
 
-export interface ReverieChains {
+export interface FactsDbChains {
   /** A replacement that points to a fact id which is not in the database. */
   broken: { from: string; missing: string }[];
   /** Replacement loops; each entry lists the fact ids of one loop. */
@@ -154,7 +154,7 @@ export interface ReverieChains {
 }
 
 /** Row counts of the data the import does not read. */
-export interface ReverieOmitted {
+export interface FactsDbOmitted {
   /** Non-NULL embeddings of facts, episodes and entities, plus the rows of embedding_cache. */
   vectors: number;
   /** Rows of clusters. */
@@ -168,42 +168,42 @@ export interface ReverieOmitted {
 }
 
 /** A row that was read but cannot be imported; `reason` says which value is wrong. */
-export interface ReverieSkipped {
+export interface FactsDbSkipped {
   table: string;
   id: string | null;
   reason: string;
 }
 
 /** An auxiliary table, or a table that is not part of this schema version; the import does not read it. */
-export interface ReverieAbsent {
+export interface FactsDbAbsent {
   table: string;
   reason: string;
 }
 
 /** A value that was kept in the snapshot although it is wrong; `field` names it and `reason` says what is wrong. */
-export interface ReverieNote {
+export interface FactsDbNote {
   table: string;
   id: string | null;
   field: string;
   reason: string;
 }
 
-export interface ReverieSnapshot {
+export interface FactsDbSnapshot {
   schemaVersion: number;
-  facts: ReverieFact[];
-  episodes: ReverieEpisode[];
-  entities: ReverieEntity[];
-  mentions: ReverieMention[];
-  edges: ReverieEdge[];
-  legacyLinks: ReverieLegacyLink[];
+  facts: FactsDbFact[];
+  episodes: FactsDbEpisode[];
+  entities: FactsDbEntity[];
+  mentions: FactsDbMention[];
+  edges: FactsDbEdge[];
+  legacyLinks: FactsDbLegacyLink[];
   /** Every replacement in the fact table, including facts that were skipped above. */
-  supersessions: ReverieSupersession[];
-  chains: ReverieChains;
-  omitted: ReverieOmitted;
-  skipped: ReverieSkipped[];
-  notes: ReverieNote[];
-  absent: ReverieAbsent[];
-  /** A DELETE in reverie leaves no row, so this database holds no record of deleted entries. */
+  supersessions: FactsDbSupersession[];
+  chains: FactsDbChains;
+  omitted: FactsDbOmitted;
+  skipped: FactsDbSkipped[];
+  notes: FactsDbNote[];
+  absent: FactsDbAbsent[];
+  /** A DELETE in the facts database leaves no row, so this database holds no record of deleted entries. */
   deletedEntries: 'not-recorded';
   /**
    * The rows the OMC export wrote into a copy, by `rowKey(layer, id)`: true while the row still holds the digest the export recorded, false
@@ -271,22 +271,22 @@ interface ExportRecordRow {
   digest: string;
 }
 
-/** A row that cannot be imported. Thrown by the converters and turned into a `ReverieSkipped` entry. */
+/** A row that cannot be imported. Thrown by the converters and turned into a `FactsDbSkipped` entry. */
 class RowSkip extends Error {}
 
 /**
- * Reads a reverie database without writing to it. The original is copied, never opened, so no file is created beside it. Throws
- * ReverieDbError when the file is missing, busy, unreadable, lacks a table the import reads, or its schema version is unknown or
+ * Reads a facts database without writing to it. The original is copied, never opened, so no file is created beside it. Throws
+ * FactsDbError when the file is missing, busy, unreadable, lacks a table the import reads, or its schema version is unknown or
  * newer than this reader.
  */
-export function readReverieDb(path: string): ReverieSnapshot {
-  if (!existsSync(path)) throw new ReverieDbError('missing', 'the reverie database file does not exist');
+export function readFactsDb(path: string): FactsDbSnapshot {
+  if (!existsSync(path)) throw new FactsDbError('missing', 'the facts database file does not exist');
   // SQLite keeps the log beside the file the path resolves to, so the log is found from the resolved path, not the link.
   const source = resolveDatabasePath(path);
   removeStaleCopies(Date.now());
   const dir = makeCopyDir();
   try {
-    const copy = join(dir, 'reverie.db');
+    const copy = join(dir, 'facts.db');
     copyStable(source, copy);
     rollBackHotJournal(copy);
     const opened = openReadOnly(copy);
@@ -308,8 +308,8 @@ function resolveDatabasePath(path: string): string {
     return realpathSync.native(path);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') throw new ReverieDbError('missing', 'the reverie database file does not exist');
-    throw new ReverieDbError('unreadable', `the reverie database cannot be read (${code ?? 'unknown error'})`);
+    if (code === 'ENOENT') throw new FactsDbError('missing', 'the facts database file does not exist');
+    throw new FactsDbError('unreadable', `the facts database cannot be read (${code ?? 'unknown error'})`);
   }
 }
 
@@ -319,7 +319,7 @@ function makeCopyDir(): string {
     return realpathSync.native(mkdtempSync(join(tmpdir(), COPY_DIR_PREFIX)));
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? 'unknown error';
-    throw new ReverieDbError('unreadable', `a temporary directory cannot be made in ${tmpdir()} (${code})`);
+    throw new FactsDbError('unreadable', `a temporary directory cannot be made in ${tmpdir()} (${code})`);
   }
 }
 
@@ -332,7 +332,7 @@ function removeCopyDir(dir: string): void {
     rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? 'unknown error';
-    process.emitWarning(`the temporary copy of the reverie database cannot be removed: ${dir} (${code})`);
+    process.emitWarning(`the temporary copy of the facts database cannot be removed: ${dir} (${code})`);
   }
 }
 
@@ -389,7 +389,7 @@ export function copyStable(source: string, copy: string): void {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code === 'ENOENT' && !existsSync(source)) {
-        throw new ReverieDbError('missing', 'the reverie database file does not exist');
+        throw new FactsDbError('missing', 'the facts database file does not exist');
       }
       if (code === undefined || !TRANSIENT_FS_CODES.has(code)) throw unreadableCopy(copy, code);
       lastError = code;
@@ -398,12 +398,12 @@ export function copyStable(source: string, copy: string): void {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, COPY_RETRY_MS);
   }
   if (lastError !== undefined && lastError !== 'EBUSY') throw unreadableCopy(copy, lastError);
-  throw new ReverieDbError('busy', 'the reverie database kept changing while it was copied; try again later');
+  throw new FactsDbError('busy', 'the facts database kept changing while it was copied; try again later');
 }
 
-function unreadableCopy(copy: string, code: string | undefined): ReverieDbError {
+function unreadableCopy(copy: string, code: string | undefined): FactsDbError {
   const reason = code === undefined ? '' : ` (${code})`;
-  return new ReverieDbError('unreadable', `the reverie database cannot be copied to ${dirname(copy)}${reason}`);
+  return new FactsDbError('unreadable', `the facts database cannot be copied to ${dirname(copy)}${reason}`);
 }
 
 /** True when the database, its log and its journal are the same bytes in the copy as in the source. An absent file must be absent in both. */
@@ -487,15 +487,15 @@ function rollBackHotJournal(copy: string): void {
 
 /** Maps SQLite errors by prefix, so an extended code such as SQLITE_BUSY_SNAPSHOT maps like its primary code. */
 function asDbError(error: unknown): unknown {
-  if (error instanceof ReverieDbError) return error;
+  if (error instanceof FactsDbError) return error;
   const code = sqliteErrorCode(error);
   if (code.startsWith('SQLITE_BUSY') || code.startsWith('SQLITE_LOCKED')) {
-    return new ReverieDbError('busy', `the reverie database is locked by a writer (${code}); try again later`);
+    return new FactsDbError('busy', `the facts database is locked by a writer (${code}); try again later`);
   }
-  if (code.startsWith('SQLITE_')) return new ReverieDbError('unreadable', `the reverie database cannot be read (${code})`);
+  if (code.startsWith('SQLITE_')) return new FactsDbError('unreadable', `the facts database cannot be read (${code})`);
   // node:sqlite reports every SQLite failure as ERR_SQLITE_ERROR, and sqliteErrorCode names only some of the primary codes.
   if ((error as { code?: unknown } | null)?.code === 'ERR_SQLITE_ERROR') {
-    return new ReverieDbError('unreadable', 'the reverie database cannot be read (ERR_SQLITE_ERROR)');
+    return new FactsDbError('unreadable', 'the facts database cannot be read (ERR_SQLITE_ERROR)');
   }
   return error;
 }
@@ -505,13 +505,13 @@ function readSchemaVersion(db: Db): number {
     .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'")
     .get();
   if (hasMigrations === undefined) {
-    throw new ReverieDbError('unknown-schema', 'there is no schema_migrations table, so the schema version is unknown');
+    throw new FactsDbError('unknown-schema', 'there is no schema_migrations table, so the schema version is unknown');
   }
   const { version } = db.prepare('SELECT COALESCE(MAX(version), 0) AS version FROM schema_migrations').get() as {
     version: number;
   };
   if (!Number.isInteger(version) || version < 1 || version > LATEST_SCHEMA_VERSION) {
-    throw new ReverieDbError(
+    throw new FactsDbError(
       'unknown-schema',
       `schema version ${version} is not supported; versions 1 to ${LATEST_SCHEMA_VERSION} are`,
     );
@@ -533,12 +533,12 @@ function tableProblem(db: Db, table: string, columns: readonly string[]): string
 function requireTable(db: Db, table: string, columns: readonly string[]): void {
   const problem = tableProblem(db, table, columns);
   if (problem !== null) {
-    throw new ReverieDbError('unknown-schema', `table ${table} is needed by the import: ${problem}`);
+    throw new FactsDbError('unknown-schema', `table ${table} is needed by the import: ${problem}`);
   }
 }
 
 /** True when an auxiliary table can be read with these columns; otherwise records why in `absent`. */
-function optionalTable(db: Db, table: string, columns: readonly string[], absent: ReverieAbsent[]): boolean {
+function optionalTable(db: Db, table: string, columns: readonly string[], absent: FactsDbAbsent[]): boolean {
   const problem = tableProblem(db, table, columns);
   if (problem === null) return true;
   absent.push({ table, reason: problem });
@@ -553,12 +553,12 @@ function selectSql(table: string, columns: readonly string[], order: string): st
   return `SELECT ${columns.join(', ')} FROM ${table} ORDER BY ${order}`;
 }
 
-function readAll(db: Db): ReverieSnapshot {
+function readAll(db: Db): FactsDbSnapshot {
   const version = readSchemaVersion(db);
-  const absent: ReverieAbsent[] = [];
-  const skipped: ReverieSkipped[] = [];
-  const notes: ReverieNote[] = [];
-  const omitted: ReverieOmitted = { vectors: 0, groups: 0, counters: 0, clock: 0, sessions: 0 };
+  const absent: FactsDbAbsent[] = [];
+  const skipped: FactsDbSkipped[] = [];
+  const notes: FactsDbNote[] = [];
+  const omitted: FactsDbOmitted = { vectors: 0, groups: 0, counters: 0, clock: 0, sessions: 0 };
   // Tables added by a later schema version are reported as absent, with the version that adds them.
   const expectedIn = (table: string, schema: number): boolean => {
     if (version >= schema) return true;
@@ -571,7 +571,7 @@ function readAll(db: Db): ReverieSnapshot {
   requireTable(db, 'facts', [...FACT_COLUMNS, ...tagColumns, 'embedding']);
   const factRows = db.prepare(selectSql('facts', [...FACT_COLUMNS, ...tagColumns], 'id')).all() as FactRow[];
 
-  const supersessions: ReverieSupersession[] = [];
+  const supersessions: FactsDbSupersession[] = [];
   const chainLinks: ChainLink[] = [];
   for (const row of factRows) {
     if (typeof row.id !== 'string') continue;
@@ -580,7 +580,7 @@ function readAll(db: Db): ReverieSnapshot {
     if (target !== null) supersessions.push({ from: row.id, to: target });
   }
 
-  const facts: ReverieFact[] = [];
+  const facts: FactsDbFact[] = [];
   for (const row of factRows) {
     try {
       facts.push(parseFact(row, notes));
@@ -590,7 +590,7 @@ function readAll(db: Db): ReverieSnapshot {
   }
 
   requireTable(db, 'episodes', [...EPISODE_COLUMNS, ...tagColumns, 'embedding']);
-  const episodes: ReverieEpisode[] = [];
+  const episodes: FactsDbEpisode[] = [];
   for (const row of db.prepare(selectSql('episodes', [...EPISODE_COLUMNS, ...tagColumns], 'id')).all() as EpisodeRow[]) {
     try {
       episodes.push(parseEpisode(row, notes));
@@ -599,10 +599,10 @@ function readAll(db: Db): ReverieSnapshot {
     }
   }
 
-  const entities: ReverieEntity[] = [];
-  const mentions: ReverieMention[] = [];
-  const edges: ReverieEdge[] = [];
-  const legacyLinks: ReverieLegacyLink[] = [];
+  const entities: FactsDbEntity[] = [];
+  const mentions: FactsDbMention[] = [];
+  const edges: FactsDbEdge[] = [];
+  const legacyLinks: FactsDbLegacyLink[] = [];
   if (expectedIn('entities', 5)) {
     requireTable(db, 'entities', [...ENTITY_COLUMNS, 'embedding']);
     for (const row of db.prepare(selectSql('entities', ENTITY_COLUMNS, 'id')).all() as EntityRow[]) {
@@ -695,7 +695,7 @@ function readAll(db: Db): ReverieSnapshot {
  * The export records of a copy made by the OMC export: for each row the export wrote, whether the row still holds the digest it recorded.
  * A database without the table has none, and a record whose row is gone is not reported.
  */
-function readExportRecords(db: Db, absent: ReverieAbsent[]): Map<string, boolean> {
+function readExportRecords(db: Db, absent: FactsDbAbsent[]): Map<string, boolean> {
   const records = new Map<string, boolean>();
   const found = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(EXPORT_RECORDS_TABLE);
   if (found === undefined || !optionalTable(db, EXPORT_RECORDS_TABLE, ['layer', 'id', 'digest'], absent)) return records;
@@ -714,12 +714,12 @@ export function rowKey(layer: string, id: string): string {
   return `${layer}\n${id}`;
 }
 
-/** The digest of the recorded columns of a raw row: the same row has the same digest in a copy and in the reverie database it came from. */
+/** The digest of the recorded columns of a raw row: the same row has the same digest in a copy and in the facts database it came from. */
 export function rowDigest(row: Readonly<Record<string, unknown>>): string {
   return createHash('sha256').update(JSON.stringify(RECORDED_COLUMNS.map((column) => row[column] ?? null))).digest('hex');
 }
 
-function skipOf(table: string, id: unknown, error: unknown): ReverieSkipped {
+function skipOf(table: string, id: unknown, error: unknown): FactsDbSkipped {
   if (!(error instanceof RowSkip)) throw error;
   return { table, id: typeof id === 'string' ? id : null, reason: error.message };
 }
@@ -750,7 +750,7 @@ function optionalUtcDate(value: unknown, field: string): string | null {
 }
 
 /** An unreadable `accessed_at` keeps the row with a null time; the problem is reported in `notes`. */
-function accessedAtOf(table: string, id: string, value: unknown, notes: ReverieNote[]): string | null {
+function accessedAtOf(table: string, id: string, value: unknown, notes: FactsDbNote[]): string | null {
   if (value === null || value === undefined) return null;
   const iso = typeof value === 'string' ? toUtcIso(value) : null;
   if (iso !== null) return iso;
@@ -758,7 +758,7 @@ function accessedAtOf(table: string, id: string, value: unknown, notes: ReverieN
   return null;
 }
 
-/** Tags are a JSON array of strings; NULL, an empty text and JSON null read as no tags, as in reverie. */
+/** Tags are a JSON array of strings; NULL, an empty text and JSON null read as no tags, as the program that uses this database reads them. */
 function tagsOf(value: unknown): string[] {
   if (value === null || value === undefined) return [];
   if (typeof value !== 'string') throw new RowSkip('tags is not text');
@@ -782,7 +782,7 @@ export function stableKey(kind: 'fact' | 'episode' | 'entity', id: string, creat
   return createHash('sha256').update(`${kind}\n${id}\n${createdAt}`).digest('hex');
 }
 
-function parseFact(row: FactRow, notes: ReverieNote[]): ReverieFact {
+function parseFact(row: FactRow, notes: FactsDbNote[]): FactsDbFact {
   const id = requiredText(row.id, 'id');
   const createdAt = utcDate(row.created_at, 'created_at');
   return {
@@ -801,7 +801,7 @@ function parseFact(row: FactRow, notes: ReverieNote[]): ReverieFact {
   };
 }
 
-function parseEpisode(row: EpisodeRow, notes: ReverieNote[]): ReverieEpisode {
+function parseEpisode(row: EpisodeRow, notes: FactsDbNote[]): FactsDbEpisode {
   const id = requiredText(row.id, 'id');
   const createdAt = utcDate(row.created_at, 'created_at');
   return {
@@ -818,7 +818,7 @@ function parseEpisode(row: EpisodeRow, notes: ReverieNote[]): ReverieEpisode {
   };
 }
 
-function parseEntity(row: EntityRow): ReverieEntity {
+function parseEntity(row: EntityRow): FactsDbEntity {
   return {
     id: requiredText(row.id, 'id'),
     name: requiredText(row.name, 'name'),
@@ -827,7 +827,7 @@ function parseEntity(row: EntityRow): ReverieEntity {
   };
 }
 
-function parseMention(row: MentionRow): ReverieMention {
+function parseMention(row: MentionRow): FactsDbMention {
   return {
     memoryId: requiredText(row.memory_id, 'memory_id'),
     entityId: requiredText(row.entity_id, 'entity_id'),
@@ -835,7 +835,7 @@ function parseMention(row: MentionRow): ReverieMention {
   };
 }
 
-function parseEdge(row: EdgeRow): ReverieEdge {
+function parseEdge(row: EdgeRow): FactsDbEdge {
   return {
     srcId: requiredText(row.src_id, 'src_id'),
     dstId: requiredText(row.dst_id, 'dst_id'),
@@ -845,7 +845,7 @@ function parseEdge(row: EdgeRow): ReverieEdge {
   };
 }
 
-function parseLegacyLink(row: LegacyLinkRow): ReverieLegacyLink {
+function parseLegacyLink(row: LegacyLinkRow): FactsDbLegacyLink {
   return {
     factId: requiredText(row.fact_id, 'fact_id'),
     episodeId: requiredText(row.episode_id, 'episode_id'),
@@ -862,7 +862,7 @@ interface ChainLink {
  * Walks each replacement chain once. A chain ends at a fact with no replacement; it is broken when it points to a missing id
  * and cyclic when it returns to a fact already on the walk. Every fact has at most one replacement, so each walk is linear.
  */
-function findChains(links: readonly ChainLink[]): ReverieChains {
+function findChains(links: readonly ChainLink[]): FactsDbChains {
   const next = new Map<string, string | null>(links.map((link): [string, string | null] => [link.id, link.supersededBy]));
   const broken: { from: string; missing: string }[] = [];
   const cycles: string[][] = [];

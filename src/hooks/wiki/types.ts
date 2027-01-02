@@ -83,7 +83,7 @@ export type WikiOrigin = 'owner' | 'agent' | 'imported' | 'team';
  * that writes them back keeps them.
  */
 export interface WikiImportedFrom {
-  /** The memory system the entry came from, e.g. reverie */
+  /** The memory system the entry came from, e.g. facts-db */
   system: string;
   /** The id the source system gave the entry */
   id: string;

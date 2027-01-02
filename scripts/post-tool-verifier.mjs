@@ -18,7 +18,7 @@ import { getClaudeConfigDir } from './lib/config-dir.mjs';
 import { choiceOf, scoreOf } from './lib/jev-answers.mjs';
 import { encodeProjectPath } from './lib/encode-project-path.mjs';
 import { downscaledCopyPath, downscaledSourceStateName, imageMaxPx, isDownscaleSource, takeDownscaledSource } from './lib/png-resize.mjs';
-import { anchoredOmcRootSync, resolveOmcStateRoot, resolveSessionStatePathsForHook, resolveTddRulesRoot } from './lib/state-root.mjs';
+import { resolveOmcStateRoot, resolveSessionStatePathsForHook, resolveTddRulesRoot } from './lib/state-root.mjs';
 import { getGlobalOmcStatePath } from './lib/global-state-root.mjs';
 import { isTddWriteCall, isTestCommand, readTddRules, recordTddBackgroundTest, recordTddFields, tddBackgroundOutputPathOfLaunch, tddBackgroundTaskIdOfLaunch, tddFieldsOfBackgroundRead, tddFieldsOfBash, tddFieldsOfBashWrite, tddFieldsOfTaskOutput, tddFieldsOfWrite, tddStateOn, tddTaskOutputFailed, tddTaskOutputStatus, tddTaskOutputTaskId, tddTaskOutputTerminal, tddTestNotRun, TDD_STATE_FILE, TDD_STATE_NAME } from './lib/tdd-guard.mjs';
 import { readStdin } from './lib/stdin.mjs';
@@ -146,26 +146,6 @@ function getQuietLevel() {
   const parsed = Number.parseInt(process.env.OMC_QUIET || '0', 10);
   if (Number.isNaN(parsed)) return 0;
   return Math.max(0, parsed);
-}
-
-/**
- * Resolve the .omc root directory for a given starting directory.
- *
- * The anchored root of the workspace or git project (anchoredOmcRootSync, the synchronous resolver of the
- * state root: OMC_STATE_DIR, the workspace marker that stops at $HOME, and the superproject of a submodule).
- * Outside both, the state root is <OMC_STATE_DIR>/non-git when OMC_STATE_DIR is set, as resolveOmcStateRoot gives it,
- * else <dir>/.omc.
- *
- * @param {string} startDir - Directory to resolve from (usually cwd from hook payload)
- * @returns {string} Absolute path to the .omc root directory
- */
-function resolveOmcRoot(startDir) {
-  const dir = startDir || process.cwd();
-  const anchored = anchoredOmcRootSync(dir);
-  if (anchored !== null) return anchored;
-  const customDir = process.env.OMC_STATE_DIR;
-  if (customDir) return join(customDir, 'non-git');
-  return join(dir, '.omc');
 }
 
 function clampPercent(percent, fallback) {
@@ -898,8 +878,8 @@ function isConsensusPlanningSkillInvocation(skillName, toolInput) {
   return getSkillInvocationArgs(toolInput).toLowerCase().includes('--consensus');
 }
 
-function getSkillActiveStatePaths(directory, sessionId) {
-  const stateDir = join(resolveOmcRoot(directory), 'state');
+function getSkillActiveStatePaths(omcRoot, sessionId) {
+  const stateDir = join(omcRoot, 'state');
   const safeSessionId = sessionId && SESSION_ID_ALLOWLIST.test(sessionId) ? sessionId : '';
   return [
     safeSessionId ? join(stateDir, 'sessions', safeSessionId, 'skill-active-state.json') : null,
@@ -907,8 +887,8 @@ function getSkillActiveStatePaths(directory, sessionId) {
   ].filter(Boolean);
 }
 
-function readSkillActiveState(directory, sessionId) {
-  for (const statePath of getSkillActiveStatePaths(directory, sessionId)) {
+function readSkillActiveState(omcRoot, sessionId) {
+  for (const statePath of getSkillActiveStatePaths(omcRoot, sessionId)) {
     try {
       if (!existsSync(statePath)) continue;
       const state = JSON.parse(readFileSync(statePath, 'utf-8'));
@@ -920,8 +900,8 @@ function readSkillActiveState(directory, sessionId) {
   return null;
 }
 
-function clearSkillActiveState(directory, sessionId) {
-  for (const statePath of getSkillActiveStatePaths(directory, sessionId)) {
+function clearSkillActiveState(omcRoot, sessionId) {
+  for (const statePath of getSkillActiveStatePaths(omcRoot, sessionId)) {
     try {
       unlinkSync(statePath);
     } catch {
@@ -930,8 +910,8 @@ function clearSkillActiveState(directory, sessionId) {
   }
 }
 
-function getRalplanStatePaths(directory, sessionId) {
-  const stateDir = join(resolveOmcRoot(directory), 'state');
+function getRalplanStatePaths(omcRoot, sessionId) {
+  const stateDir = join(omcRoot, 'state');
   const safeSessionId = sessionId && SESSION_ID_ALLOWLIST.test(sessionId) ? sessionId : '';
   return [
     safeSessionId ? join(stateDir, 'sessions', safeSessionId, 'ralplan-state.json') : null,
@@ -939,12 +919,12 @@ function getRalplanStatePaths(directory, sessionId) {
   ].filter(Boolean);
 }
 
-function deactivateRalplanState(directory, sessionId) {
+function deactivateRalplanState(omcRoot, sessionId) {
   const safeSessionId = sessionId && SESSION_ID_ALLOWLIST.test(sessionId) ? sessionId : '';
   const terminalPhases = new Set(['complete', 'completed', 'failed', 'cancelled', 'done']);
   const now = new Date().toISOString();
 
-  for (const statePath of getRalplanStatePaths(directory, sessionId)) {
+  for (const statePath of getRalplanStatePaths(omcRoot, sessionId)) {
     try {
       if (!existsSync(statePath)) continue;
       const state = JSON.parse(readFileSync(statePath, 'utf-8'));
@@ -1217,8 +1197,8 @@ async function recordMemoryHistoryAfterTool({ directory, sessionId, toolName, to
 // Get agent completion summary from tracking state.
 // Checks session-scoped path first (Wave A migration), falls back to legacy path.
 // sessionId is extracted from the hook payload; when absent only the legacy path is tried.
-function getAgentCompletionSummary(directory, quietLevel = QUIET_LEVEL, sessionId = '') {
-  const stateDir = join(resolveOmcRoot(directory), 'state');
+function getAgentCompletionSummary(omcRoot, quietLevel = QUIET_LEVEL, sessionId = '') {
+  const stateDir = join(omcRoot, 'state');
   const safeSessionId = sessionId && SESSION_ID_ALLOWLIST.test(sessionId) ? sessionId : '';
 
   // Build candidate paths: session-scoped first, then legacy fallback
@@ -1276,7 +1256,10 @@ function agentReminderCounts(sessionId) {
   };
 }
 
-// Generate contextual message
+// The task tools that read the agent tracking file in the state root (generateMessage). The caller resolves the root for these only.
+const AGENT_SUMMARY_TOOL_RE = /^(?:task|agent|taskcreate|taskupdate)$/i;
+
+// Generate contextual message. options.omcRoot is the state root, set for the tools matching AGENT_SUMMARY_TOOL_RE.
 function generateMessage(toolName, toolOutput, sessionId, toolCount, directory, options = {}) {
   const {
     wasTruncated = false,
@@ -1285,6 +1268,7 @@ function generateMessage(toolName, toolOutput, sessionId, toolCount, directory, 
     structuredWriteFailure = false,
     toolInput = {},
     agentReminder = null,
+    omcRoot = null,
   } = options;
   let message = '';
   let advisoryKey = '';
@@ -1311,7 +1295,7 @@ function generateMessage(toolName, toolOutput, sessionId, toolCount, directory, 
     case 'Agent':
     case 'TaskCreate':
     case 'TaskUpdate': {
-      const agentSummary = getAgentCompletionSummary(directory, QUIET_LEVEL, sessionId);
+      const agentSummary = getAgentCompletionSummary(omcRoot, QUIET_LEVEL, sessionId);
       if (detectWriteFailure(toolOutput)) {
         message = 'Task delegation failed. Verify agent name and parameters.';
       } else if (
@@ -2361,6 +2345,8 @@ async function main() {
       const normalizedSkillName = (skillName ?? '')
         .toLowerCase()
         .replace(/^oh-my-claudecode:/, '');
+      // The state root the rest of OMC reads and writes (resolveOmcStateRoot); the skill and ralplan state live under it.
+      const omcRoot = await resolveOmcStateRoot(directory);
 
       // A run that starts here names the project's missing requirements once per session (see requirementsSkillNotice).
       if (['ralph', 'autopilot', 'team'].includes(normalizedSkillName)) {
@@ -2369,7 +2355,6 @@ async function main() {
 
       // Initialize ralph state with PRD mode when Skill(ralph) is invoked
       if (normalizedSkillName === 'ralph') {
-        const omcRoot = resolveOmcRoot(directory);
         const rawPrompt =
           typeof data.prompt === 'string' && data.prompt.trim().length > 0
             ? data.prompt
@@ -2378,13 +2363,13 @@ async function main() {
         await initializeRalphStateForSkill(directory, omcRoot, sessionId, maskStoredSecretsIn(rawPrompt, secretLiterals));
       }
 
-      const currentState = readSkillActiveState(directory, sessionId);
+      const currentState = readSkillActiveState(omcRoot, sessionId);
       const completingSkill = normalizedSkillName;
       if (!currentState || !currentState.active || currentState.skill_name === completingSkill) {
-        clearSkillActiveState(directory, sessionId);
+        clearSkillActiveState(omcRoot, sessionId);
       }
       if (isConsensusPlanningSkillInvocation(skillName, toolInput)) {
-        deactivateRalplanState(directory, sessionId);
+        deactivateRalplanState(omcRoot, sessionId);
       }
     }
 
@@ -2511,6 +2496,7 @@ async function main() {
     const stateRootForCompose = compressMode() || pressureOn ? await resolveOmcStateRoot(directory).catch(() => null) : null;
     const pressure = pressureOn ? await resolveAutoCompactAnchor(data, directory) : null;
     const pageRecoveryHint = process.env.OMC_PAGE_RECOVERY === '1' ? blockedOutputHint(toolName, toolInput, rawResponse) : null;
+    const agentOmcRoot = AGENT_SUMMARY_TOOL_RE.test(toolName) ? await resolveOmcStateRoot(directory) : null;
     const generated = generateMessage(toolName, clippedToolOutput, sessionId, toolCount, directory, {
       wasTruncated,
       rawLength: rawOutput.length,
@@ -2518,6 +2504,7 @@ async function main() {
       structuredWriteFailure,
       toolInput,
       agentReminder: agentReminderMain ? agentReminderCounts(sessionId) : null,
+      omcRoot: agentOmcRoot,
     });
     const advisoryMessage = generated.advisoryKey && !claimAdvisory(data.session_id || data.sessionId || '', generated.advisoryKey, data.agent_id || data.agentId || '')
       ? ''

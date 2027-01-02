@@ -15,7 +15,7 @@ const T0 = '2026-11-02T09:30:00.000Z';
 const BODY = '\n# Port rule\n\nReservations keep port 8080.\n';
 
 const IMPORTED: WikiImportedFrom = {
-  system: 'reverie',
+  system: 'facts-db',
   id: 'rev-0001',
   layer: 'l2',
   subtype: 'feedback',
@@ -115,16 +115,16 @@ describe('imported_from in the page text', () => {
   });
 
   it.each([
-    'imported_from: {"system": "reverie"',
-    'imported_from: {"system":"reverie","id":7,"layer":"l2"}',
-    'imported_from: {"system":"reverie","id":"rev-0001"}',
-    'imported_from: {"system":"reverie","id":"rev-0001","layer":"l2","confidence":"sure"}',
-    'imported_from: {"system":"reverie","id":"rev-0001","layer":"l2","confidence":"0.82"}',
-    'imported_from: {"system":"reverie","id":"rev-0001","layer":"l2","confidence":null}',
-    'imported_from: {"system":"reverie","id":"rev-0001","layer":"l2","confidence":1e400}',
-    'imported_from: {"system":"reverie","id":"rev-0001","layer":"l2","edges":[{"kind":null}]}',
-    'imported_from: {"system":"reverie","id":"rev-0001","layer":"l2","edges":[{"kind":true}]}',
-    'imported_from: ["reverie"]',
+    'imported_from: {"system": "facts-db"',
+    'imported_from: {"system":"facts-db","id":7,"layer":"l2"}',
+    'imported_from: {"system":"facts-db","id":"rev-0001"}',
+    'imported_from: {"system":"facts-db","id":"rev-0001","layer":"l2","confidence":"sure"}',
+    'imported_from: {"system":"facts-db","id":"rev-0001","layer":"l2","confidence":"0.82"}',
+    'imported_from: {"system":"facts-db","id":"rev-0001","layer":"l2","confidence":null}',
+    'imported_from: {"system":"facts-db","id":"rev-0001","layer":"l2","confidence":1e400}',
+    'imported_from: {"system":"facts-db","id":"rev-0001","layer":"l2","edges":[{"kind":null}]}',
+    'imported_from: {"system":"facts-db","id":"rev-0001","layer":"l2","edges":[{"kind":true}]}',
+    'imported_from: ["facts-db"]',
   ])('keeps a value this version cannot read as a raw line: %s', line => {
     const text = withLine(line);
 
@@ -145,7 +145,7 @@ describe('imported_from in the page text', () => {
   });
 
   it('drops a raw imported_from line when a write sets the field', () => {
-    const text = withLine('imported_from: {"system": "reverie"');
+    const text = withLine('imported_from: {"system": "facts-db"');
     const parsed = parseOrThrow(text);
 
     const written = serializePage({

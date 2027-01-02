@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { integrityStateDir, readBaseline, storeBaseline, verifyHookIntegrity } from '../../../scripts/lib/hook-integrity.mjs';
+import { MEMORY_WRITE_RULE } from '../../../scripts/lib/memory-write-rule.mjs';
 import { captureAsk, captureWish } from '../../../scripts/lib/wishlist.mjs';
 
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -265,6 +266,15 @@ describe('install() standalone hook reconciliation', () => {
         readFileSync(join(process.cwd(), 'scripts', 'lib', filename)),
       );
     }
+  });
+
+  it('installs the remember skill with the one memory write rule when the plugin is not installed', async () => {
+    const { install } = await loadInstaller();
+    const result = install({ force: true, skipClaudeCheck: true, noPlugin: true });
+
+    expect(result.success).toBe(true);
+    expect(result.installedSkills).toContain('remember/SKILL.md');
+    expect(readFileSync(join(testClaudeDir, 'skills', 'remember', 'SKILL.md'), 'utf-8')).toContain(MEMORY_WRITE_RULE);
   });
 
   it('lists the same helper files as the installer constant, so a later edit of either one fails here', async () => {
@@ -640,6 +650,10 @@ describe('install() standalone hook reconciliation', () => {
       for (const match of source.matchAll(/['"]\.\/lib\/([^'"]+)['"]/g)) {
         importedHelpers.add(match[1]);
       }
+      // A hook also loads its helpers by a path join, such as join(__dirname, 'lib', 'x.mjs') or path.join(...).
+      for (const match of source.matchAll(/join\(\s*__dirname\s*,\s*['"]lib['"]\s*,\s*['"]([^'"]+)['"]/g)) {
+        importedHelpers.add(match[1]);
+      }
     }
 
     expect(importedHelpers.size).toBeGreaterThan(0);
@@ -652,7 +666,11 @@ describe('install() standalone hook reconciliation', () => {
       closure.add(filename);
       const source = join(process.cwd(), 'scripts', 'lib', filename);
       if (!existsSync(source)) continue; // state-lock.mjs is a bridge written by the installer, not a scripts/lib file
-      for (const match of readFileSync(source, 'utf-8').matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)) {
+      const text = readFileSync(source, 'utf-8');
+      for (const match of text.matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)) {
+        pending.push(match[1]);
+      }
+      for (const match of text.matchAll(/require\(\s*['"]\.\/([^'"]+)['"]\s*\)/g)) {
         pending.push(match[1]);
       }
     }
@@ -660,6 +678,35 @@ describe('install() standalone hook reconciliation', () => {
     for (const filename of closure) {
       expect(existsSync(join(testClaudeDir, 'hooks', 'lib', filename)), filename).toBe(true);
     }
+  });
+
+  it('copies every helper the installed standalone hooks import, with no plugin, so no hook needs a module the installer leaves out', async () => {
+    const installer = await loadInstaller();
+    const result = installer.install({ force: true, skipClaudeCheck: true, noPlugin: true });
+    expect(result.success).toBe(true);
+
+    // The relative specifiers of the files as installed: a hook in hooks/ loads ./lib/<name>, a helper in hooks/lib loads ./<name>.
+    const specifiersOf = (source: string): string[] => [
+      ...source.matchAll(/\bfrom\s+['"](\.\/[^'"]+)['"]/g),
+      ...source.matchAll(/\bimport\(\s*['"](\.\/[^'"]+)['"]\s*\)/g),
+    ].map(match => match[1]);
+    const hooksDir = join(testClaudeDir, 'hooks');
+    const libDir = join(hooksDir, 'lib');
+    const missing: string[] = [];
+    for (const entry of readdirSync(libDir)) {
+      if (!/\.(c|m)?js$/.test(entry)) continue;
+      for (const specifier of specifiersOf(readFileSync(join(libDir, entry), 'utf-8'))) {
+        if (!existsSync(join(libDir, specifier.slice('./'.length)))) missing.push(`hooks/lib/${entry} imports ${specifier}`);
+      }
+    }
+    for (const entry of installer.STANDALONE_HOOK_TEMPLATE_FILES) {
+      for (const specifier of specifiersOf(readFileSync(join(hooksDir, entry), 'utf-8'))) {
+        if (!specifier.startsWith('./lib/') || !existsSync(join(libDir, specifier.slice('./lib/'.length)))) {
+          missing.push(`hooks/${entry} imports ${specifier}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
   });
 
   it('repairs stale partial standalone hooks/lib payloads before hook entrypoints are refreshed', async () => {

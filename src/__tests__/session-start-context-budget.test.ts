@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, it, expect, beforeEach, afterEach } from "vitest";
 import { execFileSync } from "child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "fs";
+import { createHash } from "crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
 import { homedir, tmpdir } from "os";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
@@ -16,6 +17,8 @@ import { approveEntry } from "../features/memory/approvals.js";
 import { readEntry } from "../features/memory/entries.js";
 import { readState } from "../hooks/memory-recall/state.js";
 import { notReviewedItemsOf } from "../features/memory/transition.js";
+import { closeEvents, insertObservation, openEvents } from "../../scripts/lib/observation-store.mjs";
+import { storeLocationOf } from "../../scripts/lib/auto-memory-store.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // The standalone template imports ./lib/ at load time; the installer provides that
@@ -35,8 +38,12 @@ const HOOK_SCRIPTS: Array<[string, string]> = [
 const TRUNCATION_NOTICE = "[truncated to preserve SessionStart context budget]";
 const SENTINEL = "END-OF-PRIORITY-CONTEXT-SENTINEL";
 const REPO_ROOT = join(__dirname, "..", "..");
-// The session id runHook gives the payload.
+// The session id runHook gives the payload by default.
 const SESSION_ID = "budget-env";
+// A later session of the same project. Its length matches SESSION_ID, so the context sizes of two starts compare directly.
+const LATER_SESSION_ID = "budget-two";
+// A third session of the same project. Its length matches the two above.
+const THIRD_SESSION_ID = "budget-3rd";
 // Bridge bundles that stand in for dist/hooks/memory-recall-bridge.cjs: the memory module fails, or does not answer in time.
 const REJECTING_BRIDGE = 'module.exports = new Proxy({ sessionStartMemory: () => Promise.reject(new Error("stub failure")) }, { get: (target, name) => (name in target ? target[name] : () => null) });\n';
 // The same bridge, but it records the call in a marker file before it never answers: the test checks that the start called it.
@@ -56,12 +63,13 @@ function runHook(
   home: string,
   extraEnv: Record<string, string>,
   source = "startup",
+  sessionId = SESSION_ID,
 ): string {
   const stdout = execFileSync(NODE, [script], {
     input: JSON.stringify({
       hook_event_name: "SessionStart",
       source,
-      session_id: "budget-env",
+      session_id: sessionId,
       cwd: project,
     }),
     encoding: "utf-8",
@@ -329,10 +337,14 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
   let savedEnv: Record<string, string | undefined>;
 
   // The memory location of the project, as the hook resolves it under the switch.
-  function memoryNotepadPath(): string {
+  function memoryOmcDir(): string {
     const location = resolveMemoryLocation(project, { ...process.env, OMC_MEMORY: "1" });
     if (!location.ok) throw new Error(location.reason);
-    return join(location.omcRoot, "notepad.md");
+    return location.omcRoot;
+  }
+
+  function memoryNotepadPath(): string {
+    return join(memoryOmcDir(), "notepad.md");
   }
 
   function writeMemoryNotepad(priority: string): void {
@@ -388,13 +400,16 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     writeRecallPage(filename, title, summary, true);
   }
 
-  /** Project memory with one directive, or with none when no text is given, in the memory location the start reads under the switch. */
-  async function seedDirective(directive?: string): Promise<void> {
+  /**
+   * Project memory with one directive, or with none when no text is given, in the memory location the start reads under the switch.
+   * A runtime, when given, shows on the environment line of the summary.
+   */
+  async function seedDirective(directive?: string, runtime: string | null = null): Promise<void> {
     await saveProjectMemory(resolvedMemoryRoot(), {
       version: "1.0.0",
       lastScanned: Date.now(),
       projectRoot: project,
-      techStack: { languages: ["TypeScript"], frameworks: [], packageManager: null, runtime: null },
+      techStack: { languages: [{ name: "TypeScript", version: null, confidence: "high", markers: [] }], frameworks: [], packageManager: null, runtime },
       build: { buildCommand: null, testCommand: null, lintCommand: null, devCommand: null, scripts: {} },
       conventions: { namingStyle: null, importStyle: null, testPattern: null, fileOrganization: null },
       structure: { isMonorepo: false, workspaces: [], mainDirectories: [], gitBranches: null },
@@ -414,13 +429,14 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     copyHookLibDir(join(copy, "scripts", "lib"));
     mkdirSync(join(copy, "dist", "hooks"), { recursive: true });
     writeFileSync(join(copy, "dist", "hooks", "memory-recall-bridge.cjs"), bridge, "utf-8");
+    // The copy sits outside the repository: its libraries (better-sqlite3 in the observation store and the wiki index) resolve through the repository's node_modules.
+    symlinkSync(join(REPO_ROOT, "node_modules"), join(copy, "node_modules"), "junction");
     return join(copy, "scripts", "session-start.mjs");
   }
 
-  // The script with a module that answers. Its tests are about the output, so it gets more time than the hook has: a busy machine can need
-  // more than the 1.5 seconds of the memory step to start its child.
-  function answeringScript(answer: unknown, marker: string): string {
-    const script = scriptWithBridge(answeringBridge(answer, marker));
+  // The script with the memory step and the start given more time than the hook has: a busy machine can need more than the 1.5 seconds
+  // of the memory step to start its child, and the output tests are about the output, not the time.
+  function longerLimitsScript(script: string): string {
     let source = readFileSync(script, "utf-8");
     for (const [limit, longer] of [["SESSION_START_HOOK_TIMEOUT_MS = 5000;", "SESSION_START_HOOK_TIMEOUT_MS = 24000;"], ["MEMORY_START_MAX_MS = 1500;", "MEMORY_START_MAX_MS = 18000;"]] as const) {
       expect(source.split(limit)).toHaveLength(2);
@@ -428,6 +444,16 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     }
     writeFileSync(script, source, "utf-8");
     return script;
+  }
+
+  // The script with a module that answers.
+  function answeringScript(answer: unknown, marker: string): string {
+    return longerLimitsScript(scriptWithBridge(answeringBridge(answer, marker)));
+  }
+
+  // The script with the memory module as it is built, with the longer limits: the start of a test that checks the output of the real module.
+  function realBridgeScript(): string {
+    return longerLimitsScript(scriptWithBridge(readFileSync(join(REPO_ROOT, "dist", "hooks", "memory-recall-bridge.cjs"), "utf-8")));
   }
 
   // The notepad and the rules come back the old way, and no title of a page without approval is shown.
@@ -445,7 +471,7 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
   beforeEach(() => {
     savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, OMC_MEMORY: process.env.OMC_MEMORY };
     // Memory locations are read under the home directory, so the test home and project sit under the real one.
-    base = realpathSync(mkdtempSync(join(homedir(), "omc-budget-memory-")));
+    base = realpathSync.native(mkdtempSync(join(homedir(), "omc-budget-memory-")));
     project = join(base, "project");
     home = join(base, "home");
     mkdirSync(project, { recursive: true });
@@ -561,6 +587,44 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(context.slice(header, context.indexOf("FRAME-RULE-MARK"))).not.toContain("[REFERENCE ONLY]");
   }, 30_000);
 
+  // The same copy with a summary path: the project memory storage and the rules finder are stubs, so the fixture formatter builds the summary.
+  function scriptWithSummary(formatter: string): string {
+    const script = scriptWithFormatter(formatter);
+    const hooks = join(dirname(dirname(script)), "dist", "hooks");
+    writeFileSync(
+      join(hooks, "project-memory", "storage.js"),
+      "export async function loadProjectMemory() { return { version: '1.0.0', userDirectives: [], customNotes: [], hotPaths: [{ path: 'src/hot.ts', accessCount: 1, lastAccessed: 0, type: 'file' }] }; }\n",
+      "utf-8",
+    );
+    mkdirSync(join(hooks, "rules-injector"), { recursive: true });
+    writeFileSync(join(hooks, "rules-injector", "finder.js"), "export function findProjectRoot(directory) { return directory; }\n", "utf-8");
+    return script;
+  }
+
+  const FRAMED_SUMMARY = `${FRAME_FIXTURE}\n\nFRAMED-SUMMARY-MARK`;
+  const SUMMARY_FORMATTER =
+    `export const PROJECT_MEMORY_FRAME = ${JSON.stringify(FRAME_FIXTURE)};\n` +
+    "export function formatContextSummary() { return 'PLAIN-SUMMARY-MARK'; }\n" +
+    `export function formatContextSummaryWithFrame() { return ${JSON.stringify(FRAMED_SUMMARY)}; }\n`;
+
+  it("shows the frame once when the rules message carries it, and the summary after it stays plain", async () => {
+    await seedDirective("FRAME-ONCE-RULE-MARK");
+    const script = scriptWithSummary(SUMMARY_FORMATTER);
+    const context = runHook(script, project, home, { OMC_MEMORY: "1", OMC_PROJECT_MEMORY_FRAME: "1", CLAUDE_PLUGIN_ROOT: "" });
+    expect(context.split(FRAME_FIXTURE)).toHaveLength(2);
+    expect(context).toContain(`[MEMORY RULES]\n\n${FRAME_FIXTURE}\n\n`);
+    expect(context).toContain("PLAIN-SUMMARY-MARK");
+    expect(context).not.toContain("FRAMED-SUMMARY-MARK");
+  }, 30_000);
+
+  it("shows the frame once in the summary when the start shows no rules", async () => {
+    const script = scriptWithSummary(SUMMARY_FORMATTER);
+    const context = runHook(script, project, home, { OMC_MEMORY: "1", OMC_PROJECT_MEMORY_FRAME: "1", CLAUDE_PLUGIN_ROOT: "" });
+    expect(context.split(FRAME_FIXTURE)).toHaveLength(2);
+    expect(context).toContain("FRAMED-SUMMARY-MARK");
+    expect(context).not.toContain("PLAIN-SUMMARY-MARK");
+  }, 30_000);
+
   it("keeps the rules outside the untrusted-data envelope", async () => {
     await seedDirective("ENVELOPE-RULE-MARK");
     writeApprovedPage("deploy.md", "Deploy", "Deploy ships on Thursday");
@@ -673,7 +737,92 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(context).not.toContain("[MEMORY CONTEXT]");
   });
 
-  it("counts a page as shown only when the output carries its memory section whole", () => {
+  it("gives the same start text with the switch unset, whether or not the project holds approved and waiting pages", () => {
+    mkdirSync(join(project, ".omc"), { recursive: true });
+    writeFileSync(join(project, ".omc", "notepad.md"), "## Priority Context\n\n- UNSET-PRIORITY-MARK\n\n## Working Memory\n");
+    // Both pages are written before the comparison: without the switch the wiki index lists their titles whatever their approval.
+    writeRecallPage("deploy.md", "Deploy", "UNSET-PAGE-MARK Deploy ships on Thursday", false);
+    writeWaitingPage("UNSET-WAITING-TITLE-MARK");
+    // A warm-up start comes first, so the per-session state of the first start is not part of the comparison.
+    runHook(PLUGIN_SCRIPT, project, home, {});
+    const before = runHook(PLUGIN_SCRIPT, project, home, {});
+    expect(before).toContain("[LLM Wiki:");
+    expect(before).toContain("UNSET-WAITING-TITLE-MARK");
+    // Approving the page changes nothing the start shows without the switch. The pages are not written again: the index has a timestamp.
+    process.env.OMC_MEMORY = "1";
+    try {
+      const root = resolvedMemoryRoot();
+      const entry = readEntry(root, "deploy.md");
+      if (entry === null) throw new Error("no entry deploy.md");
+      approveEntry(root, "deploy.md", entry.sha256);
+    } finally {
+      delete process.env.OMC_MEMORY;
+    }
+    const after = runHook(PLUGIN_SCRIPT, project, home, {});
+    expect(after).toBe(before);
+    expect(after).toContain("UNSET-PRIORITY-MARK");
+    expect(after).not.toContain("UNSET-PAGE-MARK");
+    expect(after).not.toContain("[MEMORY CONTEXT]");
+  }, 30_000);
+
+  it("shows the plan, the notepad, the rules, an approved page and the waiting count in one start", async () => {
+    writeMemoryNotepad("- keep ALL-PRIORITY-MARK");
+    writeBranchPlan();
+    await seedDirective("ALL-RULE-MARK", "ALL-RUNTIME-MARK");
+    writeApprovedPage("deploy.md", "Deploy", "ALL-PAGE-MARK Deploy ships on Thursday");
+    writeWaitingPage("ALL-WAITING-TITLE-MARK");
+    const context = runHook(realBridgeScript(), project, home, { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT });
+    expect(context).toContain("[NOTEPAD - Priority Context]");
+    expect(context).toContain("ALL-PRIORITY-MARK");
+    expect(context).toContain("PLAN-TAIL-MARK");
+    expect(context).toContain("[MEMORY RULES]");
+    expect(context).toContain("ALL-RULE-MARK");
+    expect(context).toContain("(wiki:deploy)");
+    expect(context).toContain("ALL-PAGE-MARK");
+    // The waiting page and the rule not reviewed yet.
+    expect(context).toContain("2 items wait for approval");
+    expect(context).not.toContain("ALL-WAITING-TITLE-MARK");
+    // The environment line is part of the project summary, which the start keeps beside the rules.
+    expect(context).toContain("[PROJECT MEMORY]");
+    expect(context).toContain("[Project Environment]");
+    expect(context).toContain("ALL-RUNTIME-MARK");
+  }, 30_000);
+
+  it("keeps the checkpoint restore and the notepad beside the rules, an approved page and the waiting count after a compaction", async () => {
+    writeMemoryNotepad("- keep COMPACT-PRIORITY-MARK");
+    writeCheckpoint("checkpoint-all-add-ons", SESSION_ID);
+    await seedDirective("COMPACT-RULE-MARK");
+    writeApprovedPage("deploy.md", "Deploy", "COMPACT-PAGE-MARK Deploy ships on Thursday");
+    writeWaitingPage("COMPACT-WAITING-TITLE-MARK");
+    const context = runHook(realBridgeScript(), project, home, { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT }, "compact");
+    expect(context).toContain("[PRECOMPACT CHECKPOINT RESTORED]");
+    expect(context).toContain("[NOTEPAD - Priority Context]");
+    expect(context).toContain("COMPACT-PRIORITY-MARK");
+    expect(context).toContain("COMPACT-RULE-MARK");
+    expect(context).toContain("COMPACT-PAGE-MARK");
+    // The waiting page and the rule not reviewed yet.
+    expect(context).toContain("2 items wait for approval");
+    expect(context).not.toContain("COMPACT-WAITING-TITLE-MARK");
+  }, 30_000);
+
+  it("keeps the checkpoint restore and the working notes of a compaction in one start", () => {
+    writeMemoryNotepad("- keep COMPACT-WORK-PRIORITY-MARK");
+    writeCheckpoint("checkpoint-compact-working", SESSION_ID);
+    const answer = {
+      blocks: [{ kind: "rules", text: "- COMPACT-WORK-RULE-MARK" }],
+      shown: [],
+      waitingLine: null,
+      working: "- 2027-01-01 10:00 COMPACT-WORK-NOTE-MARK",
+    };
+    const context = runHook(answeringScript(answer, join(base, "compact-working")), project, home, { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT }, "compact");
+    expect(context).toContain("[PRECOMPACT CHECKPOINT RESTORED]");
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("COMPACT-WORK-NOTE-MARK");
+    expect(context).toContain("COMPACT-WORK-PRIORITY-MARK");
+    expect(context).toContain("COMPACT-WORK-RULE-MARK");
+  }, 30_000);
+
+  it("counts a page as shown only when the output carries its line", () => {
     writeApprovedPage("deploy.md", "Deploy", "Deploy ships on Thursday");
     const memoryRoot = resolvedMemoryRoot();
     // A budget that cannot hold the memory section: the section is left out, so its page is not recorded.
@@ -684,6 +833,176 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(context).toContain("(wiki:deploy)");
     expect(Object.keys(readState(memoryRoot, SESSION_ID).injected)).toContain("wiki:deploy");
   });
+
+  // Eight approved pages, one line each, as the memory module gives them. Each line is about 180 characters.
+  const PAGE_LINES = Array.from({ length: 8 }, (_, index) => `- Page ${index} (wiki:page-${index}): PAGE-${index}-MARK ${"filler ".repeat(20)}`);
+
+  function pagesAnswer(lines: string[]): unknown {
+    return {
+      blocks: [{ kind: "pages", text: lines.join("\n") }],
+      shown: lines.map((_, index) => ({ id: `wiki:page-${index}`, sha256: `page-sha-${index}`, preview: `PAGE-${index}-MARK` })),
+      waitingLine: null,
+    };
+  }
+
+  function emptyAnswer(): unknown {
+    return { blocks: [], shown: [], waitingLine: null };
+  }
+
+  // The indexes of the pages whose line the context carries.
+  function visiblePages(context: string): number[] {
+    return PAGE_LINES.map((_, index) => index).filter((index) => context.includes(`(wiki:page-${index}): `));
+  }
+
+  function committedIds(marker: string): string[] {
+    return (JSON.parse(readFileSync(marker, "utf-8")) as { shown: Array<{ id: string }> }).shown.map((item) => item.id);
+  }
+
+  // A plan of this branch, written by another session, so the start offers its full form as the plan test above does.
+  function writeBranchPlan(): void {
+    const planPath = join(project, ".omc", "plans", "small-plan.md");
+    mkdirSync(dirname(planPath), { recursive: true });
+    mkdirSync(join(project, ".omc", "state"), { recursive: true });
+    writeFileSync(planPath, "# Small plan\n\n- [ ] finish the work\n\nPLAN-TAIL-MARK\n", "utf-8");
+    const branch = readFileSync(join(project, ".git", "HEAD"), "utf-8").trim().replace(/^ref: refs\/heads\//, "");
+    writeFileSync(
+      join(project, ".omc", "state", "plan-pointer.jsonl"),
+      `${JSON.stringify({ path: planPath, session_id: "another-session", branch, recorded_at: new Date().toISOString() })}\n`,
+      "utf-8",
+    );
+  }
+
+  // Observation rows in the events database of the given .omc, newest first: row 0 is the newest. Each title is longer than a line of the
+  // short index keeps, so every row takes the same room in either index.
+  function seedObservationRows(omcRoot: string, count: number): void {
+    const db = openEvents(omcRoot)!;
+    try {
+      for (let index = 0; index < count; index += 1) {
+        insertObservation(db, "obs-session", Date.UTC(2026, 11, 18, 10, 0) + (count - index) * 1000, {
+          type: "decision",
+          title: `OBS-ROW-${index}-MARK ${"title ".repeat(30)}`,
+          narrative: "narrative",
+          files: "",
+          concepts: "",
+        });
+      }
+    } finally {
+      closeEvents(db);
+    }
+  }
+
+  // A PreCompact checkpoint of a session of this project, restored by a compaction start of that session.
+  function writeCheckpoint(name: string, sessionId: string): void {
+    const checkpoints = join(project, ".omc", "state", "checkpoints");
+    mkdirSync(checkpoints, { recursive: true });
+    writeFileSync(
+      join(checkpoints, `${name}.json`),
+      JSON.stringify({ session_id: sessionId, created_at: new Date().toISOString(), trigger: "auto", active_modes: {} }),
+      "utf-8",
+    );
+  }
+
+  it("keeps the pages that fit at a small budget, counts the rest, and keeps the plan", () => {
+    writeBranchPlan();
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const baseContext = runHook(answeringScript(emptyAnswer(), join(base, "pages-base")), project, home, env);
+    expect(baseContext).toContain("PLAN-TAIL-MARK");
+    // About three of the eight pages fit beside the start without them.
+    const budget = baseContext.length + 4 * 180;
+    const marker = join(base, "pages-small");
+    // The small start is a later session: the first session has already been offered the plan.
+    const context = runHook(
+      answeringScript(pagesAnswer(PAGE_LINES), marker),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    const visible = visiblePages(context);
+    expect(visible.length).toBeGreaterThan(0);
+    expect(visible.length).toBeLessThan(PAGE_LINES.length);
+    // The pages that fit are the first ones, in order.
+    expect(visible).toEqual(visible.map((_, position) => position));
+    expect(context).toContain(`${PAGE_LINES.length - visible.length} memory items omitted; use recall_search`);
+    expect(context).toContain("PLAN-TAIL-MARK");
+    // Only the pages whose line is in the output count as shown.
+    expect(committedIds(marker)).toEqual(visible.map((index) => `wiki:page-${index}`));
+  }, 30_000);
+
+  it("drops the rules that do not fit the budget, and keeps the plan, the page and the waiting count", () => {
+    writeBranchPlan();
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const baseContext = runHook(answeringScript(emptyAnswer(), join(base, "rules-drop-base")), project, home, env);
+    expect(baseContext).toContain("PLAN-TAIL-MARK");
+    expect(baseContext).not.toContain("[MEMORY RULES]");
+    // The rule is about 2,000 characters, far above the 600 characters the budget adds to the start without it.
+    const answer = {
+      blocks: [
+        { kind: "rules", text: `- RULE-DROP-MARK ${"rule text ".repeat(220)}` },
+        { kind: "pages", text: "- Short page (wiki:short): SHORT-PAGE-MARK" },
+      ],
+      shown: [{ id: "wiki:short", sha256: "short-sha", preview: "SHORT-PAGE-MARK" }],
+      waitingLine: "[Memory: 2 items wait for approval; review them with `omc memory review`.]",
+    };
+    const marker = join(base, "rules-drop-small");
+    // The small start is a later session: the first session has already been offered the plan.
+    const budget = baseContext.length + 600;
+    const context = runHook(
+      answeringScript(answer, marker),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).not.toContain("[MEMORY RULES]");
+    expect(context).not.toContain("RULE-DROP-MARK");
+    expect(context).toContain("PLAN-TAIL-MARK");
+    expect(context).toContain("SHORT-PAGE-MARK");
+    expect(context).toContain("2 items wait for approval");
+    // Only the page whose line is in the output counts as shown.
+    expect(committedIds(marker)).toEqual(["wiki:short"]);
+  }, 30_000);
+
+  it("keeps the checkpoint restore at a small budget, and the pages that fit beside it", () => {
+    writeCheckpoint("checkpoint-base", SESSION_ID);
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const baseContext = runHook(answeringScript(emptyAnswer(), join(base, "checkpoint-base")), project, home, env, "compact");
+    expect(baseContext).toContain("[PRECOMPACT CHECKPOINT RESTORED]");
+    const budget = baseContext.length + 4 * 180;
+    const marker = join(base, "checkpoint-small");
+    // The small start is a later session with its own checkpoint: the first session has already restored its checkpoint.
+    writeCheckpoint("checkpoint-small-budget", LATER_SESSION_ID);
+    const context = runHook(
+      answeringScript(pagesAnswer(PAGE_LINES), marker),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("[PRECOMPACT CHECKPOINT RESTORED]");
+    const visible = visiblePages(context);
+    expect(visible.length).toBeGreaterThan(0);
+    expect(visible.length).toBeLessThan(PAGE_LINES.length);
+    expect(context).toContain(`${PAGE_LINES.length - visible.length} memory items omitted; use recall_search`);
+    expect(committedIds(marker)).toEqual(visible.map((index) => `wiki:page-${index}`));
+  }, 30_000);
+
+  it("shows every approved page, with no count, at the default budget", () => {
+    const marker = join(base, "pages-large");
+    const context = runHook(answeringScript(pagesAnswer(PAGE_LINES), marker), project, home, {
+      OMC_MEMORY: "1",
+      CLAUDE_PLUGIN_ROOT: REPO_ROOT,
+    });
+    for (const line of PAGE_LINES) expect(context).toContain(line);
+    expect(context).not.toContain("memory items omitted");
+    expect(committedIds(marker)).toEqual(PAGE_LINES.map((_, index) => `wiki:page-${index}`));
+  }, 30_000);
 
   it("keeps the rules when the memory pages would push the plan out of the context", async () => {
     // The Priority Context (about 3,900 characters) and the full plan (about 1,100) fit together, and so do the rules and the project
@@ -707,6 +1026,307 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(context).toContain("[MEMORY RULES]");
     expect(context).toContain("PAGE-OVERFLOW-RULE-MARK");
     expect(context).toContain("PLAN-TAIL-MARK");
+  }, 30_000);
+
+  // The Priority Context of about 1,950 characters; its last line is the sentinel.
+  const NOTEPAD_PRIORITY = `${"- keep this priority line\n".repeat(75)}NOTEPAD-END-MARK`;
+  // The autonomous memory summary of about 1,500 characters.
+  const AUTO_SUMMARY = `- AUTO-SUMMARY-MARK ${"earlier session fact ".repeat(70)}`;
+  const WAITING_LINE = "[Memory: 2 items wait for approval; review them with `omc memory review`.]";
+
+  // The autonomous memory summary of the project under the memory switch, as the session start reads it.
+  async function seedAutoMemorySummary(summary: string): Promise<void> {
+    const store = await storeLocationOf(project, { ...process.env, OMC_MEMORY: "1", OMC_AUTO_MEMORY: "1" });
+    if (store === null) throw new Error("no autonomous memory store for the project");
+    mkdirSync(store.dir, { recursive: true });
+    writeFileSync(join(store.dir, "memory_summary.md"), summary, "utf-8");
+  }
+
+  // The rules and the pages of a start that takes every add-on at once.
+  function allAddonsAnswer(working: string | null): unknown {
+    return {
+      blocks: [
+        { kind: "rules", text: "- ALL-ADDONS-RULE-MARK keep the rules" },
+        { kind: "pages", text: PAGE_LINES.join("\n") },
+      ],
+      shown: PAGE_LINES.map((_, index) => ({ id: `wiki:page-${index}`, sha256: `page-sha-${index}`, preview: `PAGE-${index}-MARK` })),
+      waitingLine: null,
+      working,
+    };
+  }
+
+  it("shows the short observation index, and keeps the Priority Context and the waiting line whole, when the full index would push them out", () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    seedObservationRows(memoryOmcDir(), 12);
+    const answer = { blocks: [], shown: [], waitingLine: WAITING_LINE };
+    const env = { OMC_MEMORY: "1", OMC_OBSERVATIONS: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const full = runHook(answeringScript(answer, join(base, "guard-index-full")), project, home, {
+      ...env,
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    });
+    expect(full).toContain("OBS-ROW-9-MARK");
+    // The full index does not fit beside the Priority Context at this budget; the short one does.
+    const budget = full.length - 700;
+    const context = runHook(
+      answeringScript(answer, join(base, "guard-index-small")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("2 items wait for approval");
+    expect(context).toContain("OBS-ROW-0-MARK");
+    expect(context).not.toContain("OBS-ROW-9-MARK");
+  }, 60_000);
+
+  it("leaves the auto memory out, and keeps the whole Priority Context, when the auto memory would push it out", async () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    seedObservationRows(memoryOmcDir(), 12);
+    await seedAutoMemorySummary(AUTO_SUMMARY);
+    const answer = { blocks: [], shown: [], waitingLine: WAITING_LINE };
+    const env = { OMC_MEMORY: "1", OMC_OBSERVATIONS: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT, OMC_SESSION_START_CONTEXT_BUDGET: "20000" };
+    // The start without the auto memory is measured first; the switch is not set, so no auto memory block is read.
+    const withoutAuto = runHook(answeringScript(answer, join(base, "guard-auto-base")), project, home, env);
+    expect(withoutAuto).not.toContain("[AUTO MEMORY]");
+    // The background rebuild of the auto memory is not started: the summary is the one seeded above.
+    const withAuto = runHook(
+      answeringScript(answer, join(base, "guard-auto-full")),
+      project,
+      home,
+      { ...env, OMC_AUTO_MEMORY: "1", OMC_HOOK_BACKGROUND_CHILD: "1" },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(withAuto).toContain("[AUTO MEMORY]");
+    expect(withAuto.length).toBeGreaterThan(withoutAuto.length + 1000);
+    // The budget is the start without the auto memory plus a margin of 50 characters: the auto memory does not fit beside the Priority Context.
+    const budget = withoutAuto.length + 50;
+    const context = runHook(
+      answeringScript(answer, join(base, "guard-auto-small")),
+      project,
+      home,
+      { ...env, OMC_AUTO_MEMORY: "1", OMC_HOOK_BACKGROUND_CHILD: "1", OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "startup",
+      THIRD_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).not.toContain("[AUTO MEMORY]");
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("2 items wait for approval");
+  }, 60_000);
+
+  it("keeps the working notes of a compaction whole, with no checkpoint, when the auto memory would push them out", async () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    await seedAutoMemorySummary(AUTO_SUMMARY);
+    const answer = {
+      blocks: [],
+      shown: [],
+      waitingLine: WAITING_LINE,
+      working: `- 2027-01-01 10:00 ${"WORKING-GUARD-NOTE ".repeat(20)}WORKING-GUARD-NOTE-END`,
+    };
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT, OMC_SESSION_START_CONTEXT_BUDGET: "20000" };
+    const withoutAuto = runHook(answeringScript(answer, join(base, "guard-working-base")), project, home, env, "compact");
+    expect(withoutAuto).toContain("WORKING-GUARD-NOTE-END");
+    const withAuto = runHook(
+      answeringScript(answer, join(base, "guard-working-full")),
+      project,
+      home,
+      { ...env, OMC_AUTO_MEMORY: "1", OMC_HOOK_BACKGROUND_CHILD: "1" },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(withAuto).toContain("[AUTO MEMORY]");
+    const budget = withoutAuto.length + 50;
+    const context = runHook(
+      answeringScript(answer, join(base, "guard-working-small")),
+      project,
+      home,
+      { ...env, OMC_AUTO_MEMORY: "1", OMC_HOOK_BACKGROUND_CHILD: "1", OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      THIRD_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).not.toContain("[AUTO MEMORY]");
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("WORKING-GUARD-NOTE-END");
+    expect(context).toContain("NOTEPAD-END-MARK");
+  }, 60_000);
+
+  it("keeps the rules when the Priority Context is larger than the budget, and cuts the Priority Context as before", () => {
+    writeMemoryNotepad(`${"- keep this priority line\n".repeat(200)}NOTEPAD-END-MARK`);
+    const answer = { blocks: [{ kind: "rules", text: "- OVERSIZE-RULE-MARK keep the rules" }], shown: [], waitingLine: WAITING_LINE };
+    const context = runHook(answeringScript(answer, join(base, "guard-oversize")), project, home, {
+      OMC_MEMORY: "1",
+      CLAUDE_PLUGIN_ROOT: REPO_ROOT,
+      OMC_SESSION_START_CONTEXT_BUDGET: "3000",
+    });
+    expect(context.length).toBeLessThanOrEqual(3000);
+    expect(context).toContain("[MEMORY RULES]");
+    expect(context).toContain("OVERSIZE-RULE-MARK");
+    expect(context).toContain("[NOTEPAD - Priority Context]");
+    expect(context).not.toContain("NOTEPAD-END-MARK");
+  }, 60_000);
+
+  it("leaves the observation index out whole without the memory switch, and keeps the Priority Context whole", () => {
+    mkdirSync(join(project, ".omc"), { recursive: true });
+    writeFileSync(join(project, ".omc", "notepad.md"), `## Priority Context\n\n${NOTEPAD_PRIORITY}\n\n## Working Memory\n`, "utf-8");
+    seedObservationRows(join(project, ".omc"), 12);
+    // The index is an untrusted-data envelope, so it is left out whole when it does not fit, never cut to its first rows.
+    const env = { OMC_OBSERVATIONS: "1", OMC_UNTRUSTED_ENVELOPE: "1" };
+    const full = runHook(PLUGIN_SCRIPT, project, home, { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" });
+    expect(full).toContain("OBS-ROW-9-MARK");
+    const budget = full.length - 700;
+    const context = runHook(PLUGIN_SCRIPT, project, home, { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) }, "startup", LATER_SESSION_ID);
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).not.toContain("OBS-ROW-");
+    expect(context).toContain("NOTEPAD-END-MARK");
+  }, 60_000);
+
+  it("starts with the plan, the rules, the pages and the Priority Context together, all whole at a large budget", () => {
+    writeMemoryNotepad(`${"- keep this priority line\n".repeat(20)}NOTEPAD-END-MARK`);
+    writeBranchPlan();
+    const context = runHook(
+      answeringScript(allAddonsAnswer(null), join(base, "all-addons-startup")),
+      project,
+      home,
+      { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(context).toContain("PLAN-TAIL-MARK");
+    expect(context).toContain("[MEMORY RULES]");
+    expect(context).toContain("ALL-ADDONS-RULE-MARK");
+    expect(visiblePages(context)).toEqual(PAGE_LINES.map((_, index) => index));
+    expect(context).toContain("[NOTEPAD - Priority Context]");
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).not.toContain("memory items omitted");
+  }, 60_000);
+
+  it("restores a compaction checkpoint with the rules, the pages, the Priority Context and the working notes, all whole at a large budget", () => {
+    writeMemoryNotepad(`${"- keep this priority line\n".repeat(20)}NOTEPAD-END-MARK`);
+    writeCheckpoint("checkpoint-all-compact", LATER_SESSION_ID);
+    const context = runHook(
+      answeringScript(allAddonsAnswer("- 2027-01-01 10:00 ALL-ADDONS-WORKING-MARK"), join(base, "all-addons-compact")),
+      project,
+      home,
+      { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context).toContain("[PRECOMPACT CHECKPOINT RESTORED]");
+    expect(context).toContain("[MEMORY RULES]");
+    expect(context).toContain("ALL-ADDONS-RULE-MARK");
+    expect(visiblePages(context)).toEqual(PAGE_LINES.map((_, index) => index));
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("ALL-ADDONS-WORKING-MARK");
+    expect(context).not.toContain("memory items omitted");
+  }, 60_000);
+
+  it("shows the short observation index, with every approved page and the plan, when the full index would push the pages out", () => {
+    // The full index is about 1,900 characters and the short one about 850. The pages come after the index in the budget and take about
+    // 1,500, so a budget about 700 characters under the whole start leaves them cut beside the full index and whole beside the short one.
+    seedObservationRows(memoryOmcDir(), 12);
+    writeBranchPlan();
+    const env = { OMC_MEMORY: "1", OMC_OBSERVATIONS: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const baseContext = runHook(answeringScript(pagesAnswer(PAGE_LINES), join(base, "index-base")), project, home, {
+      ...env,
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    });
+    expect(baseContext).toContain("OBS-ROW-9-MARK");
+    expect(visiblePages(baseContext)).toHaveLength(PAGE_LINES.length);
+    const budget = baseContext.length - 700;
+    const marker = join(base, "index-small");
+    const context = runHook(
+      answeringScript(pagesAnswer(PAGE_LINES), marker),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("OBS-ROW-0-MARK");
+    expect(context).not.toContain("OBS-ROW-9-MARK");
+    expect(visiblePages(context)).toHaveLength(PAGE_LINES.length);
+    expect(context).not.toContain("memory items omitted");
+    expect(context).toContain("PLAN-TAIL-MARK");
+    expect(committedIds(marker)).toEqual(PAGE_LINES.map((_, index) => `wiki:page-${index}`));
+  }, 30_000);
+
+  it("keeps the rules and the plan when neither the full nor the short observation index fits beside them", () => {
+    // The Priority Context (about 3,900 characters), the rules, the waiting line and the plan fit together. The budget is 300 characters
+    // above that total, so either index takes the room the plan needs. The rules and the plan are kept without any index.
+    writeMemoryNotepad(`${"- keep this priority line\n".repeat(150)}NOTEPAD-END-MARK`);
+    writeBranchPlan();
+    const answer = {
+      blocks: [{ kind: "rules", text: "- RULE-LIMIT-MARK keep the rules" }],
+      shown: [],
+      waitingLine: "[Memory: 2 items wait for approval; review them with `omc memory review`.]",
+    };
+    const baseContext = runHook(answeringScript(answer, join(base, "rules-limit-base")), project, home, {
+      OMC_MEMORY: "1",
+      CLAUDE_PLUGIN_ROOT: REPO_ROOT,
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    });
+    expect(baseContext).toContain("RULE-LIMIT-MARK");
+    expect(baseContext).toContain("PLAN-TAIL-MARK");
+    seedObservationRows(memoryOmcDir(), 12);
+    // The same answer at a budget that holds everything shows the index, so the small start below is the one that leaves it out.
+    expect(
+      runHook(answeringScript(answer, join(base, "rules-limit-control")), project, home, {
+        OMC_MEMORY: "1",
+        OMC_OBSERVATIONS: "1",
+        CLAUDE_PLUGIN_ROOT: REPO_ROOT,
+        OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+      }, "startup", "budget-ctl"),
+    ).toContain("OBS-ROW-9-MARK");
+    const context = runHook(
+      answeringScript(answer, join(base, "rules-limit-small")),
+      project,
+      home,
+      {
+        OMC_MEMORY: "1",
+        OMC_OBSERVATIONS: "1",
+        CLAUDE_PLUGIN_ROOT: REPO_ROOT,
+        OMC_SESSION_START_CONTEXT_BUDGET: String(baseContext.length + 300),
+      },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(context).toContain("RULE-LIMIT-MARK");
+    expect(context).toContain("PLAN-TAIL-MARK");
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("2 items wait for approval");
+    expect(context).not.toContain("[OBSERVATION INDEX]");
+  }, 30_000);
+
+  it("leaves the observation index out whole without the memory switch, at a budget that holds only the short form", () => {
+    // Without the memory module there are no pages to make room for, and the short index is never offered. The index is an untrusted-data
+    // envelope, so at 1,300 characters (about the size of the short form, below the full one) it is left out whole, not cut to its first rows.
+    seedObservationRows(join(project, ".omc"), 12);
+    const env = { OMC_OBSERVATIONS: "1", OMC_UNTRUSTED_ENVELOPE: "1" };
+    const full = runHook(PLUGIN_SCRIPT, project, home, { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" });
+    expect(full).toContain("OBS-ROW-9-MARK");
+    const context = runHook(PLUGIN_SCRIPT, project, home, { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "1300" }, "startup", LATER_SESSION_ID);
+    expect(context.length).toBeLessThanOrEqual(1300);
+    expect(context).not.toContain("OBS-ROW-0-MARK");
+  }, 30_000);
+
+  it("does not shorten the observation index without the memory switch when the plan is kept beside it", () => {
+    // Without the switch the short form is never offered. The full index does not fit beside the plan at this budget, so the index is left out
+    // whole and the plan stays. A shortened index would fit, so the absence of the index shows that it was not shortened.
+    seedObservationRows(join(project, ".omc"), 12);
+    writeBranchPlan();
+    const env = { OMC_OBSERVATIONS: "1" };
+    const full = runHook(PLUGIN_SCRIPT, project, home, { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" });
+    expect(full).toContain("OBS-ROW-9-MARK");
+    expect(full).toContain("PLAN-TAIL-MARK");
+    const context = runHook(PLUGIN_SCRIPT, project, home, { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(full.length - 700) }, "startup", LATER_SESSION_ID);
+    expect(context).toContain("PLAN-TAIL-MARK");
+    expect(context).not.toContain("[OBSERVATION INDEX]");
   }, 30_000);
 
   it("falls back to the notepad and the rules, and shows no page title, when the memory module fails", async () => {
@@ -737,6 +1357,58 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     const script = scriptWithBridge(OLD_BRIDGE);
     const context = runHook(script, project, home, { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT });
     expectFallback(context);
+  }, 30_000);
+
+  // The summary of the project memory with the given notes, in a copy whose storage stub returns them. The formatter writes the text of each note,
+  // so the test sees which notes the summary shows. The bridge is the stand-in given (the memory module).
+  function scriptWithNotes(bridge: string, notes: unknown[]): string {
+    const script = scriptWithBridge(bridge);
+    const copy = dirname(dirname(script));
+    writeFileSync(join(copy, "package.json"), '{ "type": "module" }\n', "utf-8");
+    const hooks = join(copy, "dist", "hooks");
+    mkdirSync(join(hooks, "project-memory"), { recursive: true });
+    mkdirSync(join(hooks, "rules-injector"), { recursive: true });
+    const memory = { version: "1.0.0", userDirectives: [], customNotes: notes, hotPaths: [] };
+    writeFileSync(join(hooks, "project-memory", "storage.js"), `export async function loadProjectMemory() { return ${JSON.stringify(memory)}; }\n`, "utf-8");
+    writeFileSync(
+      join(hooks, "project-memory", "formatter.js"),
+      "export function formatContextSummary(memory) { return memory.customNotes.map((note) => note.content).join('\\n'); }\n",
+      "utf-8",
+    );
+    writeFileSync(join(hooks, "rules-injector", "finder.js"), "export function findProjectRoot(directory) { return directory; }\n", "utf-8");
+    return script;
+  }
+
+  // Three notes: a plain one, one moved to a wiki page with its text unchanged, and one moved whose text was edited after the move.
+  function notesWithMoved(): unknown[] {
+    const moved = "MOVED-NOTE-MARK moved text";
+    const edited = "EDITED-NOTE-MARK text";
+    return [
+      { timestamp: 1, source: "manual", category: "general", content: "PLAIN-NOTE-MARK plain text" },
+      { timestamp: 2, source: "manual", category: "general", content: moved, moved: { page: "moved.md", sha256: createHash("sha256").update(moved).digest("hex") } },
+      { timestamp: 3, source: "manual", category: "general", content: `${edited} changed`, moved: { page: "edited.md", sha256: createHash("sha256").update(edited).digest("hex") } },
+    ];
+  }
+
+  it("leaves the notes moved to a wiki page out of the summary when the memory module does not answer under OMC_MEMORY=1", () => {
+    const marker = join(base, "hanging-memory-called");
+    const script = scriptWithNotes(hangingBridge(marker), notesWithMoved());
+    const context = runHook(script, project, home, { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: "" });
+    expect(existsSync(marker)).toBe(true);
+    expect(context).toContain("PLAIN-NOTE-MARK");
+    // The text changed after the move, so the note is shown again.
+    expect(context).toContain("EDITED-NOTE-MARK");
+    expect(context).not.toContain("MOVED-NOTE-MARK");
+  }, 30_000);
+
+  it("shows the notes moved to a wiki page in the summary without the memory switch and the memory module is not called", () => {
+    const marker = join(base, "hanging-memory-called");
+    const script = scriptWithNotes(hangingBridge(marker), notesWithMoved());
+    const context = runHook(script, project, home, { CLAUDE_PLUGIN_ROOT: "" });
+    expect(existsSync(marker)).toBe(false);
+    expect(context).toContain("PLAIN-NOTE-MARK");
+    expect(context).toContain("EDITED-NOTE-MARK");
+    expect(context).toContain("MOVED-NOTE-MARK");
   }, 30_000);
 
   it("says the project rules are not shown when the memory module gives no answer outside a project", () => {
@@ -878,6 +1550,164 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(context).toContain("WORKING-CLOSE-AFTER");
     expect(context.split("</working-notes-context>")).toHaveLength(2);
   }, 30_000);
+
+  it("keeps the working notes of a compaction whole beside one page in the envelope, when the short index would push them out", () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    seedObservationRows(memoryOmcDir(), 12);
+    const answer = {
+      blocks: [{ kind: "pages", text: "- Short page (wiki:short): SHORT-PAGE-MARK" }],
+      shown: [{ id: "wiki:short", sha256: "short-sha", preview: "SHORT-PAGE-MARK" }],
+      waitingLine: null,
+      working: "- 2027-01-01 10:00 ENVELOPE-NOTE-MARK ENVELOPE-NOTE-END",
+    };
+    const env = { OMC_MEMORY: "1", OMC_UNTRUSTED_ENVELOPE: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const full = runHook(answeringScript(answer, join(base, "envelope-notes-full")), project, home, {
+      ...env,
+      OMC_OBSERVATIONS: "1",
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    }, "compact");
+    expect(full).toContain("OBS-ROW-9-MARK");
+    // The start without the index is measured; its notes and page are the whole context the budget has to hold.
+    const withoutIndex = runHook(answeringScript(answer, join(base, "envelope-notes-base")), project, home, {
+      ...env,
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    }, "compact");
+    expect(withoutIndex).toContain("ENVELOPE-NOTE-END");
+    expect(withoutIndex).toContain("SHORT-PAGE-MARK");
+    expect(withoutIndex).not.toContain("OBS-ROW-");
+    // The budget leaves no room for the short index beside the notes, but holds the notes and the page without it.
+    const budget = withoutIndex.length + 50;
+    const context = runHook(
+      answeringScript(answer, join(base, "envelope-notes-small")),
+      project,
+      home,
+      { ...env, OMC_OBSERVATIONS: "1", OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("ENVELOPE-NOTE-END");
+    expect(context).toContain("SHORT-PAGE-MARK");
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).not.toContain("OBS-ROW-");
+  }, 60_000);
+
+  it("keeps the working notes of a compaction without pages, and leaves the short index out, when the index would push them out", () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    seedObservationRows(memoryOmcDir(), 12);
+    const answer = {
+      blocks: [],
+      shown: [],
+      waitingLine: null,
+      working: "- 2027-01-01 10:00 INDEX-NOTE-MARK INDEX-NOTE-END",
+    };
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const full = runHook(answeringScript(answer, join(base, "index-notes-full")), project, home, {
+      ...env,
+      OMC_OBSERVATIONS: "1",
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    }, "compact");
+    expect(full).toContain("OBS-ROW-9-MARK");
+    const withoutIndex = runHook(answeringScript(answer, join(base, "index-notes-base")), project, home, {
+      ...env,
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    }, "compact");
+    expect(withoutIndex).toContain("INDEX-NOTE-END");
+    expect(withoutIndex).not.toContain("OBS-ROW-");
+    // The budget holds the Priority Context and the notes, and leaves no room for the short index beside them.
+    const budget = withoutIndex.length + 50;
+    const context = runHook(
+      answeringScript(answer, join(base, "index-notes-small")),
+      project,
+      home,
+      { ...env, OMC_OBSERVATIONS: "1", OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("INDEX-NOTE-END");
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).not.toContain("OBS-ROW-");
+  }, 60_000);
+
+  it("cuts the working notes of a compaction by lines when the budget holds the waiting line but not the whole notes", () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const filler = Array.from({ length: 40 }, (_unused, line) => `- filler note ${line} ${"f".repeat(50)}`);
+    const working = ["- 2027-01-01 10:00 CUT-NOTE-START-MARK", ...filler, "- 2027-01-01 10:00 CUT-NOTE-END-MARK"].join("\n");
+    // A warm-up start comes first: it takes the one-time HUD reminder of the fresh home, which the measured start must not carry.
+    runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: WAITING_LINE, working: null }, join(base, "cut-notes-warm")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "compact",
+    );
+    // The measured start holds the Priority Context and the waiting line, and no notes. The budget is that start plus 300 characters; the notes
+    // come before the waiting line, so they take the room of the waiting block plus those 300 characters, and the waiting line is left out.
+    const measured = runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: WAITING_LINE, working: null }, join(base, "cut-notes-base")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "compact",
+    );
+    expect(measured).toContain(WAITING_LINE);
+    const budget = measured.length + 300;
+    const context = runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: WAITING_LINE, working }, join(base, "cut-notes")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("CUT-NOTE-START-MARK");
+    expect(context).not.toContain("CUT-NOTE-END-MARK");
+  }, 60_000);
+
+  it("keeps the working notes of a compaction whole when the budget holds them with the Priority Context but not the waiting line", () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const working = `- 2027-01-01 10:00 WHOLE-NOTE-START-MARK ${"n".repeat(300)} WHOLE-NOTE-END-MARK`;
+    // A warm-up start comes first: it takes the one-time HUD reminder of the fresh home, which the measured start must not carry.
+    runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: null, working }, join(base, "whole-notes-warm")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "compact",
+    );
+    const measured = runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: null, working }, join(base, "whole-notes-base")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "compact",
+    );
+    expect(measured).toContain("WHOLE-NOTE-END-MARK");
+    // The budget leaves 50 characters beside the Priority Context and the notes, too few for the waiting block.
+    const budget = measured.length + 50;
+    const context = runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: WAITING_LINE, working }, join(base, "whole-notes")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("WHOLE-NOTE-START-MARK");
+    expect(context).toContain("WHOLE-NOTE-END-MARK");
+    expect(context).not.toContain(WAITING_LINE);
+  }, 60_000);
 
   // The model overlay is fitted before the memory pages, so the pages come after it in the budget. Its index and text are a fixture in the copy
   // of the plugin, and CLAUDE_MODEL names the one model it matches.

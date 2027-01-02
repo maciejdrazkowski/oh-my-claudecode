@@ -169,7 +169,7 @@ const ALLOWED: readonly Allowed[] = [
   {
     path: 'src/cli/commands/memory-share.ts',
     kind: 'child_process',
-    reason: 'Local git check-ignore on the file name of the copied entry, to say which rule ignores it; no memory text is passed.',
+    reason: 'Local git check-ignore on the file name of the copied entry only: the slug of its masked title and eight characters of its tag. The entry text is not passed, and git sends nothing.',
   },
   {
     path: 'src/features/memory-bundle/claude-auto.ts',

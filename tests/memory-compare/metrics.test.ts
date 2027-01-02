@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   containsAnswer,
@@ -13,8 +15,17 @@ import {
   type ResultItem,
   scenarioMrrDiff,
   scenarioOf,
+  type Split,
   summarize,
 } from './metrics.js';
+import {
+  parseArgs,
+  type ParticipantOutcome,
+  participantReports,
+  questionsOfSplit,
+  readDatasetFile,
+  readEvalFile,
+} from './run.js';
 
 /** A returned text whose entry id is known: the key is the entry id, so fuse treats it as one entry. */
 function item(entryId: string | null, text: string): ResultItem {
@@ -268,5 +279,114 @@ describe('netGain', () => {
     expect(netGain([true, true, false, false], [true, false, true, false])).toBe(0);
     expect(netGain([true, true], [false, false])).toBe(2);
     expect(netGain([false], [true])).toBe(-1);
+  });
+});
+
+/** The message of the error a function throws, or an empty string when it throws none. */
+function messageOf(action: () => unknown): string {
+  try {
+    action();
+  } catch (error) {
+    return error instanceof Error ? error.message : '';
+  }
+  return '';
+}
+
+const PUBLIC_PL = fileURLToPath(new URL('../fixtures/memory-compare/pl.json', import.meta.url));
+const EVAL_PL = fileURLToPath(new URL('../fixtures/memory-eval/pl.json', import.meta.url));
+
+/** How many questions of each split a fixture file holds, counted from the raw file. */
+function splitCounts(file: string): { tune: number; eval: number } {
+  const queries = (JSON.parse(readFileSync(file, 'utf-8')) as { queries: { split: string }[] }).queries;
+  return {
+    tune: queries.filter(query => query.split === 'tune').length,
+    eval: queries.filter(query => query.split === 'eval').length,
+  };
+}
+
+describe('parseArgs --split', () => {
+  it('reads the eval split when no split is given, as before the flag existed', () => {
+    expect(parseArgs(['--lang', 'pl']).split).toBe('eval');
+  });
+
+  it('reads the tune and eval splits', () => {
+    expect(parseArgs(['--split', 'tune']).split).toBe('tune');
+    expect(parseArgs(['--split', 'eval']).split).toBe('eval');
+  });
+
+  it('refuses any other value and names the allowed ones', () => {
+    for (const value of ['', 'Tune', 'train', 'all', 'tune,eval', 'eval ']) {
+      expect(messageOf(() => parseArgs(['--split', value]))).toBe('--split: must be one of tune, eval');
+    }
+  });
+});
+
+describe('questionsOfSplit', () => {
+  it('keeps the questions of the chosen split, in their order', () => {
+    const queries: { id: string; split: Split }[] = [
+      { id: 'q1', split: 'tune' },
+      { id: 'q2', split: 'eval' },
+      { id: 'q3', split: 'tune' },
+    ];
+    expect(questionsOfSplit(queries, 'tune').map(query => query.id)).toEqual(['q1', 'q3']);
+    expect(questionsOfSplit(queries, 'eval').map(query => query.id)).toEqual(['q2']);
+  });
+
+  it('is empty when no question has the split', () => {
+    expect(questionsOfSplit([{ id: 'q1', split: 'eval' }], 'tune')).toEqual([]);
+  });
+});
+
+describe('readDatasetFile and readEvalFile split handling', () => {
+  it('keeps every question of a public set, of both splits, so the leak gate sees them all', () => {
+    const counts = splitCounts(PUBLIC_PL);
+    const dataset = readDatasetFile(PUBLIC_PL, 'public set pl');
+    expect(counts.tune).toBeGreaterThan(0);
+    expect(counts.eval).toBeGreaterThan(0);
+    expect(dataset.queries).toHaveLength(counts.tune + counts.eval);
+    expect(dataset.queries.filter(query => query.split === 'tune')).toHaveLength(counts.tune);
+  });
+
+  it('keeps the tune questions of a memory-eval control set with tune', () => {
+    const counts = splitCounts(EVAL_PL);
+    const dataset = readEvalFile(EVAL_PL, 'eval set pl', 'pl', 'tune');
+    expect(counts.tune).toBeGreaterThan(0);
+    expect(dataset.queries).toHaveLength(counts.tune);
+    expect(dataset.queries.every(query => query.split === 'tune')).toBe(true);
+  });
+});
+
+describe('participantReports scores the chosen split', () => {
+  // Two eval questions and three tune questions without asOf, plus one tune question that asks about a day.
+  const outcome: ParticipantOutcome = {
+    name: 'omc-w',
+    omc: true,
+    status: 'ran',
+    sets: new Map([
+      [
+        'pl',
+        [
+          judged({ kind: 'other-words', ranking: [], split: 'eval', scenario: 'q001' }),
+          judged({ kind: 'other-words', ranking: [], split: 'eval', scenario: 'q002' }),
+          judged({ kind: 'other-words', ranking: [], split: 'tune', scenario: 'q003' }),
+          judged({ kind: 'other-words', ranking: [], split: 'tune', scenario: 'q004' }),
+          judged({ kind: 'other-words', ranking: [], split: 'tune', scenario: 'q005' }),
+          judged({ kind: 'other-words', ranking: [], split: 'tune', scenario: 'q006', asOf: '2026-01-01' }),
+        ],
+      ],
+    ]),
+  };
+
+  it('scores the eval split by default', () => {
+    const report = participantReports([outcome], ['pl'])['omc-w'];
+    expect(report?.sets?.pl?.queries).toBe(2);
+    expect(report?.changedAsOf?.queries).toBe(0);
+  });
+
+  it('scores the tune split when asked for it, and keeps its asOf question apart', () => {
+    const report = participantReports([outcome], ['pl'], 'tune')['omc-w'];
+    expect(report?.sets?.pl?.queries).toBe(3);
+    expect(report?.combined?.queries).toBe(3);
+    expect(report?.changedAsOf?.queries).toBe(1);
   });
 });

@@ -85,20 +85,10 @@ export function workspaceIdentifier(workspaceRoot) {
 // into a thrown error (#4033, mirrors the src/lib/worktree-paths.ts fix).
 function gitEnv() { return { ...process.env, LC_ALL: 'C' }; }
 
-// The common git directory of a checkout, absolute, as gitCommonDirOf in src/lib/worktree-paths.ts gives it: git's own absolute form,
-// or for git before 2.31 (no --path-format) the plain path resolved against the checkout.
-function gitCommonDirOf(checkout) {
-  const absolute = gitOutputOf(checkout, ['rev-parse', '--path-format=absolute', '--git-common-dir'])?.trim();
-  if (!absolute) return null;
-  if (!absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
-  const plain = gitOutputOf(checkout, ['rev-parse', '--git-common-dir'])?.trim();
-  if (!plain || plain.includes('\n')) return null;
-  return resolve(checkout, plain);
-}
-
-// The primary root of the repository `root` belongs to, as getProjectIdentifier picks it: the parent of a common .git directory
-// (a linked worktree's primary checkout), else the canonical form of the given directory (a submodule, a bare repository). Outside git it is `root`.
-function primaryGitRoot(root) {
+// The primary root the identifier hashes, as getProjectIdentifier picks it in src/lib/worktree-paths.ts: the parent of the realpath of a
+// common .git directory (a linked worktree's primary checkout, with forward slashes as git prints them). A submodule's git directory or a
+// bare repository keeps the native canonical form of the checkout. Outside git it is `root`, as given.
+function identityPrimaryRoot(root) {
   const gitRoot = nativeRealpath(root);
   const gitDir = gitCommonDirOf(gitRoot);
   let commonDir = null;
@@ -110,13 +100,32 @@ function primaryGitRoot(root) {
   return gitRoot;
 }
 
+// The git top level as git prints it, uncanonicalized, which getGitTopLevel gives getProjectIdentifier; null outside a repository.
+function identityTopOf(directory) {
+  if (findGitRootFs(directory) === null) return null;
+  return gitTopLevelBySpawn(directory, 5000).top;
+}
+
+// The git common directory of a checkout as an absolute path, or null when git cannot say. The first call asks for
+// --path-format=absolute. Git before 2.31 does not know that flag: it echoes it and prints the path relative to the checkout.
+// A reply that echoes the flag or has more than one line is asked again without the flag and resolved against the checkout.
+// A failed or empty first reply is null and is not asked again. `timeoutMs` is the limit of each git call: 5000 ms by default.
+export function gitCommonDirOf(checkout, timeoutMs = 5000) {
+  const absolute = gitOutputOf(checkout, ['rev-parse', '--path-format=absolute', '--git-common-dir'], timeoutMs)?.trim();
+  if (!absolute) return null;
+  if (!absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
+  const plain = gitOutputOf(checkout, ['rev-parse', '--git-common-dir'], timeoutMs)?.trim();
+  if (!plain || plain.includes('\n')) return null;
+  return resolve(checkout, plain);
+}
+
 /**
  * The primary worktree of the repository that `directory` belongs to, for any of its worktrees: one shared state root per
  * repository, so the questions of the agents are the same wherever the work runs. A directory outside git is its own.
  */
 export function sharedProjectDir(directory) {
   const gitRoot = findGitRootFs(directory);
-  return gitRoot === null ? resolve(directory) : primaryGitRoot(gitRoot);
+  return gitRoot === null ? resolve(directory) : identityPrimaryRoot(gitRoot);
 }
 
 function findGitRootFs(directory) {
@@ -161,15 +170,10 @@ function probeGitRoot(directory) {
 
 // The project identifier of a repository outside a workspace: what `getProjectIdentifier` gives with OMC_DISABLE_MULTIREPO=1, the id under
 // which the decision trail writer and the verification ledger keep the project's own state. Mirrors the non-workspace branch of
-// src/lib/worktree-paths.ts (hash of the origin URL, or of the primary root; the name of the primary root).
-export function repositoryIdentifierOf(directory) {
-  return repositoryIdentifierOfRoot(gitTopOf(directory) ?? resolve(directory));
-}
-
-// The identifier of a git root as getProjectIdentifier gives it: the name of the primary root, and the hash of the origin URL or,
-// without one, of the primary root. `root` is the git top level the state paths are built from (getGitTopLevel), as the caller gives it.
+// src/lib/worktree-paths.ts: the name of the primary root, and the hash of the origin URL or, without one, of the primary root.
+// `root` is the git top level the state paths are built from (getGitTopLevel), as the caller gives it; outside git, the directory itself.
 export function repositoryIdentifierOfRoot(root) {
-  const primaryRoot = primaryGitRoot(root);
+  const primaryRoot = identityPrimaryRoot(root);
   const origin = gitOutputOf(root, ['remote', 'get-url', 'origin'])?.trim();
   const hash = createHash('sha256').update(origin || primaryRoot).digest('hex').slice(0, 16);
   return `${basename(primaryRoot).replace(/[^a-zA-Z0-9_-]/g, '_')}-${hash}`;
@@ -242,7 +246,7 @@ export function anchoredOmcRootSync(directory) {
   if (customDir) {
     if (workspaceRoot) return join(customDir, workspaceIdentifier(workspaceRoot));
     // git's top level, or the walk's root when git cannot answer: the root the inline resolver names without OMC_STATE_DIR.
-    const root = gitTopOf(directory) ?? findGitRootFs(directory);
+    const root = identityTopOf(directory) ?? findGitRootFs(directory);
     if (root === null) return null;
     return join(customDir, repositoryIdentifierOfRoot(root));
   }
@@ -379,8 +383,7 @@ export function sessionAnchorOf(directory) {
 // The git top level of a directory as getGitTopLevel reports it (src/lib/worktree-paths.ts), in the native form of
 // nativeRealpath: null outside a repository and when git cannot say. The 5000 ms limit is the memory probes' limit.
 export function gitTopOf(directory) {
-  if (findGitRootFs(directory) === null) return null;
-  const top = gitTopLevelBySpawn(directory, 5000).top;
+  const top = identityTopOf(directory);
   return top === null ? null : nativeRealpath(top);
 }
 
@@ -400,10 +403,10 @@ function sameRealDirectory(left, right) {
   return fold(left) === fold(right);
 }
 
-// The output of a git call run in `cwd` (5000 ms, as the probes of src/lib/memory-location.ts), or null when git fails.
-function gitOutputOf(cwd, args) {
+// The output of a git call run in `cwd` (5000 ms by default, as the probes of src/lib/memory-location.ts), or null when git fails.
+function gitOutputOf(cwd, args, timeoutMs = 5000) {
   try {
-    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: 5000, env: gitEnv() });
+    return execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true, timeout: timeoutMs, env: gitEnv() });
   } catch {
     return null;
   }

@@ -1,10 +1,10 @@
 /**
- * Runs reverie, or a wrapper that serves the same MCP tools, over stdio on a temporary database.
+ * Runs a memory program, or a wrapper that serves the same MCP tools, over stdio on a temporary database.
  *
  * Every dataset gets its own database and its own server. Entries are written with memory_write, their created_at is set
  * in the database afterwards (memory_write takes no date), and each search runs memory_recall. The configuration file
- * is a temporary file passed in REVERIE_CONFIG; the database path is passed in REVERIE_DB_PATH and in the config.
- * reverie answers memory_recall with structured candidates; the overlay answers with text lines, and both are read here.
+ * is a temporary file passed in `<envPrefix>CONFIG`; the database path is passed in `<envPrefix>DB_PATH` and in the config.
+ * The program answers memory_recall with structured candidates; the overlay answers with text lines, and both are read here.
  */
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,32 +14,37 @@ import { createInterface } from 'node:readline';
 import Database from 'better-sqlite3';
 import { TOP_K } from './metrics.js';
 import type { SearchProgram } from './load.js';
-import type { CompareDataset, Search, SearchHit } from './run.js';
+import type { CompareDataset, CompareEntry, Search, SearchHit, SearchRun, Stored } from './run.js';
 
 export type Availability = { ok: true } | { ok: false; reason: string };
 
 /** `default` changes only the embedding and storage settings. `no-forget` also turns off decay, forgetting and supersession. */
-export type ReverieVariant = 'default' | 'no-forget';
+export type RivalVariant = 'default' | 'no-forget';
 
-/** The command that serves the MCP tools over stdio, with the arguments and whether it runs through a shell. */
+/**
+ * The command that serves the MCP tools over stdio, with the arguments, whether it runs through a shell, and the prefix of
+ * the environment variables the database path (`<envPrefix>DB_PATH`) and the configuration (`<envPrefix>CONFIG`) are set in.
+ */
 export interface ServerCommand {
   command: string;
   args: string[];
   shell: boolean;
+  envPrefix: string;
 }
 
-/** Run without a shell, so that stopping the server stops reverie itself. */
-export const REVERIE_SERVER: ServerCommand = {
-  command: 'reverie',
-  args: ['serve'],
-  shell: false,
-};
+/**
+ * The program named on the command line, served with `serve`. It runs without a shell, so that stopping the server stops
+ * the program itself.
+ */
+export function rivalServer(command: string, envPrefix: string): ServerCommand {
+  return { command, args: ['serve'], shell: false, envPrefix };
+}
 
 /**
- * The memory subtype every entry is written with. reverie looks for conflicts only inside one subtype, so entries
+ * The memory subtype every entry is written with. The program looks for conflicts only inside one subtype, so entries
  * written with different subtypes would never replace each other.
  */
-const REVERIE_SUBTYPE = 'project';
+const RIVAL_SUBTYPE = 'project';
 /** The query of the unscored search run before the scored ones: it loads the model, and matches no fixture entry. */
 const WARM_UP_QUERY = 'qzvx wlkrj';
 /** A stopped server gets this long to exit after its input closes; only then it is killed. */
@@ -69,7 +74,7 @@ const NO_FORGET_SECTIONS = [
 ].join('\n');
 
 /** The configuration file of one variant. Only the listed sections are set; every other setting keeps its default. */
-export function configText(variant: ReverieVariant, dbFile: string): string {
+export function configText(variant: RivalVariant, dbFile: string): string {
   return [
     variant === 'no-forget' ? NO_FORGET_SECTIONS : '',
     '[embedding]',
@@ -104,10 +109,10 @@ export async function ollamaHasModel(): Promise<Availability> {
   }
 }
 
-/** reverie on PATH and Ollama with bge-m3. */
-export async function reverieAvailable(): Promise<Availability> {
-  if (!(await commandWorks(REVERIE_SERVER.command, ['help']))) {
-    return { ok: false, reason: 'reverie is not on PATH' };
+/** The program on PATH and Ollama with bge-m3. */
+export async function rivalAvailable(server: ServerCommand): Promise<Availability> {
+  if (!(await commandWorks(server.command, ['help']))) {
+    return { ok: false, reason: `\`${server.command} help\` did not succeed` };
   }
   return ollamaHasModel();
 }
@@ -135,7 +140,7 @@ export function overlayHits(text: string, titles: ReadonlySet<string>): SearchHi
 }
 
 /**
- * The structured reply of reverie: its candidates, best composite score first, at most TOP_K. A candidate's gate_b_pass is
+ * The structured reply of the program: its candidates, best composite score first, at most TOP_K. A candidate's gate_b_pass is
  * kept as gateBPass of its hit; a candidate without the field gives a hit without gateBPass, so the reply's lack of it shows.
  */
 export function structuredHits(out: Record<string, unknown>): SearchHit[] {
@@ -159,7 +164,7 @@ export function structuredHits(out: Record<string, unknown>): SearchHit[] {
     );
 }
 
-/** Hits in a reverie reply: its candidates, read from the JSON text the reply carries. Throws when the text is not JSON. */
+/** Hits in a structured reply: its candidates, read from the JSON text the reply carries. Throws when the text is not JSON. */
 export function structuredReplyHits(reply: string): number {
   return structuredHits(JSON.parse(reply) as Record<string, unknown>).length;
 }
@@ -292,16 +297,16 @@ function quoteIdentifier(identifier: string): string {
   return `"${identifier.replace(/"/g, '""')}"`;
 }
 
-/** The table that holds the memories: the one with id, content and created_at columns. */
+/** The table that holds the memories: the one with id, content, created_at and superseded_by columns. */
 function findMemoryTable(db: Database.Database): string {
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>;
   for (const { name } of tables) {
     const columns = (db.prepare(`PRAGMA table_info(${quoteIdentifier(name)})`).all() as Array<{ name: string }>).map(
       column => column.name,
     );
-    if (['id', 'content', 'created_at'].every(column => columns.includes(column))) return name;
+    if (['id', 'content', 'created_at', 'superseded_by'].every(column => columns.includes(column))) return name;
   }
-  throw new Error('the reverie database has no table with id, content and created_at columns');
+  throw new Error('the database of the program has no table with id, content, created_at and superseded_by columns');
 }
 
 /**
@@ -326,7 +331,7 @@ function assertStored(dbFile: string, id: string): void {
 
 /** The temporary database must exist with its memory table before the first write; otherwise nothing is written. */
 function assertDatabaseReady(dbFile: string): void {
-  const message = 'the temporary reverie database is missing or has no memory table';
+  const message = 'the temporary database of the program is missing or has no memory table';
   try {
     const db = new Database(dbFile, { fileMustExist: true, readonly: true });
     try {
@@ -340,15 +345,15 @@ function assertDatabaseReady(dbFile: string): void {
 }
 
 /**
- * After the writes every entry must be current: reverie replaces a memory by a later one, and a replaced memory is not
- * searched, so the library would hold fewer entries than the dataset.
+ * The memories that are still current after the writes. The program replaces a memory by a later one, and a replaced memory
+ * is not searched, so the library would hold fewer entries than the dataset.
  */
-function assertNoneReplaced(dbFile: string, entries: number): void {
+function countCurrent(dbFile: string): number {
   const db = new Database(dbFile, { fileMustExist: true, readonly: true });
   try {
     const table = quoteIdentifier(findMemoryTable(db));
     const row = db.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE superseded_by IS NULL`).get() as { n: number };
-    if (row.n !== entries) throw new Error(`reverie kept ${row.n} of ${entries} written entries`);
+    return row.n;
   } finally {
     db.close();
   }
@@ -376,16 +381,15 @@ async function writeEntries(
   env: NodeJS.ProcessEnv,
 ): Promise<void> {
   const written: Array<{ id: string; created: string }> = [];
-  // Written by day: reverie replaces a memory by the one written after it, so an older entry must be written first.
+  // Written by day: the program replaces a memory by the one written after it, so an older entry must be written first.
   const ordered = [...dataset.entries].sort((a, b) => a.created.localeCompare(b.created));
   const client = await McpStdio.start(server, env);
   try {
     assertDatabaseReady(dbFile);
     for (const entry of ordered) {
-      // The title is part of the text, as it is for OMC, which stores it in its own title field.
       const out = await client.call('memory_write', {
-        content: `${entry.title}\n${entry.body}`,
-        type: REVERIE_SUBTYPE,
+        content: storedTextOf(entry),
+        type: RIVAL_SUBTYPE,
         tags: entry.tags,
         source: 'omc-memory-compare',
       });
@@ -414,9 +418,20 @@ async function warmUp(client: McpStdio): Promise<void> {
   await client.invoke('memory_recall', { query: WARM_UP_QUERY, limit: TOP_K });
 }
 
-/** The titles of the dataset: the overlay replies are split only at these. */
+/**
+ * The text an entry is written with. The title comes first, unless the body already begins with it, so that a body which
+ * repeats its title is sent once.
+ */
+export function storedTextOf(entry: CompareEntry): string {
+  return entry.body.startsWith(entry.title) ? entry.body : `${entry.title}\n${entry.body}`;
+}
+
+/**
+ * The titles of the dataset as the overlay shows them: the first line of the text each entry was written with. The overlay
+ * replies are split only at these.
+ */
 function titlesOf(dataset: CompareDataset): Set<string> {
-  return new Set(dataset.entries.map(entry => entry.title.trim()));
+  return new Set(dataset.entries.map(entry => (storedTextOf(entry).split('\n')[0] ?? '').trim()));
 }
 
 async function recallAll(
@@ -458,14 +473,14 @@ export function cleanupOnInterrupt(cleanup: () => void): () => void {
 }
 
 /**
- * Writes the dataset into a new temporary reverie database, then runs work with the server environment of that database.
- * The temporary directory is removed afterwards.
+ * Writes the dataset into a new temporary database of the program, then runs work with the environment of that database.
+ * A no-forget run must keep every entry, so a lost entry is a failure. The temporary directory is removed afterwards.
  */
 async function withWrittenDatabase<T>(
   dataset: CompareDataset,
-  variant: ReverieVariant,
+  variant: RivalVariant,
   server: ServerCommand,
-  work: (env: NodeJS.ProcessEnv, dir: string, dbFile: string) => Promise<T>,
+  work: (env: NodeJS.ProcessEnv, dir: string, stored: Stored) => Promise<T>,
 ): Promise<T> {
   let dir: string | undefined;
   const removeDir = (): void => {
@@ -474,19 +489,25 @@ async function withWrittenDatabase<T>(
   };
   const stopOnInterrupt = cleanupOnInterrupt(removeDir);
   try {
-    dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'memory-compare-reverie-')));
-    const dbFile = join(dir, 'reverie.db');
-    const configFile = join(dir, 'reverie.toml');
+    dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'memory-compare-rival-')));
+    const dbFile = join(dir, 'memory.db');
+    const configFile = join(dir, 'memory.toml');
     writeFileSync(configFile, configText(variant, dbFile));
     const env: NodeJS.ProcessEnv = { ...process.env };
-    // The user's own REVERIE_* settings (a database path, an embedding endpoint) would override the temporary configuration.
+    // The user's own settings under the prefix (a database path, an embedding endpoint) would override the temporary ones.
     for (const key of Object.keys(env)) {
-      if (key.startsWith('REVERIE_')) delete env[key];
+      if (key.startsWith(server.envPrefix)) delete env[key];
     }
-    env.REVERIE_DB_PATH = dbFile;
-    env.REVERIE_CONFIG = configFile;
+    // A program without a shell gets the temporary directory as its home, so its default database stays there too.
+    if (!server.shell) env.HOME = env.USERPROFILE = env.XDG_CONFIG_HOME = env.XDG_DATA_HOME = dir;
+    env[`${server.envPrefix}DB_PATH`] = dbFile;
+    env[`${server.envPrefix}CONFIG`] = configFile;
     await writeEntries(dataset, dbFile, server, env);
-    return await work(env, dir, dbFile);
+    const stored: Stored = { written: dataset.entries.length, current: countCurrent(dbFile) };
+    if (variant === 'no-forget' && stored.current !== stored.written) {
+      throw new Error(`the program kept ${stored.current} of ${stored.written} written entries`);
+    }
+    return await work(env, dir, stored);
   } finally {
     stopOnInterrupt();
     removeDir();
@@ -494,33 +515,35 @@ async function withWrittenDatabase<T>(
 }
 
 /**
- * Writes every entry of the dataset into a new temporary reverie database, then runs every search in order and returns
- * the hits of each search. The temporary directory is removed afterwards.
+ * Writes every entry of the dataset into a new temporary database of the program, then runs every search in order and
+ * returns the hits of each search with the counts of what was stored. The temporary directory is removed afterwards.
  */
-export function runReverie(
+export function runRival(
   dataset: CompareDataset,
   searches: readonly Search[],
-  variant: ReverieVariant,
+  variant: RivalVariant,
   server: ServerCommand,
-): Promise<SearchHit[][]> {
-  return withWrittenDatabase(dataset, variant, server, env => recallAll(dataset, searches, server, env));
+): Promise<SearchRun> {
+  return withWrittenDatabase(dataset, variant, server, async (env, _dir, stored) => ({
+    hits: await recallAll(dataset, searches, server, env),
+    stored,
+  }));
 }
 
 /**
- * Writes a dataset into a new temporary reverie database as runReverie does, and runs work with the program that searches
- * it. The program is named after the server command; the project is the temporary directory, which reverie does not use.
+ * Writes a dataset into a new temporary database of the program as runRival does, and runs work with the program that
+ * searches it. The program is named after the server command; the project is the temporary directory, which it does not use.
  * countHits counts the hits of a reply in the reply format of the server.
  */
-export function withReverieLibrary<T>(
+export function withRivalLibrary<T>(
   dataset: CompareDataset,
-  variant: ReverieVariant,
+  variant: RivalVariant,
   server: ServerCommand,
   countHits: (reply: string) => number,
   work: (program: SearchProgram, project: string) => Promise<T>,
 ): Promise<T> {
-  return withWrittenDatabase(dataset, variant, server, (env, dir, dbFile) => {
-    assertNoneReplaced(dbFile, dataset.entries.length);
-    return withClient(server, env, async client => {
+  return withWrittenDatabase(dataset, variant, server, (env, dir) =>
+    withClient(server, env, async client => {
       await warmUp(client);
       const program: SearchProgram = {
         name: server.command,
@@ -528,6 +551,6 @@ export function withReverieLibrary<T>(
         countHits,
       };
       return work(program, dir);
-    });
-  });
+    }),
+  );
 }

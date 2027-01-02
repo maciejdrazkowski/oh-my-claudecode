@@ -29,7 +29,7 @@ export type Split = 'tune' | 'eval';
 
 /**
  * One returned text. `key` is the entry id when the text maps to one, so that phrasings of one entry merge in fuse.
- * `gateBPass` is the reverie threshold verdict of the text; absent when the reply carries none.
+ * `gateBPass` is the rival threshold verdict of the text; absent when the reply carries none.
  */
 export interface ResultItem {
   key: string;
@@ -83,7 +83,7 @@ export interface Summary {
   /** No-answer questions that returned any item. */
   falseAnswers: Ratio;
   /**
-   * No-answer questions with a returned text that the reverie threshold let through (gateBPass true). Null when any judgement
+   * No-answer questions with a returned text that the rival threshold let through (gateBPass true). Null when any judgement
    * is not decided (no gate verdict before fuse): the count is then not decided, and it is never reported as zero.
    */
   falseAnswersGated: Ratio | null;
@@ -175,7 +175,7 @@ export function leaksIn(lists: readonly (readonly ResultItem[])[], mustHide: str
 }
 
 /**
- * Whether a returned text of any list passed the reverie threshold, counted before fuse. Undefined when a returned text of
+ * Whether a returned text of any list passed the rival threshold, counted before fuse. Undefined when a returned text of
  * any list carries no gate flag, so the verdict is not decided.
  */
 export function gateBPassIn(lists: readonly (readonly ResultItem[])[]): boolean | undefined {

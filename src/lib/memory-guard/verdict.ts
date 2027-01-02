@@ -3,8 +3,8 @@
  *
  * A verdict compares the text of a new memory write with the stored memory
  * candidates. It is lexical: no model is called, so paraphrases with no shared
- * words are not found. The rules follow the conflict rules of loom
- * (Apache-2.0, docs/features/memory/conflicts-and-refusal.md); the code is OMC's own.
+ * words are not found. A write that repeats stored text adds nothing, and a write that gives a different value for a
+ * stored subject is flagged as a conflict. The code is OMC's own.
  */
 
 export type WriteKind = 'wiki' | 'note' | 'directive' | 'notepad';

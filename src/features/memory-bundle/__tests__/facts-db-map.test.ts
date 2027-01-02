@@ -2,20 +2,21 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { serializePage, titleToSlug } from '../../../hooks/wiki/storage.js';
 import type { WikiPage } from '../../../hooks/wiki/types.js';
+import { normalizedDigest } from '../imported.js';
 import {
-  type ReverieEntity,
-  type ReverieEpisode,
-  type ReverieFact,
-  type ReverieSnapshot,
+  type FactsDbEntity,
+  type FactsDbEpisode,
+  type FactsDbFact,
+  type FactsDbSnapshot,
   stableKey,
-} from '../reverie-db.js';
-import { mapReverieSnapshot, type ReverieMapping } from '../reverie-map.js';
+} from '../facts-db.js';
+import { mapFactsDbSnapshot, type FactsDbMapping } from '../facts-db-map.js';
 
 const FACT_TIME = '2026-12-30T08:00:00.000Z';
 const EPISODE_TIME = '2026-12-31T10:15:00.000Z';
 const ENTITY_TIME = '2026-12-01T00:00:00.000Z';
 
-function emptySnapshot(): ReverieSnapshot {
+function emptySnapshot(): FactsDbSnapshot {
   return {
     schemaVersion: 5,
     facts: [],
@@ -34,7 +35,7 @@ function emptySnapshot(): ReverieSnapshot {
   };
 }
 
-function fact(overrides: Partial<ReverieFact> & { id: string }): ReverieFact {
+function fact(overrides: Partial<FactsDbFact> & { id: string }): FactsDbFact {
   const { id } = overrides;
   return {
     key: `key-${id}`,
@@ -52,7 +53,7 @@ function fact(overrides: Partial<ReverieFact> & { id: string }): ReverieFact {
   };
 }
 
-function episode(overrides: Partial<ReverieEpisode> & { id: string }): ReverieEpisode {
+function episode(overrides: Partial<FactsDbEpisode> & { id: string }): FactsDbEpisode {
   const { id } = overrides;
   return {
     key: `key-${id}`,
@@ -68,7 +69,7 @@ function episode(overrides: Partial<ReverieEpisode> & { id: string }): ReverieEp
   };
 }
 
-function entity(overrides: Partial<ReverieEntity> & { id: string }): ReverieEntity {
+function entity(overrides: Partial<FactsDbEntity> & { id: string }): FactsDbEntity {
   return {
     name: 'Entity',
     entityType: 'tool',
@@ -77,21 +78,21 @@ function entity(overrides: Partial<ReverieEntity> & { id: string }): ReverieEnti
   };
 }
 
-function pageOf(mapping: ReverieMapping, id: string): WikiPage {
+function pageOf(mapping: FactsDbMapping, id: string): WikiPage {
   const page = mapping.pages.find((item) => item.frontmatter.imported_from?.id === id);
   if (page === undefined) throw new Error(`no page for ${id}`);
   return page;
 }
 
-function journalOf(mapping: ReverieMapping, key: string) {
+function journalOf(mapping: FactsDbMapping, key: string) {
   const entry = mapping.journal.find((item) => item.key === key);
   if (entry === undefined) throw new Error(`no journal entry for ${key}`);
   return entry;
 }
 
-describe('mapReverieSnapshot', () => {
+describe('mapFactsDbSnapshot', () => {
   it('maps a fact field by field and keeps the source confidence as a number', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [
         fact({
@@ -117,7 +118,7 @@ describe('mapReverieSnapshot', () => {
     expect(page.frontmatter.origin).toBe('imported');
     expect(page.frontmatter.category).toBe('reference');
     expect(page.frontmatter.imported_from).toMatchObject({
-      system: 'reverie',
+      system: 'facts-db',
       id: 'f-0001abcd',
       layer: 'fact',
       subtype: 'feedback',
@@ -144,7 +145,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('writes the episode parts as sections and leaves out empty ones', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       episodes: [
         episode({
@@ -171,7 +172,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('cuts a title after 60 characters and closes it with the id tail', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [fact({ id: 'f-0001abcd', content: 'a'.repeat(70) })],
     });
@@ -180,7 +181,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('keeps Chinese text in the title and names the page with titleToSlug', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [fact({ id: 'f-cjk00001', content: '知识库导入测试内容第一段' })],
     });
@@ -194,7 +195,7 @@ describe('mapReverieSnapshot', () => {
   it('tells apart two titles with the same first 60 characters and the same id tail by the key digest', () => {
     const content = 'Same opening words '.repeat(4);
     const head = Array.from(content).slice(0, 60).join('').trimEnd();
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [
         fact({ id: 'a-00000001', key: `${'a'.repeat(12)}1`, content }),
@@ -211,13 +212,13 @@ describe('mapReverieSnapshot', () => {
   it('names a fact page the same way whether or not another page has the same title', () => {
     const content = 'Same opening words';
     const alone = pageOf(
-      mapReverieSnapshot({
+      mapFactsDbSnapshot({
         ...emptySnapshot(),
         facts: [fact({ id: 'a-00000001', key: `${'a'.repeat(12)}1`, content })],
       }),
       'a-00000001',
     );
-    const beside = mapReverieSnapshot({
+    const beside = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [
         fact({ id: 'a-00000001', key: `${'a'.repeat(12)}1`, content }),
@@ -230,7 +231,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('gives two entities with one name and different types separate pages', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       entities: [
         entity({ id: 'n-1', name: 'Redis', entityType: 'tool' }),
@@ -249,7 +250,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('leaves out an entity without a creation time and says why', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       entities: [entity({ id: 'n-nots', name: 'Ghost', createdAt: null })],
     });
@@ -264,7 +265,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('replaces a fact by the fact that replaces it, and names loops, broken and skipped targets', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [
         fact({ id: 'f-old00001', content: 'Old rule', supersededBy: 'f-new00002' }),
@@ -313,7 +314,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('lists links that reach imported pages and keeps the weight as a number', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [
         fact({ id: 'f-aaaa0001', content: 'Alpha note' }),
@@ -369,10 +370,10 @@ describe('mapReverieSnapshot', () => {
 
   it('names an entity page the same way with or without a similar name beside it', () => {
     const alone = pageOf(
-      mapReverieSnapshot({ ...emptySnapshot(), entities: [entity({ id: 'n-1', name: 'Redis' })] }),
+      mapFactsDbSnapshot({ ...emptySnapshot(), entities: [entity({ id: 'n-1', name: 'Redis' })] }),
       'n-1',
     );
-    const beside = mapReverieSnapshot({
+    const beside = mapFactsDbSnapshot({
       ...emptySnapshot(),
       entities: [entity({ id: 'n-1', name: 'Redis' }), entity({ id: 'n-2', name: 'redis' })],
     });
@@ -385,7 +386,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('applies a chain of replacements from its oldest link, whatever the order of the names', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [
         fact({ id: 'f-aaaa0001', content: 'Zeta rule', supersededBy: 'f-bbbb0002' }),
@@ -411,7 +412,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('keeps the name of an entity without a creation time in the about of the page that mentions it', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [fact({ id: 'f-aaaa0001', content: 'Alpha note' })],
       entities: [entity({ id: 'n-nots', name: 'Ghost', createdAt: null })],
@@ -429,7 +430,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('keeps one name on a page when two entities share it, and names the entity left out', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [fact({ id: 'f-aaaa0001', content: 'Alpha note' })],
       entities: [
@@ -453,7 +454,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('names the other end and the type of each edge that is left out', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [fact({ id: 'f-bbbb0002', content: 'Beta note' })],
       edges: [
@@ -479,7 +480,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('leaves out an infinite confidence or weight and keeps the rest of the row', () => {
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [
         fact({ id: 'f-aaaa0001', content: 'Alpha note', confidence: Number.POSITIVE_INFINITY }),
@@ -516,8 +517,8 @@ describe('mapReverieSnapshot', () => {
     });
   });
 
-  it('leaves out empty tags and empty names, so the page reads back as written', () => {
-    const mapping = mapReverieSnapshot({
+  it('leaves out empty tags, and names an entity with an empty name by its id tail', () => {
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [fact({ id: 'f-aaaa0001', content: 'Alpha note', tags: ['', 'ops'] })],
       entities: [entity({ id: 'n-1', name: '   ' })],
@@ -526,7 +527,7 @@ describe('mapReverieSnapshot', () => {
 
     const page = pageOf(mapping, 'f-aaaa0001');
     expect(page.frontmatter.tags).toEqual(['ops']);
-    expect(page.frontmatter.about).toBeUndefined();
+    expect(page.frontmatter.about).toEqual(['n-1']);
   });
 
   it('passes the reader skips and notes through, with their reasons', () => {
@@ -536,7 +537,7 @@ describe('mapReverieSnapshot', () => {
       field: 'accessed_at',
       reason: 'accessed_at is not a valid date; the row is kept without it',
     };
-    const mapping = mapReverieSnapshot({
+    const mapping = mapFactsDbSnapshot({
       ...emptySnapshot(),
       skipped: [{ table: 'facts', id: 'f-bad00001', reason: 'content is missing or is not text' }],
       notes: [note],
@@ -560,7 +561,7 @@ describe('mapReverieSnapshot', () => {
   ];
   for (const [id, raw, level] of confidenceCases) {
     it(`sets the page level to ${level} and keeps the source value ${raw ?? 'absent'} in imported_from`, () => {
-      const mapping = mapReverieSnapshot({
+      const mapping = mapFactsDbSnapshot({
         ...emptySnapshot(),
         facts: [fact({ id, content: `Confidence ${id}`, confidence: raw })],
       });
@@ -571,15 +572,148 @@ describe('mapReverieSnapshot', () => {
     });
   }
 
+  it.each([
+    ['with a path with spaces', 'Refunds go to the card (plik: /home/ana/my notes/refund spec.md)', '/home/ana/my notes/refund spec.md'],
+    ['with a Windows drive path', 'Refunds go to the card (plik: C:\\Users\\Ana\\Docs (old)\\refund spec.md)', 'C:\\Users\\Ana\\Docs (old)\\refund spec.md'],
+    ['with a Windows path with slashes', 'Refunds go to the card (plik: D:/Docs/refund.md)', 'D:/Docs/refund.md'],
+    ['with a share path', 'Refunds go to the card (plik: \\\\server\\share\\refund.md)', '\\\\server\\share\\refund.md'],
+  ])('keeps the file named at the end of the text as a mirror source, %s, and the text as written', (_label, content, path) => {
+    const mapping = mapFactsDbSnapshot({ ...emptySnapshot(), facts: [fact({ id: 'f-mirr0001', content })] });
+
+    const page = pageOf(mapping, 'f-mirr0001');
+    expect(page.frontmatter.sources).toEqual([`mirror:${path}`]);
+    expect(page.content).toBe(content);
+  });
+
+  it.each([
+    ['in the middle of a sentence', 'Refunds (plik: /home/ana/refund.md) go to the card.'],
+    ['followed by another parenthesis at the end', 'Refunds (plik: /home/ana/refund.md) go to the card (see notes)'],
+    ['with a relative path', 'Refunds go to the card (plik: notes/refund.md)'],
+    ['glued to the word before it', 'Refunds go to the card(plik: /home/ana/refund.md)'],
+    ['with a padded path', 'Refunds go to the card (plik: /home/ana/refund.md )'],
+    ['with a parenthesis that never closes', 'Refunds go to the card (plik: /home/ana/refund (old.md)'],
+    ['followed by a note after a comma', 'Refunds go to the card (plik: /home/ana/refund.md, sekcja 2)'],
+    ['with a comma in its name', 'Refunds go to the card (plik: /home/ana/refund, v2.md)'],
+    ['with a comma and no space in its name', 'Refunds go to the card (plik: /home/ana/refund,v2.md)'],
+  ])('keeps a file mentioned %s as plain text, with no mirror source', (_label, content) => {
+    const mapping = mapFactsDbSnapshot({ ...emptySnapshot(), facts: [fact({ id: 'f-mirr0001', content })] });
+
+    const page = pageOf(mapping, 'f-mirr0001');
+    expect(page.frontmatter.sources).toEqual([]);
+    expect(page.content).toBe(content);
+  });
+
+  it('keeps the page digest of a mirror page so a second import finds it unchanged', () => {
+    const snapshot: FactsDbSnapshot = {
+      ...emptySnapshot(),
+      facts: [fact({ id: 'f-mirr0001', content: 'Refunds go to the card (plik: /home/ana/my notes/refund spec.md)' })],
+    };
+
+    const first = mapFactsDbSnapshot(snapshot);
+    const again = mapFactsDbSnapshot(snapshot);
+
+    expect(again.pages).toEqual(first.pages);
+    expect(again.journal).toEqual(first.journal);
+    const page = pageOf(first, 'f-mirr0001');
+    const stored = page.frontmatter.imported_from;
+    if (stored === undefined) throw new Error('no imported_from');
+    // The stored digest is the digest of the page without it, which is how a later import reads the page back.
+    const { page_digest: digest, ...importedFrom } = stored;
+    const readBack: WikiPage = { ...page, frontmatter: { ...page.frontmatter, imported_from: importedFrom } };
+    expect(normalizedDigest(serializePage(readBack))).toBe(digest);
+  });
+
+  it('names a mention of an entity with no name by the tail of its id, as its page is titled', () => {
+    const mapping = mapFactsDbSnapshot({
+      ...emptySnapshot(),
+      facts: [fact({ id: 'f-aaaa0001', content: 'Alpha note' })],
+      entities: [entity({ id: 'n-0badbeef', name: '  ' })],
+      mentions: [{ memoryId: 'f-aaaa0001', entityId: 'n-0badbeef', role: null }],
+    });
+
+    expect(pageOf(mapping, 'f-aaaa0001').frontmatter.about).toEqual(['0badbeef']);
+    expect(pageOf(mapping, 'n-0badbeef').frontmatter.title).toBe('0badbeef');
+  });
+
+  it('keeps a link of a kind outside the link rules in imported_from.edges and in the links to map', () => {
+    const mapping = mapFactsDbSnapshot({
+      ...emptySnapshot(),
+      facts: [fact({ id: 'f-aaaa0001', content: 'Alpha note' }), fact({ id: 'f-bbbb0002', content: 'Beta note' })],
+      edges: [
+        { srcId: 'f-aaaa0001', dstId: 'f-bbbb0002', edgeType: 'RELATED_TO', weight: null, createdAt: null },
+        { srcId: 'f-aaaa0001', dstId: 'f-bbbb0002', edgeType: 'is part of', weight: null, createdAt: null },
+      ],
+    });
+
+    const alpha = pageOf(mapping, 'f-aaaa0001');
+    const beta = pageOf(mapping, 'f-bbbb0002');
+    expect(alpha.frontmatter.imported_from?.edges).toHaveLength(2);
+    expect(alpha.frontmatter.imported_from?.edges).toEqual(
+      expect.arrayContaining([
+        { to: 'f-bbbb0002', type: 'RELATED_TO' },
+        { to: 'f-bbbb0002', type: 'is part of' },
+      ]),
+    );
+    expect(mapping.links).toHaveLength(2);
+    expect(mapping.links).toEqual(
+      expect.arrayContaining([
+        { from: alpha.filename, to: beta.filename, type: 'RELATED_TO' },
+        { from: alpha.filename, to: beta.filename, type: 'is part of' },
+      ]),
+    );
+    expect(mapping.omitted.some((item) => item.table === 'memory_edges')).toBe(false);
+  });
+
+  it('keeps a link from an entry to an entity in imported_from.edges, its name in about and its link to the entity page', () => {
+    const mapping = mapFactsDbSnapshot({
+      ...emptySnapshot(),
+      facts: [fact({ id: 'f-aaaa0001', content: 'Alpha note' })],
+      entities: [entity({ id: 'n-0badbeef', name: 'Redis' })],
+      mentions: [{ memoryId: 'f-aaaa0001', entityId: 'n-0badbeef', role: null }],
+      edges: [{ srcId: 'f-aaaa0001', dstId: 'n-0badbeef', edgeType: 'uses', weight: null, createdAt: null }],
+    });
+
+    const alpha = pageOf(mapping, 'f-aaaa0001');
+    expect(alpha.frontmatter.about).toEqual(['Redis']);
+    expect(alpha.frontmatter.imported_from?.edges).toEqual([{ to: 'n-0badbeef', type: 'uses' }]);
+    expect(mapping.links).toEqual([{ from: alpha.filename, to: pageOf(mapping, 'n-0badbeef').filename, type: 'uses' }]);
+  });
+
+  it('keeps a fact-episode link in imported_from.edges and its link to the episode page', () => {
+    const mapping = mapFactsDbSnapshot({
+      ...emptySnapshot(),
+      facts: [fact({ id: 'f-aaaa0001', content: 'Alpha note' })],
+      episodes: [episode({ id: 'e-eeee0005', situation: 'Deploy broke' })],
+      legacyLinks: [{ factId: 'f-aaaa0001', episodeId: 'e-eeee0005', linkType: 'evidence' }],
+    });
+
+    const alpha = pageOf(mapping, 'f-aaaa0001');
+    expect(alpha.frontmatter.imported_from?.edges).toEqual([{ to: 'e-eeee0005', type: 'evidence' }]);
+    expect(mapping.links).toEqual([{ from: alpha.filename, to: pageOf(mapping, 'e-eeee0005').filename, type: 'evidence' }]);
+  });
+
+  it('keeps an edge whose other end has no page in imported_from.edges, with no link', () => {
+    const mapping = mapFactsDbSnapshot({
+      ...emptySnapshot(),
+      facts: [fact({ id: 'f-aaaa0001', content: 'Alpha note' })],
+      edges: [{ srcId: 'f-aaaa0001', dstId: 'f-gone0002', edgeType: 'RELATED_TO', weight: 0.4, createdAt: null }],
+    });
+
+    expect(pageOf(mapping, 'f-aaaa0001').frontmatter.imported_from?.edges).toEqual([
+      { to: 'f-gone0002', type: 'RELATED_TO', weight: 0.4 },
+    ]);
+    expect(mapping.links).toEqual([]);
+  });
+
   it('changes the source digest with a link and not with an access time', () => {
     const base = fact({ id: 'f-aaaa0001', content: 'Alpha note', accessedAt: '2027-01-01T09:00:00.000Z' });
     const beta = fact({ id: 'f-bbbb0002', content: 'Beta note' });
-    const before = mapReverieSnapshot({ ...emptySnapshot(), facts: [base] });
-    const accessed = mapReverieSnapshot({
+    const before = mapFactsDbSnapshot({ ...emptySnapshot(), facts: [base] });
+    const accessed = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [{ ...base, accessedAt: '2027-01-02T09:00:00.000Z' }],
     });
-    const linked = mapReverieSnapshot({
+    const linked = mapFactsDbSnapshot({
       ...emptySnapshot(),
       facts: [base, beta],
       edges: [{ srcId: 'f-aaaa0001', dstId: 'f-bbbb0002', edgeType: 'related', weight: 0.5, createdAt: null }],
@@ -591,7 +725,7 @@ describe('mapReverieSnapshot', () => {
   });
 
   it('gives the same page bytes for two runs, a reversed input and a different clock', () => {
-    const full: ReverieSnapshot = {
+    const full: FactsDbSnapshot = {
       ...emptySnapshot(),
       facts: [
         fact({
@@ -634,7 +768,7 @@ describe('mapReverieSnapshot', () => {
       skipped: [{ table: 'facts', id: 'f-bad00001', reason: 'content is missing or is not text' }],
       notes: [{ table: 'facts', id: 'f-cccc0003', field: 'accessed_at', reason: 'not a valid date' }],
     };
-    const reversed: ReverieSnapshot = {
+    const reversed: FactsDbSnapshot = {
       ...full,
       facts: [...full.facts].reverse(),
       episodes: [...full.episodes].reverse(),
@@ -647,7 +781,7 @@ describe('mapReverieSnapshot', () => {
       notes: [...full.notes].reverse(),
     };
 
-    const render = (mapping: ReverieMapping): string =>
+    const render = (mapping: FactsDbMapping): string =>
       JSON.stringify({
         pages: mapping.pages.map((page) => serializePage(page)),
         replacements: mapping.replacements,
@@ -657,9 +791,9 @@ describe('mapReverieSnapshot', () => {
         notes: mapping.notes,
       });
 
-    const first = mapReverieSnapshot(full);
-    const again = mapReverieSnapshot(full);
-    const flipped = mapReverieSnapshot(reversed);
+    const first = mapFactsDbSnapshot(full);
+    const again = mapFactsDbSnapshot(full);
+    const flipped = mapFactsDbSnapshot(reversed);
     expect(render(again)).toBe(render(first));
     expect(flipped.pages.map((page) => serializePage(page))).toEqual(first.pages.map((page) => serializePage(page)));
     expect(render(flipped)).toBe(render(first));
@@ -667,7 +801,7 @@ describe('mapReverieSnapshot', () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2030-06-01T12:00:00.000Z'));
-      expect(render(mapReverieSnapshot(full))).toBe(render(first));
+      expect(render(mapFactsDbSnapshot(full))).toBe(render(first));
     } finally {
       vi.useRealTimers();
     }
