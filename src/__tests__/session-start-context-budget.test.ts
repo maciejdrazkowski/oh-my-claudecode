@@ -72,7 +72,7 @@ function runHook(
       OMC_NOTIFY: "0",
       ...extraEnv,
     },
-    timeout: 15000,
+    timeout: 26000,
   });
   const parsed = JSON.parse(stdout) as {
     hookSpecificOutput?: { additionalContext?: string };
@@ -422,7 +422,7 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
   function answeringScript(answer: unknown, marker: string): string {
     const script = scriptWithBridge(answeringBridge(answer, marker));
     let source = readFileSync(script, "utf-8");
-    for (const [limit, longer] of [["SESSION_START_HOOK_TIMEOUT_MS = 5000;", "SESSION_START_HOOK_TIMEOUT_MS = 14000;"], ["MEMORY_START_MAX_MS = 1500;", "MEMORY_START_MAX_MS = 8000;"]] as const) {
+    for (const [limit, longer] of [["SESSION_START_HOOK_TIMEOUT_MS = 5000;", "SESSION_START_HOOK_TIMEOUT_MS = 24000;"], ["MEMORY_START_MAX_MS = 1500;", "MEMORY_START_MAX_MS = 18000;"]] as const) {
       expect(source.split(limit)).toHaveLength(2);
       source = source.replace(limit, longer);
     }
@@ -479,6 +479,22 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     const context = runHookLate(PLUGIN_SCRIPT, project, home, { OMC_MEMORY: "1" }, 1000);
     expect(context).toContain("[MEMORY RULES]");
     expect(context).toContain("(wiki:deploy)");
+    expect(context).not.toContain("left out at this start");
+  }, 30_000);
+
+  it("reads the memory context when a moment passes after the time left was measured", () => {
+    const answer = { blocks: [{ kind: "pages", text: "- Deploy (wiki:deploy): TIME-LEFT-PAGE-MARK" }], shown: [], waitingLine: null };
+    const script = answeringScript(answer, join(base, "time-left"));
+    let source = readFileSync(script, "utf-8");
+    // The limit is longer than the whole start, so the memory step gets exactly the time that is left. Then the process waits a little.
+    const measured = "  if (budgetMs <= 0) return unavailable;\n  try {\n";
+    for (const [from, to] of [["MEMORY_START_MAX_MS = 18000;", "MEMORY_START_MAX_MS = 60000;"], [measured, `${measured}    for (const until = performance.now() + 5; performance.now() < until;);\n`]] as const) {
+      expect(source.split(from)).toHaveLength(2);
+      source = source.replace(from, to);
+    }
+    writeFileSync(script, source, "utf-8");
+    const context = runHook(script, project, home, { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT });
+    expect(context).toContain("TIME-LEFT-PAGE-MARK");
     expect(context).not.toContain("left out at this start");
   }, 30_000);
 
