@@ -85,12 +85,28 @@ export function workspaceIdentifier(workspaceRoot) {
 // into a thrown error (#4033, mirrors the src/lib/worktree-paths.ts fix).
 function gitEnv() { return { ...process.env, LC_ALL: 'C' }; }
 
+// The common git directory of a checkout, absolute, as gitCommonDirOf in src/lib/worktree-paths.ts gives it: git's own absolute form,
+// or for git before 2.31 (no --path-format) the plain path resolved against the checkout.
+function gitCommonDirOf(checkout) {
+  const absolute = gitOutputOf(checkout, ['rev-parse', '--path-format=absolute', '--git-common-dir'])?.trim();
+  if (absolute && !absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
+  const plain = gitOutputOf(checkout, ['rev-parse', '--git-common-dir'])?.trim();
+  if (!plain || plain.includes('\n')) return null;
+  return resolve(checkout, plain);
+}
+
 // The primary root of the repository `root` belongs to, as getProjectIdentifier picks it: the parent of a common .git directory
-// (a linked worktree's primary checkout), else `root` itself (a submodule's git directory, a bare repository).
+// (a linked worktree's primary checkout), else the canonical git root (a submodule's git directory, a bare repository). Outside git it is `root`.
 function primaryGitRoot(root) {
-  const commonDir = gitOutputOf(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'])?.trim();
-  if (commonDir && basename(commonDir) === '.git' && !commonDir.includes(`${sep}.git${sep}modules`)) return dirname(commonDir);
-  return root;
+  const gitRoot = nativeRealpath(root);
+  const gitDir = gitCommonDirOf(gitRoot);
+  let commonDir = null;
+  if (gitDir !== null) {
+    try { commonDir = realpathSync(gitDir).replace(/\\/g, '/'); } catch { commonDir = null; }
+  }
+  if (commonDir === null) return root;
+  if (basename(commonDir) === '.git' && !commonDir.includes('/.git/modules/')) return dirname(commonDir);
+  return gitRoot.replace(/\\/g, '/');
 }
 
 /**
