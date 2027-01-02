@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { integrityStateDir, readBaseline, storeBaseline, verifyHookIntegrity } from '../../../scripts/lib/hook-integrity.mjs';
+import { MEMORY_WRITE_RULE } from '../../../scripts/lib/memory-write-rule.mjs';
 import { captureAsk, captureWish } from '../../../scripts/lib/wishlist.mjs';
 
 const originalClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
@@ -265,6 +266,15 @@ describe('install() standalone hook reconciliation', () => {
         readFileSync(join(process.cwd(), 'scripts', 'lib', filename)),
       );
     }
+  });
+
+  it('installs the remember skill with the one memory write rule when the plugin is not installed', async () => {
+    const { install } = await loadInstaller();
+    const result = install({ force: true, skipClaudeCheck: true, noPlugin: true });
+
+    expect(result.success).toBe(true);
+    expect(result.installedSkills).toContain('remember/SKILL.md');
+    expect(readFileSync(join(testClaudeDir, 'skills', 'remember', 'SKILL.md'), 'utf-8')).toContain(MEMORY_WRITE_RULE);
   });
 
   it('lists the same helper files as the installer constant, so a later edit of either one fails here', async () => {

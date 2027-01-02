@@ -72,7 +72,7 @@ function importedPage(filename: string, content: string, imported: WikiImportedF
 
 // The source record of an imported page. Its digests are fixed test values.
 const IMPORTED_FROM = {
-  system: 'reverie',
+  system: 'facts-db',
   id: 'rev-0001',
   layer: 'l2',
   confidence: 0.82,

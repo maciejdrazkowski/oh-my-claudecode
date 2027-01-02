@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { processPreCompact, PreCompactInput } from "../pre-compact.js";
-import { CustomNote, ProjectMemory } from "../types.js";
+import { CustomNote, ProjectMemory, UserDirective } from "../types.js";
 import { SCHEMA_VERSION } from "../constants.js";
 
 vi.mock("../../rules-injector/finder.js", () => ({
@@ -237,5 +237,110 @@ describe("Project Memory PreCompact Handler with moved notes", () => {
     const result = await processPreCompact(baseInput);
 
     expect(result.systemMessage).toContain(MOVED_TEXT);
+  });
+});
+
+describe("Project Memory PreCompact Handler under OMC_MEMORY=1", () => {
+  const RULE_TEXT = "RULE-MARK keep the scope narrow";
+  const MANUAL_TEXT = "MANUAL-MARK note written by a person";
+  const AUTOMATIC_TEXT = "AUTOMATIC-MARK learned env note";
+  const CLOSING = "**IMPORTANT:**";
+  let savedMemorySwitch: string | undefined;
+  let memoryDir: string;
+
+  const ruleDirective = (): UserDirective => ({
+    timestamp: Date.now(),
+    directive: RULE_TEXT,
+    context: "",
+    source: "explicit",
+    priority: "high",
+  });
+
+  const manualNote = (): CustomNote => ({
+    timestamp: Date.now(),
+    source: "manual",
+    category: "env",
+    content: MANUAL_TEXT,
+  });
+
+  const automaticNote = (): CustomNote => ({
+    timestamp: Date.now(),
+    source: "learned",
+    category: "env",
+    content: AUTOMATIC_TEXT,
+  });
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    savedMemorySwitch = process.env.OMC_MEMORY;
+    process.env.OMC_MEMORY = "1";
+    mockedFindProjectRoot.mockReturnValue("/test");
+    // A real directory outside git: under OMC_MEMORY=1 the hook resolves it as a project of its own.
+    memoryDir = realpathSync.native(mkdtempSync(join(tmpdir(), "precompact-memory-")));
+  });
+
+  afterEach(() => {
+    if (savedMemorySwitch === undefined) delete process.env.OMC_MEMORY;
+    else process.env.OMC_MEMORY = savedMemorySwitch;
+    rmSync(memoryDir, { recursive: true, force: true });
+  });
+
+  it("leaves out the directives and the manual notes, and keeps the environment and the automatic notes", async () => {
+    mockedLoadProjectMemory.mockResolvedValue(
+      createBaseMemory({
+        techStack: {
+          languages: [
+            { name: "TypeScript", version: null, confidence: "high", markers: ["tsconfig.json"] },
+          ],
+          frameworks: [],
+          packageManager: null,
+          runtime: null,
+        },
+        userDirectives: [ruleDirective()],
+        customNotes: [manualNote(), automaticNote()],
+      }),
+    );
+
+    const result = await processPreCompact({ ...baseInput, cwd: memoryDir });
+
+    expect(result.systemMessage).toContain("[Project Environment]");
+    expect(result.systemMessage).toContain(AUTOMATIC_TEXT);
+    expect(result.systemMessage).not.toContain(RULE_TEXT);
+    expect(result.systemMessage).not.toContain(MANUAL_TEXT);
+    expect(result.systemMessage).not.toContain("[Directives]");
+  });
+
+  it("leaves out the closing paragraph about directives", async () => {
+    mockedLoadProjectMemory.mockResolvedValue(
+      createBaseMemory({ customNotes: [automaticNote()] }),
+    );
+
+    const result = await processPreCompact({ ...baseInput, cwd: memoryDir });
+
+    expect(result.systemMessage).toContain(AUTOMATIC_TEXT);
+    expect(result.systemMessage).not.toContain(CLOSING);
+  });
+
+  it("sends nothing when the only thing left is a directive", async () => {
+    mockedLoadProjectMemory.mockResolvedValue(
+      createBaseMemory({ userDirectives: [ruleDirective()], customNotes: [manualNote()] }),
+    );
+
+    const result = await processPreCompact({ ...baseInput, cwd: memoryDir });
+
+    expect(result.continue).toBe(true);
+    expect(result.systemMessage).toBeUndefined();
+  });
+
+  it("keeps the directives and the closing paragraph without the memory switch", async () => {
+    delete process.env.OMC_MEMORY;
+    mockedLoadProjectMemory.mockResolvedValue(
+      createBaseMemory({ userDirectives: [ruleDirective()] }),
+    );
+
+    const result = await processPreCompact(baseInput);
+
+    expect(result.systemMessage).toContain(RULE_TEXT);
+    expect(result.systemMessage).toContain(CLOSING);
   });
 });

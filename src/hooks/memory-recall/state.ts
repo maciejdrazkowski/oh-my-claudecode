@@ -81,7 +81,7 @@ export function writeState(root: string | null, sessionId: string, state: Recall
  * A record marked `after-compact` stays in the window through this one compaction when no prompt has run since the start that wrote it.
  * Every record loses the mark.
  */
-export function expireDedupe(root: string, sessionId: string): void {
+export function expireDedupe(root: string | null, sessionId: string): void {
   if (!existsSync(statePaths(root, sessionId).effectiveRead)) return;
   const state = readState(root, sessionId);
   const expire = (records: Record<string, InjectedRecord>): Record<string, InjectedRecord> =>

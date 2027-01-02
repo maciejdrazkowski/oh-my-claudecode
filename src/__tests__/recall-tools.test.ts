@@ -61,7 +61,7 @@ vi.mock('../features/memory/source-presence.js', async (importOriginal) => {
 });
 
 const REPLY_MAX_BYTES = 3000;
-const SWITCHES = ['OMC_RECALL_SEARCH', 'OMC_DISABLE_TOOLS', 'OMC_MEMORY', 'OMC_MEMORY_INDEX', 'OMC_TEST_SQLITE_NO_FTS5', 'OMC_OFF_RECORD', 'OMC_JEV_LOG_DIR', 'OMC_AUTO_MEMORY', 'OMC_STATE_DIR', 'CLAUDE_CONFIG_DIR'] as const;
+const SWITCHES = ['OMC_RECALL_SEARCH', 'OMC_DISABLE_TOOLS', 'OMC_MEMORY', 'OMC_MEMORY_INDEX', 'OMC_TEST_SQLITE_NO_FTS5', 'OMC_OFF_RECORD', 'OMC_JEV_LOG_DIR', 'OMC_AUTO_MEMORY', 'OMC_STATE_DIR', 'CLAUDE_CONFIG_DIR', 'OMC_MEMORY_WEIGHT_STATED', 'OMC_MEMORY_WEIGHT_IMPORTED'] as const;
 const FAKE_TOKEN = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789';
 const ON = { OMC_RECALL_SEARCH: '1' };
 const QUERY = 'blue green deploy';
@@ -1121,6 +1121,30 @@ describe('recall_search: other phrasings and the type and tag filter under OMC_M
       answeredBy({ '蓝绿部署': [line(3, '蓝绿部署 rollout on the API.')] }),
     );
     expect(result.hits.map((hit) => hit.text)).toEqual(['蓝绿部署 rollout on the API.']);
+  });
+
+  it('finds an entry by a Japanese phrasing in katakana', async () => {
+    const result = await search(
+      { query: 'blue green deploy', phrasings: ['ブルーグリーンデプロイ'] },
+      answeredBy({ 'ブルーグリーンデプロイ': [line(7, 'ブルーグリーンデプロイは本番で使う。')] }),
+    );
+    expect(result.hits.map((hit) => hit.text)).toEqual(['ブルーグリーンデプロイは本番で使う。']);
+  });
+
+  it('finds an entry by a Japanese phrasing that mixes kanji and kana', async () => {
+    const result = await search(
+      { query: 'blue green deploy', phrasings: ['本番へのデプロイ'] },
+      answeredBy({ '本番へのデプロイ': [line(8, '本番へのデプロイは金曜日に行う。')] }),
+    );
+    expect(result.hits.map((hit) => hit.text)).toEqual(['本番へのデプロイは金曜日に行う。']);
+  });
+
+  it('finds an entry by a Korean phrasing with spaces between its words', async () => {
+    const result = await search(
+      { query: 'blue green deploy', phrasings: ['블루 그린 배포'] },
+      answeredBy({ '블루 그린 배포': [line(9, '블루 그린 배포 절차는 3월에 정해졌다.')] }),
+    );
+    expect(result.hits.map((hit) => hit.text)).toEqual(['블루 그린 배포 절차는 3월에 정해졌다.']);
   });
 
   it('finds an entry by a Cyrillic phrasing next to a Latin query', async () => {
@@ -2250,6 +2274,53 @@ describe('recall_search: memory groups under OMC_MEMORY=1', () => {
   });
 });
 
+describe('recall_search: the weight of a page marked imported under OMC_MEMORY=1', () => {
+  let savedOmcHome: string | undefined;
+
+  beforeEach(() => {
+    savedOmcHome = process.env.OMC_HOME;
+    process.env.OMC_HOME = join(tempRoot, 'omc-home');
+    process.env.OMC_MEMORY = '1';
+    process.env.OMC_MEMORY_WEIGHT_STATED = '1';
+    process.env.OMC_MEMORY_WEIGHT_IMPORTED = '0.5';
+  });
+
+  afterEach(() => {
+    if (savedOmcHome === undefined) delete process.env.OMC_HOME;
+    else process.env.OMC_HOME = savedOmcHome;
+  });
+
+  /** Sets the tags of the one deploy page of the project, in the file the wiki reads. */
+  function retag(tags: string[]): void {
+    const name = readdirSync(getWikiDir(root)).find((entry) => entry.includes('deploy'));
+    if (name === undefined) throw new Error('the deploy page is not in the wiki');
+    const file = join(getWikiDir(root), name);
+    const stored = readPageFile(file, name);
+    if (stored === null) throw new Error('the deploy page does not parse');
+    writeFileSync(file, serializePage({ ...stored, frontmatter: { ...stored.frontmatter, tags } }));
+  }
+
+  /** The score of the deploy page in a wiki search for the query. */
+  async function scoreOfDeployPage(): Promise<number> {
+    const { recallSearch } = await recall();
+    const result = await recallSearch({ query: QUERY, scopes: ['wiki'], workingDirectory: root });
+    const hit = result.hits.find((item) => item.text.includes('Deploy with blue green rollout'));
+    if (hit === undefined) throw new Error('the deploy page is not a hit');
+    return hit.score;
+  }
+
+  it('scores a page whose only mark is the imported tag at the import weight', async () => {
+    await wikiAddTool.handler({ title: 'deploy', content: 'Deploy with blue green rollout.', workingDirectory: root });
+    retag([]);
+    const owner = await scoreOfDeployPage();
+    retag(['imported']);
+    const imported = await scoreOfDeployPage();
+
+    expect(owner).toBeGreaterThan(0);
+    expect(imported).toBeCloseTo(owner * 0.5, 6);
+  });
+});
+
 describe('recall_search: a page whose mirrored file is missing under OMC_MEMORY=1', () => {
   const QUERY_REFUND = 'refunds card';
   // Removing read access is not possible as root, and Windows has no read bit to remove.
@@ -2311,6 +2382,17 @@ describe('recall_search: a page whose mirrored file is missing under OMC_MEMORY=
     expect(back.notices.join('\n')).not.toContain('left out');
     expect(readFileSync(page, 'utf-8')).toBe(pageBefore);
     expect(readFileSync(file, 'utf-8')).toBe('Refunds go to the card.');
+  });
+
+  it('keeps an entry whose mirror state is unknown, and counts nothing as left out, on every platform', async () => {
+    mirroredEntry('rule');
+    vi.mocked(mirrorPresence).mockClear();
+    vi.mocked(mirrorPresence).mockImplementationOnce(() => ({ state: 'unknown', reason: 'cannot read the file (EACCES)' }));
+
+    const result = await search();
+    expect(result.hits.map((hit) => hit.text).join('\n')).toContain('Refund rule');
+    expect(result.notices.join('\n')).not.toContain('left out');
+    expect(vi.mocked(mirrorPresence)).toHaveBeenCalledTimes(1);
   });
 
   it.skipIf(!canLoseReadAccess)('keeps an entry whose mirrored file cannot be read', async () => {
@@ -2616,6 +2698,15 @@ describe('recall_search: whole entries and refs under OMC_MEMORY=1', () => {
     expect(text).toContain(short.text);
     expect(text).toContain('[truncated; full text: memory_entry show id=project:long]');
     expect(text).not.toMatch(/\p{Surrogate}|\uFFFD/u);
+  });
+
+  it('ends a cut wiki page with the exact English notice as its last line, and the notice names the ref the hit carries', async () => {
+    const { formatRecall } = await recall();
+    const text = formatRecall(QUERY_PORT, { ...noResults, hits: [hit('project:long', 'w'.repeat(40_000))] });
+
+    expect(text.endsWith('\n[truncated; full text: memory_entry show id=project:long]')).toBe(true);
+    expect(text.split('\n')).toContain('[truncated; full text: memory_entry show id=project:long]');
+    expect(bytes(text)).toBeLessThanOrEqual(16000);
   });
 
   it('ends a cut shared-memory or notepad hit with [truncated] alone, and a cut wiki page with the way to open it', async () => {

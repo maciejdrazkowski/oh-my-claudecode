@@ -1,7 +1,7 @@
 import { canonical, type PageState } from '../../hooks/wiki/lifecycle.js';
 
 /**
- * The state of a library page as the reverie import decides it: from the database entry, the page as it is now, the reverie id the
+ * The state of a library page as the facts database import decides it: from the database entry, the page as it is now, the facts database id the
  * page replaces, the state the import last gave the page, and whether the import changed its text.
  */
 
@@ -16,7 +16,7 @@ export interface StateInput {
   source: SourceState;
   /** The state of the page now; null when its lifecycle value is unknown. */
   page: PageState | null;
-  /** The reverie id of the page that `page.by` names, or null. */
+  /** The facts database id of the page that `page.by` names, or null. */
   pointedId: string | null;
   /** The state the import itself last gave the page. */
   base: PageState;

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { overlayHits, structuredHits } from './adapter-reverie.js';
+import { overlayHits, structuredHits } from './adapter-rival.js';
 import { type CompareKind, type Judgement, type ResultItem, type Split, summarize } from './metrics.js';
 import { questionsSha256 } from './phrasings.js';
 import {
@@ -19,6 +19,7 @@ import {
   type NamedDataset,
   type Participant,
   type ParticipantOutcome,
+  parseArgs,
   participantReports,
   type Phrasings,
   parsePhrasings,
@@ -370,7 +371,10 @@ function fakeParticipant(name: string, reply: string, timingFails = false, hits 
     name,
     omc: name.startsWith('omc'),
     available: async () => ({ ok: true }),
-    run: async (_dataset, searches) => searches.map(() => [{ text: reply }]),
+    run: async (_dataset, searches) => ({
+      hits: searches.map(() => [{ text: reply }]),
+      stored: { written: 1, current: 1 },
+    }),
     withLibrary: async (_library, work) => {
       if (timingFails) throw new Error('the clock was not started');
       return work(program, 'project');
@@ -412,13 +416,18 @@ describe('measure', () => {
     expect(outcome.search?.reason).toBeNull();
   });
 
+  it('keeps the stored counts of each set', async () => {
+    const outcome = await measure(fakeParticipant('omc-w', 'text'), [ONE_QUESTION], library, new Map());
+    expect(outcome.stored?.get('pl')).toEqual({ written: 1, current: 1 });
+  });
+
   it('searches the public sets with their phrasings, and the private set with its own texts only', async () => {
     const seen: Record<string, string[]> = {};
     const participant: Participant = {
       ...fakeParticipant('omc-w', ''),
       run: async (dataset, searches) => {
         seen[dataset.language] = searches.map(search => search.text);
-        return searches.map(() => []);
+        return { hits: searches.map(() => []), stored: { written: 0, current: 0 } };
       },
     };
     const privateSet: NamedDataset = {
@@ -536,12 +545,12 @@ describe('parsePhrasings', () => {
 
 describe('participantReports', () => {
   /**
-   * reverie-default answers one of its two eval questions; reverie-no-forget answers neither; OMC answers both and has one
-   * tune question more. The best rival of OMC is reverie-default, by MRR@8 on the combined eval set.
+   * rival-default answers one of its two eval questions; rival-no-forget answers neither; OMC answers both and has one
+   * tune question more. The best rival of OMC is rival-default, by MRR@8 on the combined eval set.
    */
   const outcomes: ParticipantOutcome[] = [
     {
-      name: 'reverie-default',
+      name: 'rival-default',
       omc: false,
       status: 'ran',
       sets: new Map([
@@ -552,7 +561,7 @@ describe('participantReports', () => {
       ]),
     },
     {
-      name: 'reverie-no-forget',
+      name: 'rival-no-forget',
       omc: false,
       status: 'ran',
       sets: new Map([
@@ -587,8 +596,8 @@ describe('participantReports', () => {
   });
 
   it('compares each participant with every program outside OMC that ran, and with no failed one', () => {
-    expect(Object.keys(reports['omc-w']?.rivals ?? {})).toEqual(['reverie-default', 'reverie-no-forget']);
-    expect(Object.keys(reports['reverie-default']?.rivals ?? {})).toEqual(['reverie-no-forget']);
+    expect(Object.keys(reports['omc-w']?.rivals ?? {})).toEqual(['rival-default', 'rival-no-forget']);
+    expect(Object.keys(reports['rival-default']?.rivals ?? {})).toEqual(['rival-no-forget']);
   });
 
   it('scores the eval split only, per set', () => {
@@ -597,8 +606,8 @@ describe('participantReports', () => {
   });
 
   it('computes the net gain and the paired difference against each rival', () => {
-    // OMC answers both questions, reverie-default one: a gain of 1 on hit@3 and on hit@8.
-    const against = reports['omc-w']?.rivals?.['reverie-default'];
+    // OMC answers both questions, rival-default one: a gain of 1 on hit@3 and on hit@8.
+    const against = reports['omc-w']?.rivals?.['rival-default'];
     expect(against?.netByLanguage).toEqual({ pl: { hit3: 1, hit8: 1 } });
     expect(against?.combinedNet).toEqual({ hit3: 1, hit8: 1 });
     // Two scenarios: q001 gives the rival a gap of 0, q002 a gap of 1. Each counts once.
@@ -608,7 +617,7 @@ describe('participantReports', () => {
 
   it('reports no private numbers without a private set', () => {
     expect(reports['omc-w']?.privateSet).toBeNull();
-    expect(reports['omc-w']?.rivals?.['reverie-default']?.privateNet).toBeNull();
+    expect(reports['omc-w']?.rivals?.['rival-default']?.privateNet).toBeNull();
   });
 
   it('keeps the text and the answers out of the report', () => {
@@ -617,7 +626,7 @@ describe('participantReports', () => {
 });
 
 describe('participantReports net gain by language', () => {
-  // reverie-default answers the pl question at rank 5 and the eval-pl question at rank 1; OMC-W answers none of them.
+  // rival-default answers the pl question at rank 5 and the eval-pl question at rank 1; OMC-W answers none of them.
   const RANK_FIVE = ['one', 'two', 'three', 'four', 'SECRET-ANSWER'];
   const outcomes: ParticipantOutcome[] = [
     {
@@ -630,7 +639,7 @@ describe('participantReports net gain by language', () => {
       ]),
     },
     {
-      name: 'reverie-default',
+      name: 'rival-default',
       omc: false,
       status: 'ran',
       sets: new Map([
@@ -643,12 +652,12 @@ describe('participantReports net gain by language', () => {
 
   it('counts the public set and the eval set of a language together', () => {
     // hit@3: one gain (the eval-pl question); hit@8: two gains, the rank-5 question among them.
-    expect(reports['omc-w']?.rivals?.['reverie-default']?.netByLanguage).toEqual({ pl: { hit3: 1, hit8: 2 } });
+    expect(reports['omc-w']?.rivals?.['rival-default']?.netByLanguage).toEqual({ pl: { hit3: 1, hit8: 2 } });
   });
 
   it('leaves the eval set out of the combined figures, which are the memory-compare sets only', () => {
     // Only the pl question counts: no gain at hit@3, and the rank-5 question is the one gain at hit@8.
-    expect(reports['omc-w']?.rivals?.['reverie-default']?.combinedNet).toEqual({ hit3: 0, hit8: 1 });
+    expect(reports['omc-w']?.rivals?.['rival-default']?.combinedNet).toEqual({ hit3: 0, hit8: 1 });
     expect(reports['omc-w']?.combinedEval?.queries).toBe(1);
   });
 });
@@ -671,8 +680,8 @@ describe('participantReports leaks and rivals', () => {
         ],
       ]),
     },
-    { name: 'reverie-default', omc: false, status: 'ran', sets: new Map([['pl', [judgement('eval', 'SECRET-ANSWER', MISS)]]]) },
-    { name: 'reverie-no-forget', omc: false, status: 'ran', sets: new Map([['pl', [judgement('eval', 'SECRET-ANSWER', HIT)]]]) },
+    { name: 'rival-default', omc: false, status: 'ran', sets: new Map([['pl', [judgement('eval', 'SECRET-ANSWER', MISS)]]]) },
+    { name: 'rival-no-forget', omc: false, status: 'ran', sets: new Map([['pl', [judgement('eval', 'SECRET-ANSWER', HIT)]]]) },
   ];
   const reports = participantReports(outcomes, ['pl']);
 
@@ -681,13 +690,13 @@ describe('participantReports leaks and rivals', () => {
   });
 
   it('compares OMC with each rival, not with the best one only', () => {
-    expect(Object.keys(reports['omc-w']?.rivals ?? {})).toEqual(['reverie-default', 'reverie-no-forget']);
+    expect(Object.keys(reports['omc-w']?.rivals ?? {})).toEqual(['rival-default', 'rival-no-forget']);
     // Both answer the one question: no gain either way.
-    expect(reports['omc-w']?.rivals?.['reverie-no-forget']?.combinedNet).toEqual({ hit3: 0, hit8: 0 });
+    expect(reports['omc-w']?.rivals?.['rival-no-forget']?.combinedNet).toEqual({ hit3: 0, hit8: 0 });
   });
 
   it('states that the false-answer condition is not decided for a program outside OMC', () => {
-    expect(reports['reverie-default']?.falseAnswersNote).toContain('Not decided');
+    expect(reports['rival-default']?.falseAnswersNote).toContain('Not decided');
     expect(reports['omc-w']?.falseAnswersNote).toBeNull();
   });
 });
@@ -708,7 +717,7 @@ describe('participantReports gated false answers', () => {
   });
   const outcomes: ParticipantOutcome[] = [
     {
-      name: 'reverie-default',
+      name: 'rival-default',
       omc: false,
       status: 'ran',
       sets: new Map([
@@ -719,7 +728,7 @@ describe('participantReports gated false answers', () => {
       ]),
     },
     {
-      name: 'reverie-no-forget',
+      name: 'rival-no-forget',
       omc: false,
       status: 'ran',
       sets: new Map([['pl', [noAnswer([returned(true)], true), noAnswer([returned()], undefined)]]]),
@@ -729,14 +738,14 @@ describe('participantReports gated false answers', () => {
 
   it('counts the no-answer questions with a text the threshold let through, apart from all of them', () => {
     // Two of three questions return a text; only the first of those texts passed the threshold.
-    expect(reports['reverie-default']?.sets?.pl?.falseAnswers).toEqual({ count: 2, total: 3, rate: 2 / 3 });
-    expect(reports['reverie-default']?.sets?.pl?.falseAnswersGated).toEqual({ count: 1, total: 3, rate: 1 / 3 });
-    expect(reports['reverie-default']?.falseAnswersNote).toBeNull();
+    expect(reports['rival-default']?.sets?.pl?.falseAnswers).toEqual({ count: 2, total: 3, rate: 2 / 3 });
+    expect(reports['rival-default']?.sets?.pl?.falseAnswersGated).toEqual({ count: 1, total: 3, rate: 1 / 3 });
+    expect(reports['rival-default']?.falseAnswersNote).toBeNull();
   });
 
   it('gives no gated count, and says so, when a returned text carries no gate flag', () => {
-    expect(reports['reverie-no-forget']?.sets?.pl?.falseAnswersGated).toBeNull();
-    expect(reports['reverie-no-forget']?.falseAnswersNote).toContain('Not decided');
+    expect(reports['rival-no-forget']?.sets?.pl?.falseAnswersGated).toBeNull();
+    expect(reports['rival-no-forget']?.falseAnswersNote).toContain('Not decided');
   });
 });
 
@@ -846,7 +855,7 @@ describe('participantReports keeps the eval sets out of the decision measure', (
       ]),
     },
     {
-      name: 'reverie-default',
+      name: 'rival-default',
       omc: false,
       status: 'ran',
       sets: new Map([
@@ -856,7 +865,7 @@ describe('participantReports keeps the eval sets out of the decision measure', (
     },
   ];
   const reports = participantReports(outcomes, ['pl', 'eval-pl']);
-  const against = reports['omc-w']?.rivals?.['reverie-default'];
+  const against = reports['omc-w']?.rivals?.['rival-default'];
 
   it('scores the decision on the memory-compare set alone', () => {
     // Counted with the eval set, the two versions of the scenario would cancel to a gap of zero.
@@ -885,7 +894,7 @@ describe('participantReports gives the private set its own MRR@8', () => {
       ]),
     },
     {
-      name: 'reverie-default',
+      name: 'rival-default',
       omc: false,
       status: 'ran',
       sets: new Map([
@@ -898,7 +907,7 @@ describe('participantReports gives the private set its own MRR@8', () => {
     },
   ];
   const reports = participantReports(outcomes, ['pl']);
-  const against = reports['omc-w']?.rivals?.['reverie-default'];
+  const against = reports['omc-w']?.rivals?.['rival-default'];
 
   it('pairs the private questions one by one, with an interval', () => {
     // Per question the gaps are 1 and 0: the mean is 0.5, and the resampled means span 0 to 1.
@@ -950,5 +959,59 @@ describe('participantReports with asOf questions and search time', () => {
   it('reports no search time for a participant that was not measured', () => {
     const failed = participantReports([{ name: 'omc-w', omc: true, status: 'failed', reason: 'query vector missing' }], []);
     expect(failed['omc-w']).toEqual({ status: 'failed', reason: 'query vector missing' });
+  });
+});
+
+describe('participantReports stores the counts of each set', () => {
+  const outcomes: ParticipantOutcome[] = [
+    {
+      name: 'omc-w',
+      omc: true,
+      status: 'ran',
+      sets: new Map([['pl', [judgement('eval', 'SECRET-ANSWER', HIT)]]]),
+      stored: new Map([['pl', { written: 3, current: 3 }]]),
+    },
+    {
+      name: 'rival-no-forget',
+      omc: false,
+      status: 'ran',
+      sets: new Map([['pl', [judgement('eval', 'SECRET-ANSWER', MISS)]]]),
+      stored: new Map([['pl', { written: 3, current: 2 }]]),
+    },
+    { name: 'rival-default', omc: false, status: 'skipped', reason: 'no --rival command was given' },
+  ];
+  const reports = participantReports(outcomes, ['pl']);
+
+  it('gives the entries written and the current ones of each set, for a participant that ran', () => {
+    expect(reports['omc-w']?.stored).toEqual({ pl: { written: 3, current: 3 } });
+    expect(reports['rival-no-forget']?.stored).toEqual({ pl: { written: 3, current: 2 } });
+  });
+
+  it('gives no stored counts to a participant that did not run', () => {
+    expect(reports['rival-default']).toEqual({ status: 'skipped', reason: 'no --rival command was given' });
+  });
+});
+
+describe('parseArgs', () => {
+  it('refuses a rival or an overlay without an environment prefix', () => {
+    const message = '--rival-env-prefix is needed with --rival and --wrapper';
+    expect(messageOf(() => parseArgs(['--rival', 'memory-tool']))).toBe(message);
+    expect(messageOf(() => parseArgs(['--wrapper', 'memory-overlay']))).toBe(message);
+  });
+
+  it('refuses a prefix that is not an upper-case name ending in an underscore', () => {
+    const message = '--rival-env-prefix must be upper-case letters, digits and underscores, and end in an underscore';
+    for (const prefix of ['', 'RIVAL', 'rival_', '_RIVAL_', 'RIVAL_X']) {
+      expect(messageOf(() => parseArgs(['--rival', 'memory-tool', '--rival-env-prefix', prefix]))).toBe(message);
+    }
+  });
+
+  it('reads the rival, the overlay and the prefix', () => {
+    const options = parseArgs(['--rival', 'memory-tool', '--wrapper', 'memory-overlay', '--rival-env-prefix', 'RIVAL_']);
+    expect(options).toMatchObject({ rival: 'memory-tool', wrapper: 'memory-overlay', envPrefix: 'RIVAL_' });
+  });
+
+  it('needs no prefix without a rival or an overlay', () => {
+    expect(parseArgs(['--lang', 'pl']).envPrefix).toBeNull();
   });
 });

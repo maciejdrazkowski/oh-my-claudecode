@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from 'os';
 import { dirname, join } from 'path';
 import { nativeMemoryDir } from '../../../scripts/lib/native-memory-dir.mjs';
-import { approveEntry, approveGlobalEntry } from '../../features/memory/approvals.js';
+import { approveEntry, approveGlobalEntry, revokeGlobalApproval } from '../../features/memory/approvals.js';
 import { createEntry, listEntries, readEntry, replaceEntry } from '../../features/memory/entries.js';
 import { encodeEntryRef, type EntryRef, parseEntryRef } from '../../features/memory/entry-ref.js';
 import { globalWikiOf } from '../../features/memory/global.js';
@@ -271,8 +271,11 @@ describe('memory_entry link and unlink', () => {
     return createEntry(dir, { title, body, decidedOn: '2026-03-04', tags }).id;
   }
 
+  /** The relations stored on an entry. The entry must exist, so a missing page fails the test instead of reading as no relations. */
   function relationsOf(dir: string, id: string): unknown {
-    return readPage(dir, id)?.frontmatter.relations ?? [];
+    const page = readPage(dir, id);
+    if (page === null) throw new Error(`no page ${id}`);
+    return page.frontmatter.relations ?? [];
   }
 
   it.each([
@@ -330,7 +333,9 @@ describe('memory_entry link and unlink', () => {
     });
 
     expect(builtIn.isError).toBeUndefined();
+    expect(textOf(builtIn)).toBe(`Linked ${from} -[CAUSES]-> ${to}.`);
     expect(own.isError).toBeUndefined();
+    expect(textOf(own)).toBe(`Linked ${from} -[CONTRIBUTED_TO]-> ${to}.`);
     expect(readPage(dir, from)?.frontmatter.relations).toEqual([
       { rel: 'CAUSES', to, source: 'memory_entry', evidence: 'Use 30 seconds.' },
       { rel: 'CONTRIBUTED_TO', to, source: 'memory_entry', evidence: 'Use 30 seconds.' },
@@ -555,6 +560,7 @@ describe('memory_entry neighbors', () => {
     ].sort());
     const tooFar = await memoryEntryTool.handler({ action: 'neighbors', id: ids.A, hops: 4, workingDirectory: dir });
     expect(tooFar.isError).toBe(true);
+    expect(textOf(tooFar)).toContain('memory_entry: hops:');
   });
 
   it('a loop ends, and each relation is listed once', async () => {
@@ -887,6 +893,30 @@ describe('memory_entry on the global library', () => {
     const result = await memoryEntryTool.handler({ action: 'list', scope: 'global', workingDirectory: join(base, 'home') });
 
     expect(result.isError).toBeUndefined();
+  });
+
+  it('a library entry approved for the home directory shows as approved there, and a project approval of the same identifier does not count', async () => {
+    const home = join(base, 'home');
+    const library = createEntry(globalWikiOf(home), { title: 'Port rule', body: 'Home keeps port 7070.', decidedOn: '2026-03-04' }).id;
+    const dir = project('approve-library-home');
+    const inProject = createEntry(dir, { title: 'Port rule', body: 'Reservations keep port 8080.', decidedOn: '2026-03-04' }).id;
+    expect(inProject).toBe(library);
+    const projectSha = readEntry(dir, inProject)?.sha256 ?? '';
+    approveEntry(dir, inProject, projectSha);
+
+    const before = await memoryEntryTool.handler({ action: 'show', id: library, scope: 'global', workingDirectory: home });
+    expect(before.isError).toBeUndefined();
+    expect(textOf(before)).toContain('approval: not approved');
+
+    approveGlobalEntry(library, readEntry(globalWikiOf(home), library)?.sha256 ?? '');
+    const shown = await memoryEntryTool.handler({ action: 'show', id: library, scope: 'global', workingDirectory: home });
+    const listed = await memoryEntryTool.handler({ action: 'list', scope: 'global', workingDirectory: home });
+    expect(textOf(shown)).toContain('approval: approved');
+    expect(listLineOf(listed, library)).toMatch(/ \| Port rule \| \S+ \| - \| approved \| revision 1$/);
+
+    expect(revokeGlobalApproval(library)).toBe(true);
+    const revoked = await memoryEntryTool.handler({ action: 'show', id: library, scope: 'global', workingDirectory: home });
+    expect(textOf(revoked)).toContain('approval: not approved');
   });
 
   it('a global call from a repository git cannot read is refused with the reason', async () => {

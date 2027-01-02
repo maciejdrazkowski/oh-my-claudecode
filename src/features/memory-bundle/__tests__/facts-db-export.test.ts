@@ -1,8 +1,8 @@
 /**
- * The reverie export: a round trip (import, change, export, read), the same database under another name or through a link, an
- * interrupted export, a project that cannot be read, the rows the import wrote when the user or the reverie database changed them, an
+ * The export of the facts database: a round trip (import, change, export, read), the same database under another name or through a link, an
+ * interrupted export, a project that cannot be read, the rows the import wrote when the user or the facts database changed them, an
  * accepted copy imported again, and the wiki claims that the copy leaves out.
- * The schema has the foreign keys of reverie's migrations. The original database is compared byte for byte before and after each run.
+ * The schema has the foreign keys of the facts database migrations. The original database is compared byte for byte before and after each run.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -31,9 +31,9 @@ import { openFtsDatabase } from '../../../lib/fts-store.js';
 import { clearWorktreeCache } from '../../../lib/worktree-paths.js';
 import { globalWikiOf } from '../../memory/global.js';
 import { registerProject } from '../../memory/projects.js';
-import { readReverieDb } from '../reverie-db.js';
-import { exportReverieCopy, type ReverieExportReport, ReverieExportError } from '../reverie-export.js';
-import { importReverieDb } from '../reverie-import.js';
+import { readFactsDb } from '../facts-db.js';
+import { exportFactsDbCopy, type FactsDbExportReport, FactsDbExportError } from '../facts-db-export.js';
+import { importFactsDb } from '../facts-db-import.js';
 
 const A1_SQL = '2026-01-02 03:04:05';
 const A1_ISO = '2026-01-02T03:04:05.000Z';
@@ -46,7 +46,7 @@ const EXCLUDED_SUCCESSOR_SQL = `INSERT INTO facts (id, content, content_hash, su
 UPDATE facts SET superseded_by = 'a3' WHERE id = 'a1';`;
 
 /**
- * The table shapes of schema version 5, with the foreign keys of reverie's migrations: a fact may be replaced by another fact, and the
+ * The table shapes of schema version 5, with the foreign keys of the facts database migrations: a fact may be replaced by another fact, and the
  * links of a removed fact or episode go with it.
  */
 const SCHEMA = `
@@ -79,8 +79,8 @@ const scratch: string[] = [];
 
 beforeEach(() => {
   saved = Object.fromEntries(ENV_KEYS.map((key) => [key, process.env[key]]));
-  home = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-reverie-export-home-')));
-  project = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-reverie-export-project-')));
+  home = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-facts-db-export-home-')));
+  project = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-facts-db-export-project-')));
   process.env.OMC_HOME = home;
   process.env.HOME = home;
   process.env.USERPROFILE = home;
@@ -103,13 +103,13 @@ afterEach(() => {
   for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
-function scratchDir(prefix = 'omc-reverie-export-work-'): string {
+function scratchDir(prefix = 'omc-facts-db-export-work-'): string {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
   scratch.push(dir);
   return dir;
 }
 
-/** A reverie database at schema version 5 with two facts, both with a vector. */
+/** A facts database at schema version 5 with two facts, both with a vector. */
 function createOriginal(path: string): void {
   const handle = openFtsDatabase(path, 'DELETE');
   try {
@@ -124,7 +124,7 @@ function createOriginal(path: string): void {
   }
 }
 
-/** Runs SQL on the database, as a change made in reverie after an import. */
+/** Runs SQL on the database, as a change made in the facts database after an import. */
 function withOriginal(path: string, sql: string): void {
   const handle = openFtsDatabase(path, 'DELETE');
   try {
@@ -162,7 +162,7 @@ function libraryDir(): string {
   return getWikiDir(globalWikiOf(project));
 }
 
-/** The library page an import wrote for a reverie id. */
+/** The library page an import wrote for a facts database id. */
 function pageOf(id: string): WikiPage {
   const page = readAllPages(globalWikiOf(project)).find((candidate) => candidate.frontmatter.imported_from?.id === id);
   if (page === undefined) throw new Error(`the page of ${id} is missing`);
@@ -194,16 +194,16 @@ function failureCodeOf(run: () => unknown): string | null {
     run();
     return null;
   } catch (error) {
-    return error instanceof ReverieExportError ? error.code : `other: ${String(error)}`;
+    return error instanceof FactsDbExportError ? error.code : `other: ${String(error)}`;
   }
 }
 
-function importOnce(dbPath: string, excludeTags: string[] = []): ReturnType<typeof importReverieDb> {
-  return importReverieDb({ projectRoot: project, dbPath, apply: true, verify: false, excludeTags });
+function importOnce(dbPath: string, excludeTags: string[] = []): ReturnType<typeof importFactsDb> {
+  return importFactsDb({ projectRoot: project, dbPath, apply: true, verify: false, excludeTags });
 }
 
-function exportOnce(original: string, out: string, since: Date | null = null): ReverieExportReport {
-  return exportReverieCopy({ projectRoot: project, dbPath: original, outPath: out, since });
+function exportOnce(original: string, out: string, since: Date | null = null): FactsDbExportReport {
+  return exportFactsDbCopy({ projectRoot: project, dbPath: original, outPath: out, since });
 }
 
 function byId(a: { id: string }, b: { id: string }): number {
@@ -212,7 +212,7 @@ function byId(a: { id: string }, b: { id: string }): number {
 
 /** The rows of the database the copy must keep, sorted, so two databases with the same rows compare equal. */
 function rowsOf(path: string) {
-  const snapshot = readReverieDb(path);
+  const snapshot = readFactsDb(path);
   return {
     facts: [...snapshot.facts].sort(byId),
     episodes: [...snapshot.episodes].sort(byId),
@@ -226,17 +226,17 @@ function libraryFilenames(): string[] {
   return readAllPages(globalWikiOf(project)).map((page) => page.filename).sort();
 }
 
-/** The id the reverie database holds for the fact with this text. */
+/** The id the facts database holds for the fact with this text. */
 function rowIdOf(path: string, content: string): string {
-  const row = readReverieDb(path).facts.find((fact) => fact.content === content);
+  const row = readFactsDb(path).facts.find((fact) => fact.content === content);
   if (row === undefined) throw new Error(`no fact has the text: ${content}`);
   return row.id;
 }
 
-describe('reverie export', () => {
+describe('facts-db export', () => {
   it('carries an import, a change and a new page into the copy, and leaves the original unchanged', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     const before = sha256Of(original);
@@ -251,7 +251,7 @@ describe('reverie export', () => {
     expect(report).toMatchObject({ created: 1, updated: 1, unchanged: 1, withdrawn: 0, removed: 0, vectorsMarked: 2, skipped: [], unresolved: [] });
     expect(report.sourceSha256).toBe(digestOf(original));
 
-    const copy = readReverieDb(out);
+    const copy = readFactsDb(out);
     const rows = new Map(copy.facts.map((row) => [row.id, row]));
     expect(rows.get('a1')?.content).toBe('Alpha changed text');
     expect(rows.get('a1')?.createdAt).toBe(A1_ISO);
@@ -265,7 +265,7 @@ describe('reverie export', () => {
 
   it('withdraws the row of a page the user withdrew, and removes the row of a page the user deleted', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
@@ -277,25 +277,25 @@ describe('reverie export', () => {
     });
     const withdrawn = exportOnce(original, out);
     expect(withdrawn).toMatchObject({ withdrawn: 1, removed: 0, skipped: [] });
-    expect(readReverieDb(out).facts.map((row) => row.id)).toEqual(['a1']);
+    expect(readFactsDb(out).facts.map((row) => row.id)).toEqual(['a1']);
 
     // The user deletes the page of a1: the journal still has its entry, so its row is removed.
     rmSync(join(libraryDir(), pageOf('a1').filename));
     const out2 = join(dir, 'copy-after-delete.db');
     const removed = exportOnce(original, out2);
     expect(removed).toMatchObject({ removed: 1, skipped: [] });
-    expect(readReverieDb(out2).facts).toEqual([]);
+    expect(readFactsDb(out2).facts).toEqual([]);
   });
 
   it('keeps a page outside the window as it is in the copy', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
     writePage(globalWikiOf(project), omcPage('gamma-omc-note.md', 'Gamma omc note', 'Gamma text'));
 
-    const report = exportReverieCopy({
+    const report = exportFactsDbCopy({
       projectRoot: project,
       dbPath: original,
       outPath: out,
@@ -303,12 +303,12 @@ describe('reverie export', () => {
     });
 
     expect(report).toMatchObject({ scoped: 0, created: 0, updated: 0, vectorsMarked: 0 });
-    expect(readReverieDb(out).facts.map((row) => row.content).sort()).toEqual(['Alpha fact text', 'Beta fact text']);
+    expect(readFactsDb(out).facts.map((row) => row.content).sort()).toEqual(['Alpha fact text', 'Beta fact text']);
   });
 
-  it('does not put back a row the reverie database no longer holds, and does not write it again', async () => {
+  it('does not put back a row the facts database no longer holds, and does not write it again', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
@@ -317,30 +317,30 @@ describe('reverie export', () => {
     const report = exportOnce(original, out);
 
     expect(report).toMatchObject({ created: 0, updated: 0, skipped: [] });
-    expect(readReverieDb(out).facts.map((row) => row.id)).toEqual(['a1']);
+    expect(readFactsDb(out).facts.map((row) => row.id)).toEqual(['a1']);
   });
 
-  it('keeps a change made in the reverie database when OMC did not change the page', async () => {
+  it('keeps a change made in the facts database when OMC did not change the page', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
-    withOriginal(original, "UPDATE facts SET content = 'Alpha edited in reverie' WHERE id = 'a1'");
+    withOriginal(original, "UPDATE facts SET content = 'Alpha edited in the facts database' WHERE id = 'a1'");
 
     const report = exportOnce(original, out);
 
     expect(report).toMatchObject({ updated: 0, created: 0, skipped: [] });
-    expect(readReverieDb(out).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha edited in reverie');
+    expect(readFactsDb(out).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha edited in the facts database');
   });
 
-  it('skips a page changed in OMC when the row also changed in the reverie database, and writes neither', async () => {
+  it('skips a page changed in OMC when the row also changed in the facts database, and writes neither', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
-    withOriginal(original, "UPDATE facts SET content = 'Alpha edited in reverie' WHERE id = 'a1'");
+    withOriginal(original, "UPDATE facts SET content = 'Alpha edited in the facts database' WHERE id = 'a1'");
     const page = pageOf('a1');
     editPage(page, 'Alpha OMC text');
 
@@ -348,12 +348,12 @@ describe('reverie export', () => {
 
     expect(report.updated).toBe(0);
     expect(report.skipped.some((item) => item.startsWith(`${page.filename}:`))).toBe(true);
-    expect(readReverieDb(out).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha edited in reverie');
+    expect(readFactsDb(out).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha edited in the facts database');
   });
 
-  it('skips a page changed in OMC when its row is gone from the reverie database, and does not insert the row', async () => {
+  it('skips a page changed in OMC when its row is gone from the facts database, and does not insert the row', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
@@ -365,13 +365,13 @@ describe('reverie export', () => {
 
     expect(report.created).toBe(0);
     expect(report.skipped.some((item) => item.startsWith(`${page.filename}:`))).toBe(true);
-    expect(readReverieDb(out).facts.map((row) => row.id)).toEqual(['a1']);
+    expect(readFactsDb(out).facts.map((row) => row.id)).toEqual(['a1']);
   });
 
   it('sets a replacement on an imported page, with the replacement added in the same copy (case A)', async () => {
     process.env.OMC_WIKI_HISTORY = '1';
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
@@ -387,7 +387,7 @@ describe('reverie export', () => {
     const report = exportOnce(original, out);
 
     expect(report.unresolved).toEqual([]);
-    const copy = readReverieDb(out);
+    const copy = readFactsDb(out);
     const replacement = copy.facts.find((row) => row.content === 'Replacement text');
     expect(replacement?.id.startsWith('omc-')).toBe(true);
     expect(copy.facts.find((row) => row.id === 'a1')?.supersededBy).toBe(replacement?.id);
@@ -396,7 +396,7 @@ describe('reverie export', () => {
   it('keeps a row whose page is removed while a replacement still names it (case B)', async () => {
     process.env.OMC_WIKI_HISTORY = '1';
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     withOriginal(original, "UPDATE facts SET superseded_by = 'a2' WHERE id = 'a1'");
@@ -407,14 +407,14 @@ describe('reverie export', () => {
     const report = exportOnce(original, out);
 
     expect(report.removed).toBe(1);
-    const copy = readReverieDb(out);
+    const copy = readFactsDb(out);
     expect(copy.facts.map((row) => row.id)).toEqual(['a1']);
     expect(copy.facts[0]?.supersededBy).toBe('a2');
   });
 
   it('writes a replacement whose row the window leaves out, and names the row it points to (case C)', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
@@ -429,7 +429,7 @@ describe('reverie export', () => {
 
     exportOnce(original, out, new Date(Date.now() - 60_000));
 
-    const copy = readReverieDb(out);
+    const copy = readFactsDb(out);
     const target = copy.facts.find((row) => row.id === 'a1')?.supersededBy ?? null;
     expect(target?.startsWith('omc-')).toBe(true);
     expect(copy.facts.some((row) => row.id === target)).toBe(false);
@@ -438,7 +438,7 @@ describe('reverie export', () => {
   it('leaves a replacement loop of the database as it is', async () => {
     process.env.OMC_WIKI_HISTORY = '1';
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     withOriginal(original, "UPDATE facts SET superseded_by = 'a2' WHERE id = 'a1'; UPDATE facts SET superseded_by = 'a1' WHERE id = 'a2';");
@@ -447,14 +447,14 @@ describe('reverie export', () => {
     const report = exportOnce(original, out);
 
     expect(report).toMatchObject({ created: 0, updated: 0, removed: 0, skipped: [] });
-    const copy = readReverieDb(out);
+    const copy = readFactsDb(out);
     expect(new Map(copy.facts.map((row) => [row.id, row.supersededBy]))).toEqual(new Map([['a1', 'a2'], ['a2', 'a1']]));
   });
 
   it('keeps a replacement that the import left out by an excluded tag', async () => {
     process.env.OMC_WIKI_HISTORY = '1';
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     withOriginal(original, EXCLUDED_SUCCESSOR_SQL);
@@ -463,32 +463,32 @@ describe('reverie export', () => {
     const report = exportOnce(original, out);
 
     expect(report.skipped).toEqual([]);
-    const copy = readReverieDb(out);
+    const copy = readFactsDb(out);
     expect(copy.facts.find((row) => row.id === 'a3')?.content).toBe('Gamma successor');
     expect(copy.facts.find((row) => row.id === 'a1')?.supersededBy).toBe('a3');
   });
 
   it('keeps the row, its links and its access time when the user renames a page', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     withOriginal(original, "UPDATE facts SET accessed_at = '2026-01-05 00:00:00' WHERE id = 'a1'; INSERT INTO memory_edges (src_id, dst_id, edge_type, weight, created_at) VALUES ('a1', 'a2', 'related', 1.0, '2026-01-02 03:04:05');");
     await importOnce(original);
-    const before = readReverieDb(original);
+    const before = readFactsDb(original);
 
     renameSync(join(libraryDir(), pageOf('a1').filename), join(libraryDir(), 'renamed-by-user.md'));
     const report = exportOnce(original, out);
 
     expect(report).toMatchObject({ removed: 0, created: 0, skipped: [] });
-    const copy = readReverieDb(out);
+    const copy = readFactsDb(out);
     expect(copy.facts.find((row) => row.id === 'a1')?.accessedAt).toBe(before.facts.find((row) => row.id === 'a1')?.accessedAt);
     expect(copy.edges).toEqual(before.edges);
   });
 
   it('gives a copy with the same rows when the library did not change', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     withOriginal(original, "INSERT INTO memory_edges (src_id, dst_id, edge_type, weight, created_at) VALUES ('a1', 'a2', 'related', 1.0, '2026-01-02 03:04:05');");
@@ -502,7 +502,7 @@ describe('reverie export', () => {
 
   it('does not export an episode with a repeated heading, and writes no row for it', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     writePage(globalWikiOf(project), episodePage('episode-note.md', 'Episode note', '## Situation\n\nS\n\n## Outcome\n\nFirst\n\n## Outcome\n\nSecond'));
@@ -510,12 +510,12 @@ describe('reverie export', () => {
     const report = exportOnce(original, out);
 
     expect(report.skipped.some((item) => item.startsWith('episode-note.md:'))).toBe(true);
-    expect(readReverieDb(out).episodes).toEqual([]);
+    expect(readFactsDb(out).episodes).toEqual([]);
   });
 
   it('keeps the text before the first heading of an episode as its situation', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     writePage(globalWikiOf(project), episodePage('episode-lead.md', 'Episode lead', 'Lead line\n\n## Situation\n\nS\n\n## Outcome\n\nO'));
@@ -523,33 +523,33 @@ describe('reverie export', () => {
     const report = exportOnce(original, out);
 
     expect(report.skipped).toEqual([]);
-    const episode = readReverieDb(out).episodes[0];
+    const episode = readFactsDb(out).episodes[0];
     expect(episode?.situation).toBe('Lead line\n\nS');
     expect(episode?.outcome).toBe('O');
   });
 
   it('leaves the empty source and confidence of a new row to the database defaults', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     writePage(globalWikiOf(project), omcPage('omc-fact.md', 'Omc fact', 'Omc fact text'));
 
     exportOnce(original, out);
 
-    const row = readReverieDb(out).facts.find((fact) => fact.content === 'Omc fact text');
+    const row = readFactsDb(out).facts.find((fact) => fact.content === 'Omc fact text');
     expect(row?.source).toBe('inferred');
     expect(row?.confidence).toBe(1);
   });
 
   it('names a registered project whose folder is gone, and keeps the rows of its pages', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
 
-    const projectDir = scratchDir('omc-reverie-export-gone-');
+    const projectDir = scratchDir('omc-facts-db-export-gone-');
     execFileSync('git', ['init', '-q'], { cwd: projectDir, windowsHide: true });
     const cwd = process.cwd();
     process.chdir(projectDir);
@@ -569,12 +569,12 @@ describe('reverie export', () => {
     expect(report.skipped.some((item) => item.includes(projectDir))).toBe(true);
     expect(report.removed).toBe(0);
     expect(existsSync(out)).toBe(true);
-    expect(readReverieDb(out).facts.map((row) => row.id)).toEqual(['a1', 'a2']);
+    expect(readFactsDb(out).facts.map((row) => row.id)).toEqual(['a1', 'a2']);
   });
 
   it('refuses an output with a log beside it, and leaves that file alone', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     writeFileSync(`${out}-wal`, 'stale');
@@ -586,7 +586,7 @@ describe('reverie export', () => {
 
   it('refuses an output that exists, and an output that names the database itself, through a name or a link', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     createOriginal(original);
     const before = sha256Of(original);
 
@@ -605,7 +605,7 @@ describe('reverie export', () => {
 
   it.skipIf(process.platform === 'win32')('reads the same database through another name or a link, and refuses a link to it as the output', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const alias = join(dir, 'alias-name.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
@@ -614,7 +614,7 @@ describe('reverie export', () => {
 
     const report = exportOnce(alias, out, null);
     expect(report.sourceSha256).toBe(digestOf(original));
-    expect(readReverieDb(out).facts).toHaveLength(2);
+    expect(readFactsDb(out).facts).toHaveLength(2);
     expect(sha256Of(original)).toBe(before);
 
     // The link names the original, so it is refused even though it points to the same file.
@@ -624,7 +624,7 @@ describe('reverie export', () => {
 
   it('reads the same database through a hard link under another name', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const other = join(dir, 'other-name.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
@@ -632,19 +632,19 @@ describe('reverie export', () => {
     linkSync(original, other);
 
     exportOnce(other, out);
-    expect(readReverieDb(out).facts).toHaveLength(2);
+    expect(readFactsDb(out).facts).toHaveLength(2);
     expect(failureCodeOf(() => exportOnce(original, other))).toBe('refused');
     expect(sha256Of(original)).toBe(before);
   });
 
   it('publishes nothing when the export is interrupted, and the original is unchanged', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     const before = sha256Of(original);
 
-    expect(() => exportReverieCopy({
+    expect(() => exportFactsDbCopy({
       projectRoot: project,
       dbPath: original,
       outPath: out,
@@ -659,11 +659,11 @@ describe('reverie export', () => {
 
   it('publishes nothing when the original changes during the export', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
 
-    expect(failureCodeOf(() => exportReverieCopy({
+    expect(failureCodeOf(() => exportFactsDbCopy({
       projectRoot: project,
       dbPath: original,
       outPath: out,
@@ -675,11 +675,11 @@ describe('reverie export', () => {
 
   it('refuses the export when a registered project cannot be read, and writes nothing', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
 
-    const projectDir = scratchDir('omc-reverie-export-unreadable-');
+    const projectDir = scratchDir('omc-facts-db-export-unreadable-');
     execFileSync('git', ['init', '-q'], { cwd: projectDir, windowsHide: true });
     const cwd = process.cwd();
     process.chdir(projectDir);
@@ -698,25 +698,25 @@ describe('reverie export', () => {
     expect(existsSync(out)).toBe(false);
   });
 
-  it('keeps the row of a deleted page when the row changed in the reverie database', async () => {
+  it('keeps the row of a deleted page when the row changed in the facts database', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
-    withOriginal(original, "UPDATE facts SET content = 'Alpha edited in reverie' WHERE id = 'a1'");
+    withOriginal(original, "UPDATE facts SET content = 'Alpha edited in the facts database' WHERE id = 'a1'");
     rmSync(join(libraryDir(), pageOf('a1').filename));
 
     const report = exportOnce(original, out);
 
     expect(report.removed).toBe(0);
     expect(report.skipped.some((item) => item.startsWith('fact a1:'))).toBe(true);
-    expect(readReverieDb(out).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha edited in reverie');
+    expect(readFactsDb(out).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha edited in the facts database');
   });
 
   it('refuses the export when the library folder is gone and the journal has entries', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     await importOnce(original);
@@ -726,9 +726,9 @@ describe('reverie export', () => {
     expect(existsSync(out)).toBe(false);
   });
 
-  it('keeps an OMC row that the reverie database changed after the copy was accepted', () => {
+  it('keeps an OMC row that the facts database changed after the copy was accepted', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -736,18 +736,18 @@ describe('reverie export', () => {
     exportOnce(original, first);
     copyFileSync(first, original);
     const id = rowIdOf(original, 'Omc fact text');
-    withOriginal(original, `UPDATE facts SET content = 'Edited in reverie' WHERE id = '${id}'`);
+    withOriginal(original, `UPDATE facts SET content = 'Edited in the facts database' WHERE id = '${id}'`);
 
     const report = exportOnce(original, second);
 
     expect(report).toMatchObject({ created: 0, updated: 0 });
     expect(report.skipped.some((item) => item.startsWith('omc-fact.md:'))).toBe(true);
-    expect(readReverieDb(second).facts.find((row) => row.id === id)?.content).toBe('Edited in reverie');
+    expect(readFactsDb(second).facts.find((row) => row.id === id)?.content).toBe('Edited in the facts database');
   });
 
-  it('does not put back an OMC row that the reverie database deleted after the copy was accepted', () => {
+  it('does not put back an OMC row that the facts database deleted after the copy was accepted', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -761,12 +761,12 @@ describe('reverie export', () => {
 
     expect(report).toMatchObject({ created: 0, updated: 0 });
     expect(report.skipped.some((item) => item.startsWith('omc-fact.md:'))).toBe(true);
-    expect(readReverieDb(second).facts.some((row) => row.id === id)).toBe(false);
+    expect(readFactsDb(second).facts.some((row) => row.id === id)).toBe(false);
   });
 
-  it('keeps an OMC row that the reverie database replaced under the same id', () => {
+  it('keeps an OMC row that the facts database replaced under the same id', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -775,18 +775,18 @@ describe('reverie export', () => {
     copyFileSync(first, original);
     const id = rowIdOf(original, 'Omc fact text');
     withOriginal(original, `DELETE FROM facts WHERE id = '${id}';
-      INSERT INTO facts (id, content, content_hash, valid_from, created_at, tags) VALUES ('${id}', 'Replaced in reverie', 'hash-replaced', '${A1_SQL}', '${A1_SQL}', '[]');`);
+      INSERT INTO facts (id, content, content_hash, valid_from, created_at, tags) VALUES ('${id}', 'Replaced in the facts database', 'hash-replaced', '${A1_SQL}', '${A1_SQL}', '[]');`);
 
     const report = exportOnce(original, second);
 
     expect(report).toMatchObject({ created: 0, updated: 0 });
     expect(report.skipped.some((item) => item.startsWith('omc-fact.md:'))).toBe(true);
-    expect(readReverieDb(second).facts.find((row) => row.id === id)?.content).toBe('Replaced in reverie');
+    expect(readFactsDb(second).facts.find((row) => row.id === id)?.content).toBe('Replaced in the facts database');
   });
 
-  it('writes a later OMC change to an OMC row that the reverie database has not changed', () => {
+  it('writes a later OMC change to an OMC row that the facts database has not changed', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -799,12 +799,12 @@ describe('reverie export', () => {
     const report = exportOnce(original, second);
 
     expect(report).toMatchObject({ created: 0, updated: 1, skipped: [] });
-    expect(readReverieDb(second).facts.find((row) => row.id === id)?.content).toBe('Omc fact text changed');
+    expect(readFactsDb(second).facts.find((row) => row.id === id)?.content).toBe('Omc fact text changed');
   });
 
   it('writes a second OMC edit of an imported page after the copy was accepted', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -817,12 +817,12 @@ describe('reverie export', () => {
     const report = exportOnce(original, second);
 
     expect(report.skipped).toEqual([]);
-    expect(readReverieDb(second).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha second text');
+    expect(readFactsDb(second).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha second text');
   });
 
   it('takes back an exported edit when the page returns to the import text', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -836,12 +836,12 @@ describe('reverie export', () => {
     const report = exportOnce(original, second);
 
     expect(report.skipped).toEqual([]);
-    expect(readReverieDb(second).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha fact text');
+    expect(readFactsDb(second).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha fact text');
   });
 
   it('removes the row of an imported page deleted after an exported edit, once the copy was accepted', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -854,13 +854,13 @@ describe('reverie export', () => {
     const report = exportOnce(original, second);
 
     expect(report).toMatchObject({ removed: 1, skipped: [] });
-    expect(readReverieDb(second).facts.map((row) => row.id)).toEqual(['a2']);
+    expect(readFactsDb(second).facts.map((row) => row.id)).toEqual(['a2']);
   });
 
-  it('keeps a private block of the reverie row that the page does not have', async () => {
+  it('keeps a private block of the facts database row that the page does not have', async () => {
     process.env.OMC_PRIVATE_TAGS = '1';
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     withOriginal(original, "UPDATE facts SET content = 'Alpha <private>secret</private> fact text' WHERE id = 'a1'");
@@ -873,12 +873,12 @@ describe('reverie export', () => {
 
     expect(report.updated).toBe(0);
     expect(report.skipped.some((item) => item.startsWith(`${page.filename}:`))).toBe(true);
-    expect(readReverieDb(out).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha <private>secret</private> fact text');
+    expect(readFactsDb(out).facts.find((row) => row.id === 'a1')?.content).toBe('Alpha <private>secret</private> fact text');
   });
 
   it('imports an accepted copy again without a second page or a conflict, when the library still holds the OMC page', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     createOriginal(original);
     await importOnce(original);
@@ -895,7 +895,7 @@ describe('reverie export', () => {
 
   it('imports the copy of an OMC page as a new page when the library does not hold that page', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     createOriginal(original);
     writePage(globalWikiOf(project), omcPage('gamma-omc-note.md', 'Gamma omc note', 'Gamma text'));
@@ -911,9 +911,9 @@ describe('reverie export', () => {
     expect(pageOf(id).frontmatter.imported_from?.id).toBe(id);
   });
 
-  it('reports a copy of an OMC page that changed in the reverie database as a conflict, and imports nothing', async () => {
+  it('reports a copy of an OMC page that changed in the facts database as a conflict, and imports nothing', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     createOriginal(original);
     await importOnce(original);
@@ -921,21 +921,21 @@ describe('reverie export', () => {
     exportOnce(original, first);
     copyFileSync(first, original);
     const id = rowIdOf(original, 'Gamma text');
-    withOriginal(original, `UPDATE facts SET content = 'Gamma edited in reverie' WHERE id = '${id}'`);
+    withOriginal(original, `UPDATE facts SET content = 'Gamma edited in the facts database' WHERE id = '${id}'`);
     const before = libraryFilenames();
 
     const report = await importOnce(original);
 
-    expect(report.items).toEqual([{ id, action: 'conflict', reason: expect.stringContaining('changed in the reverie database') }]);
+    expect(report.items).toEqual([{ id, action: 'conflict', reason: expect.stringContaining('changed in the facts database') }]);
     expect(report.written).toBe(0);
     expect(libraryFilenames()).toEqual(before);
     expect(readAllPages(globalWikiOf(project)).find((page) => page.filename === 'gamma-omc-note.md')?.content.trim()).toBe('Gamma text');
-    expect(readReverieDb(original).facts.find((row) => row.id === id)?.content).toBe('Gamma edited in reverie');
+    expect(readFactsDb(original).facts.find((row) => row.id === id)?.content).toBe('Gamma edited in the facts database');
   });
 
   it('does not report a conflict for an imported page changed in OMC after its exported row was accepted', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     createOriginal(original);
     await importOnce(original);
@@ -953,10 +953,10 @@ describe('reverie export', () => {
   it('names the wiki claims of a registered project in the report, since the copy does not carry them', async () => {
     process.env.OMC_WIKI_CLAIMS = '1';
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
-    const projectDir = scratchDir('omc-reverie-export-claims-');
+    const projectDir = scratchDir('omc-facts-db-export-claims-');
     execFileSync('git', ['init', '-q'], { cwd: projectDir, windowsHide: true });
     mkdirSync(join(projectDir, 'docs'));
     writeFileSync(join(projectDir, 'docs', 'a.md'), 'one\ntwo\nthree\n');
@@ -990,7 +990,7 @@ describe('reverie export', () => {
 
   it('keeps a replacement that the copy holds when the page changed its text and the copy was accepted', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -1003,14 +1003,14 @@ describe('reverie export', () => {
     const report = exportOnce(original, second);
 
     expect(report).toMatchObject({ created: 0, updated: 0, withdrawn: 0, removed: 0, skipped: [] });
-    expect(readReverieDb(second).facts.find((row) => row.id === 'a1')?.supersededBy).toBe('a3');
+    expect(readFactsDb(second).facts.find((row) => row.id === 'a1')?.supersededBy).toBe('a3');
   });
 
   it('keeps the private block and the replacement of a row through an export after the copy was accepted', async () => {
     process.env.OMC_PRIVATE_TAGS = '1';
     process.env.OMC_WIKI_HISTORY = '1';
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -1028,7 +1028,7 @@ describe('reverie export', () => {
     const report = exportOnce(original, second);
 
     expect(report).toMatchObject({ created: 0, updated: 0, skipped: [] });
-    const row = readReverieDb(second).facts.find((fact) => fact.id === 'a1');
+    const row = readFactsDb(second).facts.find((fact) => fact.id === 'a1');
     expect(row?.content).toBe('Alpha <private>secret</private> fact text');
     expect(row?.supersededBy).toBe(rowIdOf(second, 'Replacement text'));
   });
@@ -1036,7 +1036,7 @@ describe('reverie export', () => {
   it('keeps the private block of an episode outcome when the page changes another part of the episode', async () => {
     process.env.OMC_PRIVATE_TAGS = '1';
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     withOriginal(
@@ -1052,12 +1052,12 @@ describe('reverie export', () => {
 
     expect(report.updated).toBe(0);
     expect(report.skipped.some((item) => item.startsWith(`${page.filename}:`))).toBe(true);
-    expect(readReverieDb(out).episodes.find((row) => row.id === 'e1')?.outcome).toBe('<private>haslo</private>');
+    expect(readFactsDb(out).episodes.find((row) => row.id === 'e1')?.outcome).toBe('<private>haslo</private>');
   });
 
   it('hashes the episode row as it holds the text after a change of one of its parts', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const out = join(dir, 'copy.db');
     createOriginal(original);
     withOriginal(
@@ -1069,7 +1069,7 @@ describe('reverie export', () => {
     editPage(pageOf('e1'), '## Situation\n\nSituation text\n\n## Action\n\nAction changed in OMC\n\n## Outcome\n\nOutcome text');
 
     const report = exportOnce(original, out);
-    const row = readReverieDb(out).episodes.find((episode) => episode.id === 'e1');
+    const row = readFactsDb(out).episodes.find((episode) => episode.id === 'e1');
 
     expect(report).toMatchObject({ updated: 1, skipped: [] });
     expect(row?.action).toBe('Action changed in OMC');
@@ -1080,7 +1080,7 @@ describe('reverie export', () => {
 
   it('writes an imported page again when the user restores it after the copy withdrew its row', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -1092,19 +1092,19 @@ describe('reverie export', () => {
     });
     exportOnce(original, first);
     copyFileSync(first, original);
-    expect(readReverieDb(original).facts.map((row) => row.id)).toEqual(['a1']);
+    expect(readFactsDb(original).facts.map((row) => row.id)).toEqual(['a1']);
     writePage(globalWikiOf(project), a2);
 
     const report = exportOnce(original, second);
 
     expect(report).toMatchObject({ created: 1, skipped: [expect.stringContaining(`${a2.filename}: the row is written again`)] });
     expect(report.skipped[0]).toContain('any private block the import removed');
-    expect(readReverieDb(second).facts.find((row) => row.id === 'a2')?.content).toBe('Beta fact text');
+    expect(readFactsDb(second).facts.find((row) => row.id === 'a2')?.content).toBe('Beta fact text');
   });
 
   it('keeps the source and confidence of an accepted OMC row when the page did not change', () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     createOriginal(original);
@@ -1115,14 +1115,14 @@ describe('reverie export', () => {
     const report = exportOnce(original, second);
 
     expect(report).toMatchObject({ created: 0, updated: 0, skipped: [] });
-    const row = readReverieDb(second).facts.find((fact) => fact.content === 'Omc fact text');
+    const row = readFactsDb(second).facts.find((fact) => fact.content === 'Omc fact text');
     expect(row?.source).toBe('inferred');
     expect(row?.confidence).toBe(1);
   });
 
   it('changes no row in two exports in a row, when OMC changed nothing after the first copy was accepted', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     const second = join(dir, 'second.db');
     const third = join(dir, 'third.db');
@@ -1143,11 +1143,11 @@ describe('reverie export', () => {
 
   it('does not make a library page of a page of a registered project once its copy was accepted', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     createOriginal(original);
     await importOnce(original);
-    const projectDir = scratchDir('omc-reverie-export-registered-');
+    const projectDir = scratchDir('omc-facts-db-export-registered-');
     execFileSync('git', ['init', '-q'], { cwd: projectDir, windowsHide: true });
     writePage(projectDir, omcPage('notes.md', 'Notes', 'Notes text'));
     const cwd = process.cwd();
@@ -1169,9 +1169,9 @@ describe('reverie export', () => {
     expect(libraryFilenames()).toEqual(before);
   });
 
-  it('reports a copy whose links changed in reverie as a conflict when the page was edited in OMC', async () => {
+  it('reports a copy whose links changed in the facts database as a conflict when the page was edited in OMC', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     createOriginal(original);
     await importOnce(original);
@@ -1188,7 +1188,7 @@ describe('reverie export', () => {
 
   it('reports a copy of an OMC row whose text the library page does not hold as a conflict, and writes nothing', async () => {
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     createOriginal(original);
     await importOnce(original);
@@ -1209,7 +1209,7 @@ describe('reverie export', () => {
   it('replaces an imported page by the copy of an OMC page of the library, with no blocked replacement', async () => {
     process.env.OMC_WIKI_HISTORY = '1';
     const dir = scratchDir();
-    const original = join(dir, 'reverie.db');
+    const original = join(dir, 'facts.db');
     const first = join(dir, 'first.db');
     createOriginal(original);
     writePage(globalWikiOf(project), omcPage('zzz-replacement.md', 'Replacement', 'Replacement text'));

@@ -1,5 +1,5 @@
-// Session summaries under the two switches (observer and auto memory) and under every pair of consents, and a summary written from a
-// linked worktree that is removed afterwards. The project of every test is a git repository. Every home, config and state directory is
+// Session summaries under the two switches (observer and auto memory) and under every pair of consents, with a rebuild that runs while the
+// observer waits for the model, and a summary written from a linked worktree that is removed afterwards. The project of every test is a git repository. Every home, config and state directory is
 // temporary; each test builds its own environment, and the auto memory consent is written where `consent on|off` writes it.
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
@@ -106,6 +106,14 @@ function producersOf(rows: ReturnType<typeof sessionSummaryRows>): Record<string
   return Object.fromEntries(rows.map((row) => [row.session, row.producer]));
 }
 
+/** The producer of each session the switches leave in the store: the observer's session, and the extract under OMC_MEMORY=1 with auto memory. */
+function expectedProducers(memory: boolean, observer: boolean, auto: boolean): Record<string, string> {
+  const expected: Record<string, string> = {};
+  if (observer) expected['obs-sess'] = 'observer';
+  if (memory && auto) expected['auto-sess'] = 'extract';
+  return expected;
+}
+
 beforeEach(() => {
   for (const key of KEYS) saved.set(key, process.env[key]);
   base = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-summary-consents-')));
@@ -164,10 +172,29 @@ describe('session summaries under the two switches and every pair of consents', 
     expect(rebuilt.imported).toBe(memory && auto ? 1 : undefined);
 
     // The observer summary goes to the store of the switch; the extract goes to the memory store only under OMC_MEMORY=1.
-    const expected: Record<string, string> = {};
-    if (observer) expected['obs-sess'] = 'observer';
-    if (memory && auto) expected['auto-sess'] = 'extract';
-    expect(producersOf(await storedSummaries(memory))).toEqual(expected);
+    expect(producersOf(await storedSummaries(memory))).toEqual(expectedProducers(memory, observer, auto));
+  });
+
+  it('a rebuild that runs while the observer waits for the model takes the session, and the observer summary is not stored', async () => {
+    const env = envWith(true, true);
+    recordCall('obs-sess', NOW);
+    await writeExtract('obs-sess', env);
+    setConsent(true);
+
+    let rebuilt: unknown;
+    const observed = await runObserver({
+      omcRoot,
+      directory: project,
+      env,
+      now: LATER,
+      runModel: async () => {
+        rebuilt = await runRebuild({ project, env, now: LATER });
+        return answer(SUMMARY_XML);
+      },
+    });
+    expect(rebuilt).toMatchObject({ status: 'ok', imported: 1 });
+    expect(observed).toMatchObject({ status: 'done', summaries: 0 });
+    expect(await storedSummaries(true)).toEqual([expect.objectContaining({ session: 'obs-sess', producer: 'extract' })]);
   });
 });
 

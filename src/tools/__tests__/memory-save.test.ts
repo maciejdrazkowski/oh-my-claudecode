@@ -334,7 +334,7 @@ describe('memory_save entry fields', () => {
 
     const badType = await call({ title: 'Cache TTL', content: 'Use 30 seconds.', type: 'Decision!' });
     expect(badType.isError).toBe(true);
-    expect(badType.text).toContain('type');
+    expect(badType.text).toContain('memory_save: type:');
 
     expect(wikiFiles()).toEqual(before);
   });
@@ -893,6 +893,23 @@ describe('memory_save', () => {
 
     expect(again.isError).toBe(false);
     expect(again.body).toMatchObject({ status: 'saved', id: first.body?.id, unchanged: true });
+  });
+
+  it('replaces names an entry that the project holds as superseded and the library as active: it is refused with the reason and writes nothing', async () => {
+    const library = createEntry(globalWikiOf(project), { title: 'Payment terms', body: 'Net 30', decidedOn: '2027-01-10' });
+    const old = createEntry(project, { title: 'Payment terms', body: 'Net 14', decidedOn: '2027-01-10' });
+    expect(library.id).toBe(old.id);
+    const first = await call({ title: 'Payment fees', content: 'Net 30', decided_at: '2027-01-15', replaces: old.id, expected_revision: 1 });
+    expect(first.body).toMatchObject({ status: 'saved' });
+    expect(readEntry(project, old.id)?.lifecycle).toBe('superseded');
+    const before = wikiFiles();
+
+    const outcome = await call({ title: 'Payment rates', content: 'Net 20', decided_at: '2027-01-16', replaces: old.id, expected_revision: 1 });
+
+    expect(outcome.isError).toBe(true);
+    expect(outcome.text).toContain(`${library.id} is in the global library: save with keep_both`);
+    expect(wikiFiles()).toEqual(before);
+    expect(readEntry(project, old.id)?.lifecycle).toBe('superseded');
   });
 });
 
@@ -1546,6 +1563,7 @@ describe('memory_save links', () => {
     expect(shown.text).toContain('missing-entry.md');
     expect(saved).toMatchObject({ isError: true });
     expect(wikiFiles()).toEqual(before);
+    expect(readPage(project, retry)).not.toBeNull();
     expect(readPage(project, retry)?.frontmatter.relations).toBeUndefined();
   });
 
@@ -1581,6 +1599,7 @@ describe('memory_save links', () => {
 
     expect(again.isError).toBe(true);
     expect(again.text).toContain('already active');
+    expect(readPage(project, id)).not.toBeNull();
     expect(readPage(project, id)?.frontmatter.relations).toBeUndefined();
   });
 
@@ -1627,6 +1646,34 @@ describe('memory_save links', () => {
     const linked = await call({ ...link, tags: ['incident'], linked_ids: [service] });
     expect(linked.isError).toBe(false);
     expect(linked.body).toMatchObject({ status: 'saved', links: [{ to: service, rel: 'CAUSES', added: true }] });
+  });
+
+  it('linked_ids link an entry to an entity page by its entity tag, and the entity page keeps its text', async () => {
+    const service = createEntry(project, { title: 'Payment service', body: 'Handles payments.', tags: ['entity:service'] }).id;
+    writeFileSync(
+      join(getWikiDir(project), SCHEMA_FILE),
+      '# Schema\n\n## Relations\n\n| Relation | From (tag) | To (tag) | Notes |\n|---|---|---|---|\n| MENTIONS | * | entity:service | The entry names the entity |\n',
+    );
+    const plain = target();
+    const entityBefore = readFileSync(join(getWikiDir(project), service));
+    const before = wikiFiles();
+    const link = { title: 'Refund policy', content: 'Refunds go through the payment service.', evidence: 'payment service', link_kind: 'mentions' };
+
+    const notEntity = await call({ ...link, linked_ids: [plain] });
+
+    expect(notEntity.isError).toBe(true);
+    expect(notEntity.text).toContain('range: target page lacks tag entity:service');
+    expect(wikiFiles()).toEqual(before);
+
+    const outcome = await call({ ...link, linked_ids: [service] });
+
+    expect(outcome.isError).toBe(false);
+    expect(outcome.body).toMatchObject({ status: 'saved', links: [{ to: service, rel: 'MENTIONS', added: true }] });
+    const id = outcome.body?.id ?? '';
+    expect(readPage(project, id)?.frontmatter.relations).toEqual([
+      { rel: 'MENTIONS', to: service, source: 'memory_entry', evidence: 'payment service' },
+    ]);
+    expect(readFileSync(join(getWikiDir(project), service))).toEqual(entityBefore);
   });
 
   /** A page with one relations line this version cannot read, as a page edited by hand can have. Its id is the file name of its title. */

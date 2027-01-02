@@ -1,9 +1,9 @@
 /**
- * Imports a reverie memory database into the global library (`omc memory import --from reverie --file <db> --global`).
+ * Imports a facts database into the global library (`omc memory import --from facts-db --file <db> --global`).
  *
- * The database is read only (readReverieDb) and mapped by mapReverieSnapshot. Its pages are compared with the library, and a preview
+ * The database is read only (readFactsDb) and mapped by mapFactsDbSnapshot. Its pages are compared with the library, and a preview
  * writes nothing. With `apply`, a page is written only when it is new, or when it is unchanged by hand and its source changed. A page
- * changed by hand is never overwritten, and a name held by another page is left alone. An imported page is found by its reverie id and
+ * changed by hand is never overwritten, and a name held by another page is left alone. An imported page is found by its facts database id and
  * creation time in `imported_from`, never by its file name. Every write is checked against the library's memory guard blacklist, and
  * a page is read again under the wiki lock before it is written.
  *
@@ -12,21 +12,21 @@
  * request; it never undoes anything. A state change is kept in the journal as the pending request until it is complete, so an
  * interrupted run resumes it under the same request id.
  *
- * The import journal `global-memory/state/memory-import/reverie.json` keeps, for each database path, the key, source digest, page and
+ * The import journal `global-memory/state/memory-import/facts-db.json` keeps, for each database path, the key, source digest, page and
  * `accessed_at` of every imported entry; and, for every entry, the state the import last set. A row that is still in the database, but was
  * excluded by a tag, skipped by the reader or left out by the mapping, keeps its page and its journal entry (held). Pages are written in
  * batches under the wiki lock with the wiki write functions; states are set one at a time through runWikiLifecycle.
  *
  * A row that is the copy of a page of this library (its id is the `ownRowId` of the page, as the OMC export gives it) is not imported, so
- * no second page is made. The row is reported as a conflict when it changed in the reverie database since the export wrote it. A row the
- * export wrote that still holds what it wrote did not change in reverie, so its source is not compared with the page's.
+ * no second page is made. The row is reported as a conflict when it changed in the facts database since the export wrote it. A row the
+ * export wrote that still holds what it wrote did not change in the facts database, so its source is not compared with the page's.
  *
  * A new page takes the owner's origin with `asOwner` only when the preview listed its text (`shown`), and the origin of a page is kept by
  * every later import. With `approve`, the pages written with the sums in `shown` are approved in one write of the approvals file, after the
  * states are set, and only those whose state is the one the database gives. Without `approve` a page gets no new approval; a page approved before
  * keeps it when the run changes only its states or links (see the end of this comment).
  *
- * The links of the database (memory edges and legacy fact links) are relations of their source page, with the source `reverie` and no
+ * The links of the database (memory edges and legacy fact links) are relations of their source page, with the source `facts-db` and no
  * quote, since the database has none. They are written after every page of the run, and only on pages this run keeps in sync or that left the database. A
  * link is kept only while the database holds it: a link that is gone is removed, and a relation with any other source is never touched.
  * A kind that is not a relation name (for example one with a space, or RELATED_TO) is not linked; it stays in `imported_from.edges` and
@@ -55,7 +55,7 @@ import {
   type WikiLifecycleInput,
 } from '../../hooks/wiki/lifecycle.js';
 import { globalWikiDir, refreshGlobalIndex, refreshIndex } from '../../hooks/wiki/memory-index.js';
-import { REVERIE_SOURCE, relationNameOf, unreadableRelationsReason } from '../../hooks/wiki/relations.js';
+import { FACTS_DB_SOURCE, relationNameOf, unreadableRelationsReason } from '../../hooks/wiki/relations.js';
 import {
   appendLogUnsafe,
   type GlobalWiki,
@@ -85,12 +85,12 @@ import { listProjects } from '../memory/projects.js';
 import { memoryWriteRefusal } from '../memory/write-gate.js';
 import { maskValue } from './collect.js';
 import { importText, normalizedDigest } from './imported.js';
-import { readReverieDb, type ReverieSnapshot, type ReverieSupersession, rowKey, stableKey, toUtcIso } from './reverie-db.js';
-import { mapReverieSnapshot, type ReverieJournalEntry, type ReverieMapping } from './reverie-map.js';
-import { nextState, type SourceState, type StateInput, type StateStep } from './reverie-state.js';
+import { readFactsDb, type FactsDbSnapshot, type FactsDbSupersession, rowKey, stableKey, toUtcIso } from './facts-db.js';
+import { mapFactsDbSnapshot, type FactsDbJournalEntry, type FactsDbMapping } from './facts-db-map.js';
+import { nextState, type SourceState, type StateInput, type StateStep } from './facts-db-state.js';
 
 /** Items (pages and journal entries) handled under one wiki lock; the journal is saved after each batch. */
-export const REVERIE_IMPORT_BATCH_ITEMS = 50;
+export const FACTS_DB_IMPORT_BATCH_ITEMS = 50;
 
 /**
  * Frontmatter fields the library writes itself: lifecycle operations, the write guard and the links. They are left out of the digest that
@@ -100,9 +100,9 @@ const LIBRARY_FIELDS = [
   'revision', 'lifecycle', 'lifecycle_at', 'lifecycle_reason', 'superseded_by', 'supersedes', 'valid_until', 'conflicted', 'conflict_with',
   'relations',
 ] as const;
-const WITHDRAW_REASON = 'no longer in the reverie database';
-const SUPERSEDE_REASON = 'replaced in the reverie database';
-const RESTORE_REASON = 'the entry is in the reverie database again';
+const WITHDRAW_REASON = 'no longer in the facts database';
+const SUPERSEDE_REASON = 'replaced in the facts database';
+const RESTORE_REASON = 'the entry is in the facts database again';
 const REPLACED_BY_EXCLUDED_REASON = 'its replacing fact is excluded by tag; this entry keeps the state it has';
 /** The presence reason of a row that an excluded tag leaves out. */
 const EXCLUDED_BY_TAG = 'excluded by tag';
@@ -116,7 +116,7 @@ const OWN_ID_DIGEST_CHARS = 32;
 /** Omission fields that name a whole row of a link or a mention: the row is not carried over. */
 const ROW_FIELDS: readonly string[] = ['memory_id', 'entity_id', 'src_id', 'fact_id'];
 
-export type ReverieAction =
+export type FactsDbAction =
   | 'create'
   | 'update'
   | 'unchanged'
@@ -130,22 +130,22 @@ export type ReverieAction =
   | 'restore'
   | 'kept-by-user';
 
-export interface ReverieImportItem {
+export interface FactsDbImportItem {
   /** The source id of the entry, or the start of its key when the page is gone. Never the page name, which can come from the text. */
   id: string;
-  action: ReverieAction;
+  action: FactsDbAction;
   reason: string;
 }
 
 /** A page this run writes: its file name and the sha256 of the bytes it is written with. A sum marked `held` is written but not approved. */
-export interface ReverieSum {
+export interface FactsDbSum {
   filename: string;
   sha256: string;
   /** Set when this run does not approve the page: its state is not the one the database gives, or an excluded tag leaves out its replacing entry. */
   held?: boolean;
 }
 
-export interface ReverieReplacementReport {
+export interface FactsDbReplacementReport {
   /** Replacements written by this run. */
   applied: number;
   /** Replacements the library already holds. */
@@ -155,10 +155,10 @@ export interface ReverieReplacementReport {
   blocked: Array<{ from: string; reason: string }>;
 }
 
-export interface ReverieImportOptions {
+export interface FactsDbImportOptions {
   /** The project whose blacklist and off-record state apply to the writes. */
   projectRoot: string;
-  /** The reverie database. It is read only. */
+  /** The facts database. It is read only. */
   dbPath: string;
   /** Write the library. Without it nothing is written. */
   apply: boolean;
@@ -168,28 +168,28 @@ export interface ReverieImportOptions {
   excludeTags?: string[];
   env?: NodeJS.ProcessEnv;
   /** Test seams: the reader, the off-record check, the batch size and a hook after each batch. */
-  read?: (path: string) => ReverieSnapshot;
+  read?: (path: string) => FactsDbSnapshot;
   refusal?: () => string | null;
   batchItems?: number;
   afterBatch?: (batch: number) => void;
-  /** The journal file; defaults to global-memory/state/memory-import/reverie.json beside the global library. */
+  /** The journal file; defaults to global-memory/state/memory-import/facts-db.json beside the global library. */
   journalFile?: string;
   /** Give each new page the owner's origin instead of `imported`. Pages that already exist keep their origin. */
   asOwner?: boolean;
   /** The sums the preview showed. With `asOwner`, a new page takes the owner's origin only when its text has the sum listed under its name; without this list, every new page does. */
-  shown?: ReverieSum[];
+  shown?: FactsDbSum[];
   /** Approve the pages this run writes. A page is approved only when it is written with the sum listed in `shown` and its state is the one the database gives. */
   approve?: boolean;
 }
 
-export interface ReverieImportReport {
+export interface FactsDbImportReport {
   applied: boolean;
-  items: ReverieImportItem[];
+  items: FactsDbImportItem[];
   /** Pages written by this run (new pages and changed sources). */
   written: number;
   /** Entries whose only change is in the journal (for example `accessed_at`). */
   journalOnly: number;
-  replacements: ReverieReplacementReport;
+  replacements: FactsDbReplacementReport;
   /** Source rows the mapping left out, with their reasons in the mapping. */
   omitted: number;
   /** Source ids of the entries whose text contains a secret. The values are not reported. */
@@ -206,7 +206,7 @@ export interface ReverieImportReport {
   /** Errors raised while writing: a page, a state or a replacement that the library refused. */
   failures: Array<{ id: string; action: string; reason: string }>;
   /** The pages this run writes with the sha256 of each: what the preview shows for --approve. A sum marked `held` is not approved by this run. */
-  sums: ReverieSum[];
+  sums: FactsDbSum[];
   /** Pages this run approved with --approve: the pages written with the sums in `shown`. */
   approved: number;
   /** Approvals given to the bytes this run left for pages whose states or links it changed, not their imported text. */
@@ -214,18 +214,18 @@ export interface ReverieImportReport {
   /** True when this run updates a page or sets a state, or finishes an interrupted state change: each of those needs OMC_WIKI_HISTORY=1. */
   historyRequired: boolean;
   /** The links of the database and what became of each. `source` equals `linked` plus every count in `notLinked`. */
-  links: ReverieLinkReport;
+  links: FactsDbLinkReport;
 }
 
 /** The links of the database: memory edges and legacy fact links. Every link is counted once, as linked or as one reason it is not. */
-export interface ReverieLinkReport {
+export interface FactsDbLinkReport {
   /** Links in the database. */
   source: number;
   /** Links that hold after the run: written now, or already there. */
   linked: number;
   /** Links written by this run. */
   created: number;
-  /** Reverie relations of this run's pages that the database no longer names; removed by this run. */
+  /** Relations from the facts database on this run's pages that the database no longer names; removed by this run. */
   removed: number;
   notLinked: {
     /** One end is not an entry of the database's import: it is missing, excluded by a tag, or left out by the mapping. */
@@ -262,7 +262,7 @@ export type Pending = { key: string; request: Extract<WikiLifecycleInput, { acti
 
 /** The import journal: the entries of each database path, the state the import last set for each entry, and the pending change. */
 export type Journal = {
-  databases: Record<string, Record<string, ReverieJournalEntry>>;
+  databases: Record<string, Record<string, FactsDbJournalEntry>>;
   states: Record<string, PageState>;
   pending: Pending | null;
 };
@@ -270,7 +270,7 @@ export type Journal = {
 interface PlanItem {
   id: string;
   key: string;
-  action: ReverieAction;
+  action: FactsDbAction;
   reason: string;
   /** The page name the mapping gives; null for an entry that is not in the mapping. */
   mapped: string | null;
@@ -281,7 +281,7 @@ interface PlanItem {
   /** The page the mapping gives for a create or an update. Its stored state is added when it is written. */
   page: WikiPage | null;
   /** The journal entry after the run, for create, update and unchanged. */
-  journal: ReverieJournalEntry | null;
+  journal: FactsDbJournalEntry | null;
   /** True when the journal does not hold `journal` yet. */
   journalChanged: boolean;
   secret: boolean;
@@ -324,17 +324,17 @@ interface Presence {
 }
 
 interface PlanInput {
-  mapping: ReverieMapping;
+  mapping: FactsDbMapping;
   library: WikiPage[];
   names: ReadonlySet<string>;
-  entries: Record<string, ReverieJournalEntry>;
+  entries: Record<string, FactsDbJournalEntry>;
   /** The state the import last set for each entry, by entry key. */
   states: Record<string, PageState>;
   /** Whether the database holds any row. An empty database withdraws nothing. */
   removals: boolean;
   presence: Presence;
   /** Every replacement in the database, including those whose target the mapping leaves out. */
-  supersessions: ReverieSupersession[];
+  supersessions: FactsDbSupersession[];
   /** Whether a new page takes the owner's origin instead of `imported`, judged from the page as it would be written. */
   asOwner: (page: WikiPage) => boolean;
   /** The export records of the database: whether each row the OMC export wrote still holds its digest. */
@@ -363,7 +363,7 @@ function revisionOf(page: WikiPage): number {
 
 /** A request id that is the same for the same step of the same entry, and changes when the page changes. */
 function requestIdOf(step: string, ...parts: Array<string | number>): string {
-  return `reverie-${normalizedDigest([step, ...parts.map(String)].join('\n')).slice(0, 24)}`;
+  return `facts-db-${normalizedDigest([step, ...parts.map(String)].join('\n')).slice(0, 24)}`;
 }
 
 /**
@@ -376,10 +376,10 @@ export function ownRowId(page: WikiPage): string {
   return `omc-${digest.slice(0, OWN_ID_DIGEST_CHARS)}`;
 }
 
-/** The key of a stored page that was imported from reverie: its layer, id and creation time. Null for any other page. */
+/** The key of a stored page that was imported from the facts database: its layer, id and creation time. Null for any other page. */
 export function identityOf(page: WikiPage): string | null {
   const from = page.frontmatter.imported_from;
-  if (from?.system !== 'reverie' || from.created_at === undefined) return null;
+  if (from?.system !== 'facts-db' || from.created_at === undefined) return null;
   const layer = from.layer;
   if (layer !== 'fact' && layer !== 'episode' && layer !== 'entity') return null;
   return stableKey(layer, from.id, from.created_at);
@@ -462,7 +462,7 @@ function secretOf(page: WikiPage): boolean {
   return pageTexts(page).some((text) => String(maskValue(text)) !== text);
 }
 
-function sameEntry(a: ReverieJournalEntry | undefined, b: ReverieJournalEntry): boolean {
+function sameEntry(a: FactsDbJournalEntry | undefined, b: FactsDbJournalEntry): boolean {
   return a !== undefined && a.key === b.key && a.sourceDigest === b.sourceDigest && a.page === b.page && a.accessedAt === b.accessedAt;
 }
 
@@ -493,12 +493,12 @@ function baseItem(id: string, key: string, mapped: string | null): PlanItem {
   };
 }
 
-/** The reverie id of the page that `current` names as its replacement, when that page is a reverie fact; null otherwise. */
+/** The facts database id of the page that `current` names as its replacement, when that page is a facts database fact; null otherwise. */
 function pointedIdOf(current: WikiPage | null, find: (filename: string) => WikiPage | null): string | null {
   const by = current?.frontmatter.superseded_by;
   const replacement = by === undefined ? null : find(by);
   const from = replacement?.frontmatter.imported_from;
-  return from?.system === 'reverie' && from.layer === 'fact' ? from.id : null;
+  return from?.system === 'facts-db' && from.layer === 'fact' ? from.id : null;
 }
 
 /** The input of the state step of an item, for the page as it is now. A create has no stored page yet, so it is active. */
@@ -513,16 +513,16 @@ function stateInputOf(item: PlanItem, current: WikiPage | null, find: (filename:
 }
 
 /** The report rows of an item: its state row, then its content row unless that is unchanged or repeats the state row. */
-function rowsOf(item: PlanItem): ReverieImportItem[] {
+function rowsOf(item: PlanItem): FactsDbImportItem[] {
   const state = stateRowOf(item);
-  const rows: ReverieImportItem[] = [];
+  const rows: FactsDbImportItem[] = [];
   if (state !== null) rows.push({ id: item.id, ...state });
   if (item.action !== 'unchanged' && item.action !== state?.action) rows.push({ id: item.id, action: item.action, reason: item.reason });
   return rows;
 }
 
 /** The report row of the state step of an item. A replacement has none: its row is in the replacements. */
-function stateRowOf(item: PlanItem): { action: ReverieAction; reason: string } | null {
+function stateRowOf(item: PlanItem): { action: FactsDbAction; reason: string } | null {
   if (item.source.kind === 'replaced') return null;
   if (item.stateError !== null) return { action: 'refused', reason: item.stateError };
   const { step } = item;
@@ -548,7 +548,7 @@ function asOwnerPage(page: WikiPage): WikiPage {
 
 /**
  * The item of a row that is the copy of a page of this library. The row is not imported, so no second page is made for it. It is a
- * conflict when it changed in the reverie database since the export wrote it, or when the export did not record it.
+ * conflict when it changed in the facts database since the export wrote it, or when the export did not record it.
  */
 function ownCopyItem(
   item: PlanItem,
@@ -559,7 +559,7 @@ function ownCopyItem(
   const recorded = exportRecords.get(rowKey(from.layer, from.id));
   if (recorded === true) return { ...item, action: 'unchanged', reason: `the page ${own.filename} of ${own.place} holds the row` };
   const reason = recorded === false
-    ? `the row is the copy of the page ${own.filename} of ${own.place} and changed in the reverie database; the page is kept and the row is not imported`
+    ? `the row is the copy of the page ${own.filename} of ${own.place} and changed in the facts database; the page is kept and the row is not imported`
     : `the row is the copy of the page ${own.filename} of ${own.place}, and the export did not record it, so a change cannot be ruled out; the row is not imported`;
   return { ...item, action: 'conflict', reason };
 }
@@ -592,7 +592,7 @@ function planImport({
       ...library.map((page) => ({ page, place: 'this library' as const })),
       ...projectPages.map((page) => ({ page, place: 'a registered project' as const })),
     ]
-      .filter(({ page }) => page.frontmatter.imported_from?.system !== 'reverie')
+      .filter(({ page }) => page.frontmatter.imported_from?.system !== 'facts-db')
       .map(({ page, place }): [string, OwnPage] => [ownRowId(page), { filename: page.filename, place }]),
   );
   // The library page that holds the copy of each of its pages, by the mapped name of the row: a replacement may name that row.
@@ -616,7 +616,7 @@ function planImport({
       base: states[meta.key] ?? { kind: 'active' },
     };
     const journalFor = (file: string): Pick<PlanItem, 'journal' | 'journalChanged'> => {
-      const next: ReverieJournalEntry = { key: meta.key, sourceDigest: meta.sourceDigest, page: file, accessedAt: meta.accessedAt };
+      const next: FactsDbJournalEntry = { key: meta.key, sourceDigest: meta.sourceDigest, page: file, accessedAt: meta.accessedAt };
       return { journal: next, journalChanged: !sameEntry(entries[meta.key], next) };
     };
 
@@ -628,8 +628,8 @@ function planImport({
       const current = found[0];
       const sourceFrom = current.frontmatter.imported_from;
       const edited = changedByHand(current);
-      // A row the export wrote that still holds what it wrote did not change in reverie: its source is not compared. The record does not
-      // cover the links of the row, so they are compared here: a link that reverie changed makes the source count as changed.
+      // A row the export wrote that still holds what it wrote did not change in the facts database: its source is not compared. The record does not
+      // cover the links of the row, so they are compared here: a link that the facts database changed makes the source count as changed.
       const wroteRow = sourceFrom !== undefined && exportRecords.get(rowKey(sourceFrom.layer, sourceFrom.id)) === true;
       const linksDiffer = canonical([current.frontmatter.about ?? [], sourceFrom?.edges ?? []])
         !== canonical([page.frontmatter.about ?? [], page.frontmatter.imported_from?.edges ?? []]);
@@ -783,7 +783,7 @@ function registeredPages(): WikiPage[] {
 }
 
 /** The rows of the source database, with the ones excluded by a tag or skipped by the reader. */
-function presenceOf(source: ReverieSnapshot, excludeTags: string[]): Presence {
+function presenceOf(source: FactsDbSnapshot, excludeTags: string[]): Presence {
   const presence: Presence = { rows: new Map(), tables: new Map() };
   const tagged = (tags: string[]): boolean => tags.some((tag) => excludeTags.includes(tag));
   for (const fact of source.facts) {
@@ -813,10 +813,10 @@ function settledOf(plan: Plan): Set<string> {
  * mention or link of it, or a replacement that names it) is counted with the excluded entries, not dropped.
  */
 function droppedOf(
-  mapping: ReverieMapping,
+  mapping: FactsDbMapping,
   settled: ReadonlySet<string>,
   presence: Presence,
-  supersessions: ReverieSupersession[],
+  supersessions: FactsDbSupersession[],
 ): Array<{ table: string; id: string | null; reason: string }> {
   return mapping.omitted
     .filter((item) => {
@@ -833,7 +833,7 @@ function droppedOf(
     .map((item) => ({ table: item.table, id: item.id, reason: item.reason }));
 }
 
-/** True when the fact or the episode with this reverie id is left out by an excluded tag. */
+/** True when the fact or the episode with this facts database id is left out by an excluded tag. */
 function excludedId(presence: Presence, id: string | null): boolean {
   if (id === null) return false;
   return presence.rows.get(rowKey('fact', id)) === EXCLUDED_BY_TAG || presence.rows.get(rowKey('episode', id)) === EXCLUDED_BY_TAG;
@@ -849,7 +849,7 @@ function heldOf(item: PlanItem, presence: Presence): Array<{ id: string; reason:
 }
 
 /** The snapshot the mapping reads: private blocks removed from the text when OMC_PRIVATE_TAGS=1, and the entries with an excluded tag left out. */
-export function selectSnapshot(source: ReverieSnapshot, env: NodeJS.ProcessEnv, excludeTags: string[]): ReverieSnapshot {
+export function selectSnapshot(source: FactsDbSnapshot, env: NodeJS.ProcessEnv, excludeTags: string[]): FactsDbSnapshot {
   const text = (value: string): string => importText(value, env);
   const optional = (value: string | null): string | null => (value === null ? null : text(value));
   const kept = (tags: string[]): boolean => !tags.some((tag) => excludeTags.includes(tag));
@@ -870,8 +870,8 @@ export function selectSnapshot(source: ReverieSnapshot, env: NodeJS.ProcessEnv, 
 }
 
 /** The import journal: the file of the global library's state, beside its pages. */
-export function reverieJournalFile(): string {
-  return join(dirname(globalWikiDir()), 'state', 'memory-import', 'reverie.json');
+export function factsDbJournalFile(): string {
+  return join(dirname(globalWikiDir()), 'state', 'memory-import', 'facts-db.json');
 }
 
 export function readJournal(file: string): Journal {
@@ -880,10 +880,10 @@ export function readJournal(file: string): Journal {
   try {
     parsed = JSON.parse(readFileSync(file, 'utf8'));
   } catch {
-    throw new Error(`the reverie import journal cannot be read (${file}); nothing was written`);
+    throw new Error(`the facts database import journal cannot be read (${file}); nothing was written`);
   }
   if (!isRecord(parsed) || !isRecord(parsed.databases) || !isRecord(parsed.states)) {
-    throw new Error(`the reverie import journal has no databases or states (${file}); nothing was written`);
+    throw new Error(`the facts database import journal has no databases or states (${file}); nothing was written`);
   }
   const journal = parsed as Journal;
   return { ...journal, pending: journal.pending ?? null };
@@ -894,10 +894,10 @@ function saveJournal(store: JournalStore): void {
   atomicWriteFileSync(store.file, `${JSON.stringify(store.data, null, 2)}\n`);
 }
 
-function entriesOf(store: JournalStore): Record<string, ReverieJournalEntry> {
+function entriesOf(store: JournalStore): Record<string, FactsDbJournalEntry> {
   const existing = store.data.databases[store.pathKey];
   if (existing !== undefined) return existing;
-  const created: Record<string, ReverieJournalEntry> = {};
+  const created: Record<string, FactsDbJournalEntry> = {};
   store.data.databases[store.pathKey] = created;
   return created;
 }
@@ -974,7 +974,7 @@ function writeBatch(
       timestamp: now,
       operation: 'ingest',
       pagesAffected: written,
-      summary: `Imported ${written.length} entries from reverie`,
+      summary: `Imported ${written.length} entries from the facts database`,
     });
   }
   // The index lists the pages: it is rebuilt once, after the last batch, and only when this run wrote a page.
@@ -1120,7 +1120,7 @@ function replacementReportOf(
   plan: Plan,
   applied: number,
   failed: Array<{ from: string; reason: string }>,
-): ReverieReplacementReport {
+): FactsDbReplacementReport {
   const blocked = [
     ...plan.replacements.flatMap((link) => (link.blocked === null ? [] : [{ from: link.fromId, reason: link.blocked }])),
     ...failed,
@@ -1180,13 +1180,13 @@ function approvesItem(item: PlanItem, presence: Presence, settled: boolean): boo
   return item.step.kind === 'keep' || (!settled && item.step.kind === 'set');
 }
 
-function sumOf(filename: string, sha256: string, approved: boolean): ReverieSum {
+function sumOf(filename: string, sha256: string, approved: boolean): FactsDbSum {
   return approved ? { filename, sha256 } : { filename, sha256, held: true };
 }
 
 /** The pages a plan writes, with the sha256 of the bytes each is written with: the sums the preview shows for --approve. */
-function sumsOf(plan: Plan, presence: Presence): ReverieSum[] {
-  return plan.items.flatMap((item): ReverieSum[] => {
+function sumsOf(plan: Plan, presence: Presence): FactsDbSum[] {
+  return plan.items.flatMap((item): FactsDbSum[] => {
     if (item.file === null || item.page === null) return [];
     const approved = approvesItem(item, presence, false);
     if (item.action === 'create') return [sumOf(item.file, contentSha256(item.page), approved)];
@@ -1209,7 +1209,7 @@ function approvableFilesOf(plan: Plan, presence: Presence): Set<string> {
 function approveWritten(
   root: GlobalWiki,
   written: WrittenPage[],
-  shown: ReverieSum[],
+  shown: FactsDbSum[],
   failures: Array<{ id: string; action: string; reason: string }>,
 ): number {
   const shownBy = new Map(shown.map((sum) => [sum.filename, sum.sha256] as const));
@@ -1319,7 +1319,7 @@ interface LinkRow {
 }
 
 /** The links the database holds: its memory edges, then its legacy fact links. */
-function linkRowsOf(snapshot: ReverieSnapshot): LinkRow[] {
+function linkRowsOf(snapshot: FactsDbSnapshot): LinkRow[] {
   return [
     ...snapshot.edges.map((edge): LinkRow => ({ from: edge.srcId, to: edge.dstId, type: edge.edgeType })),
     ...snapshot.legacyLinks.map((link): LinkRow => ({ from: link.factId, to: link.episodeId, type: link.linkType })),
@@ -1336,10 +1336,10 @@ function inSync(item: PlanItem | undefined): item is PlanItem & { file: string }
     && (item.action === 'create' || item.action === 'update' || item.action === 'unchanged');
 }
 
-/** The links one page of this run should hold from the database, by relation key, and the reverie relations it keeps for other reasons. */
+/** The links one page of this run should hold from the database, by relation key, and the relations from the facts database that it keeps for other reasons. */
 interface LinkWish {
   wanted: Map<string, WikiRelation>;
-  /** Reverie relations the page keeps although their link is not written this run: an end is not in sync, so the link is not judged. */
+  /** Relations from the facts database that the page keeps although their link is not written this run: an end is not in sync, so the link is not judged. */
   retained: Set<string>;
 }
 
@@ -1347,13 +1347,13 @@ interface LinkPlan {
   /** Every page this run keeps in sync, and every entry that left the database, by file name. */
   pages: Map<string, LinkWish>;
   /** The links that did not become a relation, by reason; `failed` is counted when they are written. */
-  notLinked: Omit<ReverieLinkReport['notLinked'], 'failed'>;
+  notLinked: Omit<FactsDbLinkReport['notLinked'], 'failed'>;
   /** The links in the database. */
   source: number;
 }
 
 /** Which links of the database become relations of this run's pages, and why the others do not. */
-function planLinks(snapshot: ReverieSnapshot, mapping: ReverieMapping, items: PlanItem[]): LinkPlan {
+function planLinks(snapshot: FactsDbSnapshot, mapping: FactsDbMapping, items: PlanItem[]): LinkPlan {
   const fileOf = new Map<string, string>();
   for (const page of mapping.pages) {
     const id = page.frontmatter.imported_from?.id;
@@ -1369,7 +1369,7 @@ function planLinks(snapshot: ReverieSnapshot, mapping: ReverieMapping, items: Pl
       pages.set(item.file, { wanted: new Map(), retained: new Set() });
       continue;
     }
-    // An entry that left the database is withdrawn: nothing of the database is wanted on its page, so its reverie links go.
+    // An entry that left the database is withdrawn: nothing of the database is wanted on its page, so its links from the facts database go.
     // Its links with another source, made in OMC, stay.
     if (item.source.kind === 'absent' && item.file !== null && !pages.has(item.file)) {
       pages.set(item.file, { wanted: new Map(), retained: new Set() });
@@ -1407,7 +1407,7 @@ function planLinks(snapshot: ReverieSnapshot, mapping: ReverieMapping, items: Pl
       notLinked.duplicate += 1;
       continue;
     }
-    wish.wanted.set(key, { rel, to: target.file, source: REVERIE_SOURCE, evidence: '' });
+    wish.wanted.set(key, { rel, to: target.file, source: FACTS_DB_SOURCE, evidence: '' });
   }
   return { pages, notLinked, source: rows.length };
 }
@@ -1415,8 +1415,8 @@ function planLinks(snapshot: ReverieSnapshot, mapping: ReverieMapping, items: Pl
 /** The relations a page holds once this run's links are set: the kept ones, then the new ones. Counts what is added and removed. */
 function mergeLinks(existing: WikiRelation[], wish: LinkWish): { relations: WikiRelation[]; added: number; removed: number } {
   const keep = new Set([...wish.wanted.keys(), ...wish.retained]);
-  const kept = existing.filter((relation) => relation.source !== REVERIE_SOURCE || keep.has(relationKeyOf(relation.rel, relation.to)));
-  const have = new Set(kept.filter((relation) => relation.source === REVERIE_SOURCE).map((relation) => relationKeyOf(relation.rel, relation.to)));
+  const kept = existing.filter((relation) => relation.source !== FACTS_DB_SOURCE || keep.has(relationKeyOf(relation.rel, relation.to)));
+  const have = new Set(kept.filter((relation) => relation.source === FACTS_DB_SOURCE).map((relation) => relationKeyOf(relation.rel, relation.to)));
   const added = [...wish.wanted].filter(([key]) => !have.has(key)).map(([, relation]) => relation);
   return { relations: [...kept, ...added], added: added.length, removed: existing.length - kept.length };
 }
@@ -1471,8 +1471,8 @@ function syncLinks(
 ): LinkWrites {
   const writes: LinkWrites = { linked: 0, created: 0, removed: 0, failed: 0 };
   const entries = [...pages];
-  for (let start = 0; start < entries.length; start += REVERIE_IMPORT_BATCH_ITEMS) {
-    const batch = entries.slice(start, start + REVERIE_IMPORT_BATCH_ITEMS);
+  for (let start = 0; start < entries.length; start += FACTS_DB_IMPORT_BATCH_ITEMS) {
+    const batch = entries.slice(start, start + FACTS_DB_IMPORT_BATCH_ITEMS);
     const each = (): void => {
       for (const [file, wish] of batch) linkFile(root, file, wish, apply, writes, failures);
     };
@@ -1482,7 +1482,7 @@ function syncLinks(
   return writes;
 }
 
-function linkReportOf(plan: LinkPlan, writes: LinkWrites): ReverieLinkReport {
+function linkReportOf(plan: LinkPlan, writes: LinkWrites): FactsDbLinkReport {
   return {
     source: plan.source,
     linked: writes.linked,
@@ -1493,23 +1493,23 @@ function linkReportOf(plan: LinkPlan, writes: LinkWrites): ReverieLinkReport {
 }
 
 /**
- * Imports the reverie database into the global library. Nothing is written unless `apply` is set. Throws when the database cannot be read,
+ * Imports the facts database into the global library. Nothing is written unless `apply` is set. Throws when the database cannot be read,
  * when the journal cannot be read, or when the run is refused (off-record, or a write that needs OMC_WIKI_HISTORY=1 without it).
  */
-export async function importReverieDb(options: ReverieImportOptions): Promise<ReverieImportReport> {
+export async function importFactsDb(options: FactsDbImportOptions): Promise<FactsDbImportReport> {
   const env = options.env ?? process.env;
   const root = globalWikiOf(options.projectRoot);
   const pathKey = resolve(options.dbPath);
-  const source = (options.read ?? readReverieDb)(options.dbPath);
+  const source = (options.read ?? readFactsDb)(options.dbPath);
   const removals = source.facts.length + source.episodes.length + source.entities.length > 0;
   const excludeTags = options.excludeTags ?? [];
   const snapshot = selectSnapshot(source, env, excludeTags);
-  const mapping = mapReverieSnapshot(snapshot);
+  const mapping = mapFactsDbSnapshot(snapshot);
   const presence = presenceOf(source, excludeTags);
   const exportRecords = source.exportRecords ?? new Map<string, boolean>();
   // Only a copy of an export has records, so the registered projects are read only for it.
   const projectPages = exportRecords.size === 0 ? [] : registeredPages();
-  const journalFile = options.journalFile ?? reverieJournalFile();
+  const journalFile = options.journalFile ?? factsDbJournalFile();
   const store: JournalStore = { file: journalFile, pathKey, data: readJournal(journalFile) };
   // The preview passes no list, so every new page takes the owner's origin in it. A write takes it only for a page whose text the preview
   // showed under its name: a page changed after the preview keeps the imported origin.
@@ -1538,7 +1538,7 @@ export async function importReverieDb(options: ReverieImportOptions): Promise<Re
   const linkPlan = planLinks(snapshot, mapping, preview.items);
   const warnings: string[] = [];
   if (secretIds.length > 0 && env.OMC_EMBED_URL?.trim()) warnings.push(EMBED_WARNING);
-  const report: ReverieImportReport = {
+  const report: FactsDbImportReport = {
     applied: options.apply,
     items: [],
     written: 0,
@@ -1582,7 +1582,7 @@ export async function importReverieDb(options: ReverieImportOptions): Promise<Re
         executed = planNow();
       }
       report.sums = sumsOf(executed, presence);
-      writePages(root, executed, store, counts, options.batchItems ?? REVERIE_IMPORT_BATCH_ITEMS, options.afterBatch, failures);
+      writePages(root, executed, store, counts, options.batchItems ?? FACTS_DB_IMPORT_BATCH_ITEMS, options.afterBatch, failures);
       applied = applyStates(root, executed, store, blocked, failures);
       // The links come after every page and state of the run.
       const writtenLinks = planLinks(snapshot, mapping, executed.items);

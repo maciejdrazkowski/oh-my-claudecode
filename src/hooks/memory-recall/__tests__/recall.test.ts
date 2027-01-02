@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { secretsDir, setSecret } from '../../../../scripts/lib/secret-store.mjs';
+import { isOffRecordEgress, setOffRecord } from '../../../../scripts/lib/off-record-gate.mjs';
 import { deletePage, getWikiDir, serializePage, writePage } from '../../wiki/storage.js';
 import { getOmcRoot } from '../../../lib/worktree-paths.js';
 import { findMemoryDoc, globalWikiDir, refreshIndex, searchMemoryWiki } from '../../wiki/memory-index.js';
@@ -33,7 +34,7 @@ import { readEntry } from '../../../features/memory/entries.js';
 import { globalWikiOf } from '../../../features/memory/global.js';
 import { askJudge, endpointAllowed, hintFor, judgeConfigFrom, rerankConfigFrom, rerankScores, selectRelevant, summarizeHits } from '../judge.js';
 import { memoryEgress } from '../../../lib/external-policy.js';
-import { commitSessionStartMemory, recallForPrompt, sessionStartMemory } from '../bridge.js';
+import { commitSessionStartMemory, recallForPrompt, recallPostCompact, recallPreCompact, sessionStartMemory } from '../bridge.js';
 import { recordFeedback, recordOwnerCorrection } from '../../memory-utility/record.js';
 import { readObservations } from '../../../lib/memory-utility/observations.js';
 import { utilityEffects } from '../../../lib/memory-utility/projection.js';
@@ -942,6 +943,33 @@ describe('approved items under OMC_MEMORY=1', () => {
     expect((await ask(SCHEDULE_PROMPT)).context).toContain(`- wiki:deploy: ${CHANGED}`);
   });
 
+  it('lists the approved text that replaced a shown one before a compaction, not the shown text', async () => {
+    await writeSchedule(SUMMARY);
+    approveAsSaved('deploy.md');
+    await ask(SCHEDULE_PROMPT);
+
+    await writeSchedule(CHANGED);
+    approveAsSaved('deploy.md');
+    const text = await preCompactText(root, SESSION);
+    expect(text).toContain(`- wiki:deploy: ${CHANGED}`);
+    expect(text).not.toContain(SUMMARY);
+  });
+
+  it('lists the current approved text of a page that the state recorded with an older text', async () => {
+    await writeSchedule(SUMMARY);
+    approveAsSaved('deploy.md');
+    // A session that ran without OMC_MEMORY recorded the page with the text it had then, as a free hit.
+    const older = 'Deploy schedule: ship on Monday';
+    writeState(root, SESSION, {
+      ...emptyState(),
+      turn: 1,
+      freeInjected: { 'wiki:deploy': { turn: 1, sha256: sha256Of(older), preview: older } },
+    });
+    const text = await preCompactText(root, SESSION);
+    expect(text).toContain(`- wiki:deploy: ${SUMMARY}`);
+    expect(text).not.toContain('Monday');
+  });
+
   it('does not show again a page the session start showed, and shows it again after a compaction', async () => {
     await writeSchedule(SUMMARY);
     approveAsSaved('deploy.md');
@@ -1082,6 +1110,17 @@ describe('a page whose mirrored file is missing under OMC_MEMORY=1', () => {
     expect(vi.mocked(mirrorPresence)).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the page in the prompt recall when the state of its mirrored file is unknown', async () => {
+    mirroredPage('rule');
+    vi.mocked(mirrorPresence).mockImplementationOnce(() => ({ state: 'unknown', reason: 'cannot read the file (EACCES)' }));
+
+    const result = await runRecall({
+      root, cwd: root, utilityRoot: root, sessionId: SESSION, prompt: TASK, env: { OMC_MEMORY: '1' }, now: Date.now(),
+    });
+    expect(result.context).toContain('wiki:rule');
+    expect(result.context).toContain(SUMMARY);
+  });
+
   it('reads no file for a page that mirrors none, on the prompt recall or on a session start', async () => {
     writePage(root, wikiPage('plain.md', 'Refund plain', 'Refund notes in full.', { recall: true, recall_summary: SUMMARY, created: OLD }));
     approveAsSaved('plain.md');
@@ -1176,6 +1215,25 @@ describe('prompt hook in a directory in no project', () => {
     expect(await homePrompt(SESSION) ?? '').not.toContain('No longer in memory');
   });
 
+  it('lists an approved library entry before a compaction in the home directory, not an unapproved one, and injects it again after the compaction', async () => {
+    writeLibrary('rule.md', 'Schedule rule', APPROVED);
+    approveGlobalEntry('rule.md', libraryDigest('rule.md'));
+    const session = `${SESSION}-compact`;
+    expect(await homePrompt(session)).toContain(APPROVED);
+    // A record of a library entry that is not approved is left in the state: the list does not give it.
+    const state = readState(null, session);
+    writeState(null, session, {
+      ...state,
+      injected: { ...state.injected, 'global:draft': { turn: state.turn, sha256: sha256Of(DRAFT), preview: DRAFT } },
+    });
+    const listed = await recallPreCompact({ cwd: home, sessionId: session });
+    expect(listed).toContain(`- global:rule: ${APPROVED}`);
+    expect(listed).not.toContain('global:draft');
+
+    recallPostCompact({ cwd: home, sessionId: session });
+    expect(await homePrompt(session)).toContain(APPROVED);
+  });
+
   it('gives a repository whose .git file names no git directory nothing, though the home directory gets the approved entry', async () => {
     writeLibrary('rule.md', 'Schedule rule', APPROVED);
     approveGlobalEntry('rule.md', libraryDigest('rule.md'));
@@ -1192,6 +1250,30 @@ describe('prompt hook in a directory in no project', () => {
     approveGlobalEntry('rule.md', libraryDigest('rule.md'));
     expect(await homePrompt(`${SESSION}-plain`)).toContain(APPROVED);
     expect(await homePrompt(`${SESSION}-off-record`, `omc: no-recall\n${RULE_PROMPT}`)).toBeNull();
+  });
+
+  it('marks a home prompt of an off-record session for the egress gate, and clears the mark on record again', async () => {
+    writeLibrary('rule.md', 'Schedule rule', APPROVED);
+    approveGlobalEntry('rule.md', libraryDigest('rule.md'));
+    const env = { OMC_OFF_RECORD: '1', OMC_JEV_LOG_DIR: path.join(home, 'jev') };
+    expect(await homePrompt(`${SESSION}-on-record`)).toContain(APPROVED);
+
+    setOffRecord({ sessionId: SESSION, offRecord: true }, env);
+    expect(isOffRecordEgress({ sessionId: SESSION, prompt: RULE_PROMPT }, env)).toBe(true);
+
+    setOffRecord({ sessionId: SESSION, offRecord: false }, env);
+    expect(isOffRecordEgress({ sessionId: SESSION, prompt: RULE_PROMPT }, env)).toBe(false);
+  });
+
+  it('injects nothing into a home prompt that runs past its deadline, and injects the entry on the next prompt', async () => {
+    writeLibrary('rule.md', 'Schedule rule', APPROVED);
+    approveGlobalEntry('rule.md', libraryDigest('rule.md'));
+
+    const late = await runRecall({
+      root: null, cwd: home, utilityRoot: null, sessionId: SESSION, prompt: RULE_PROMPT, now: Date.now(), deadline: Date.now() - 1,
+    });
+    expect(late.context).toBeNull();
+    expect(await homePrompt(SESSION)).toContain(APPROVED);
   });
 
   it('keeps a project prompt as it was, and writes no library state for it', async () => {

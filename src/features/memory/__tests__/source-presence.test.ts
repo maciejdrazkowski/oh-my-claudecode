@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync, type PathLike } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, win32 } from 'node:path';
+import { join, resolve, win32 } from 'node:path';
 import {
   isInsideDirectory,
   MIRROR_SOURCE_PREFIX,
@@ -13,6 +13,23 @@ import {
 
 // Removing read access is not possible as root, and Windows has no read bit to remove.
 const canLoseReadAccess = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+// A path the test denies read access to: the access check fails with EACCES for it, as it would for a file without permission. Works as
+// root and on Windows, where the permission bits cannot be removed.
+const denied = vi.hoisted(() => ({ path: undefined as string | undefined }));
+
+vi.mock('node:fs', async importOriginal => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    accessSync: (path: PathLike, mode?: number) => {
+      if (denied.path !== undefined && String(path) === denied.path) {
+        throw Object.assign(new Error(`EACCES: permission denied, access '${denied.path}'`), { code: 'EACCES' });
+      }
+      return actual.accessSync(path, mode);
+    },
+  };
+});
 
 let base: string;
 let dir: string;
@@ -48,6 +65,18 @@ describe('mirrorPresence', () => {
 
     writeFileSync(join(dir, 'notes'), 'not a folder');
     expect(mirrorPresence(join(dir, 'notes', 'spec.md'), dir)).toEqual({ state: 'missing' });
+  });
+
+  it('a file the process cannot read is unknown, and is not taken for a missing file', () => {
+    const file = join(dir, 'docs', 'spec.md');
+    writeFileSync(file, 'text');
+    denied.path = resolve(file);
+    try {
+      expect(mirrorPresence(file, dir)).toEqual({ state: 'unknown', reason: 'cannot read the file (EACCES)' });
+      expect(() => mirrorSource(file, dir)).toThrow('cannot read the file (EACCES)');
+    } finally {
+      denied.path = undefined;
+    }
   });
 
   it.skipIf(!canLoseReadAccess)('a file without read permission is unknown, and is not taken for a missing file', () => {

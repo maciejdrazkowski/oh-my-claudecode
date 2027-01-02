@@ -238,18 +238,18 @@ export function commitSessionStartMemory(input: { cwd: string; sessionId: string
 export async function recallPreCompact(target: HookTarget): Promise<string> {
   if (recallMode() !== 'on') return '';
   try {
-    const root = hookMemoryRoot(target.cwd);
-    return root === null ? '' : await preCompactText(root, target.sessionId);
+    const scope = memoryScopeOf(target.cwd);
+    return scope === null ? '' : await preCompactText(scope.root, target.sessionId);
   } catch {
     return '';
   }
 }
 
-/** Clears the dedupe state after a compaction. */
+/** Clears the dedupe state after a compaction. A directory in no project keeps its state in the library's folder. */
 export function recallPostCompact(target: HookTarget): void {
   try {
-    const root = hookMemoryRoot(target.cwd);
-    if (root !== null) postCompactClear(root, target.sessionId);
+    const scope = memoryScopeOf(target.cwd);
+    if (scope !== null) postCompactClear(scope.root, target.sessionId);
   } catch {
     // Fail-open: a state file that cannot be written leaves the dedupe as it was.
   }
