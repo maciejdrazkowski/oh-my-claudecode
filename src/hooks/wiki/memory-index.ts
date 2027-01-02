@@ -62,8 +62,9 @@ export const MEMORY_INDEX_SCHEMA_VERSION = 12;
 
 /**
  * BM25 column weights in the order of the memory_fts columns: title, aliases, tags, content.
- * Title 8, aliases 6 and content 1 make a match in a page's name outweigh the same word in its body, so the page
- * a user names is found first; the tags weight 4 is this module's addition, as the current keyword scan also counts tags.
+ * Title 8, aliases 6 and content 1 make a match in a page's name outweigh the same word in its body when the candidates are
+ * picked, so the page a user names is more likely to be read. The order of the results is set by memory-rank.ts and by
+ * rankMatches, not by these weights. The tags weight 4 is this module's addition, as the current keyword scan also counts tags.
  */
 const BM25_WEIGHTS = '8.0, 6.0, 4.0, 1.0';
 

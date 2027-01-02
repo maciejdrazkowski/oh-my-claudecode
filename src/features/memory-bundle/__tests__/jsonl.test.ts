@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_JSONL_LINE_BYTES,
   type MemoryEntry,
@@ -298,6 +298,26 @@ describe('memory import plan', () => {
 
 describe('memory import private blocks', () => {
   const on = { OMC_PRIVATE_TAGS: '1' };
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('a simple export line that starts with a private block takes its title from the text that remains', () => {
+    vi.stubEnv('OMC_PRIVATE_TAGS', '1');
+    const read = parseMemoryJsonl(JSON.stringify({ content: '<private>\ntoken-1\n</private>\nUse pnpm here.' }));
+    expect(read.bad).toEqual([]);
+    const kept = withoutPrivateBlocks(read.entries[0]);
+    expect(kept?.title).toBe('Use pnpm here.');
+    expect(kept?.body).not.toContain('token-1');
+  });
+
+  it('a simple export line that is private from its first character to its end is left out', () => {
+    vi.stubEnv('OMC_PRIVATE_TAGS', '1');
+    const read = parseMemoryJsonl(JSON.stringify({ content: '<private>only\nsecret</private>' }));
+    expect(read.bad).toEqual([]);
+    expect(withoutPrivateBlocks(read.entries[0])).toBeNull();
+  });
 
   it('removes the private blocks of every text field when OMC_PRIVATE_TAGS is 1', () => {
     const entry = owner({

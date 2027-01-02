@@ -1616,6 +1616,65 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(context).not.toContain("OBS-ROW-");
   }, 60_000);
 
+  it("cuts the working notes of a compaction by lines when the budget holds the waiting line but not the whole notes", () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const filler = Array.from({ length: 40 }, (_unused, line) => `- filler note ${line} ${"f".repeat(50)}`);
+    const working = ["- 2027-01-01 10:00 CUT-NOTE-START-MARK", ...filler, "- 2027-01-01 10:00 CUT-NOTE-END-MARK"].join("\n");
+    // The start with the Priority Context and the waiting line, and no notes, is measured first; the budget then leaves 300 characters beside them for the notes.
+    const measured = runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: WAITING_LINE, working: null }, join(base, "cut-notes-base")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "compact",
+    );
+    expect(measured).toContain(WAITING_LINE);
+    const budget = measured.length + 300;
+    const context = runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: WAITING_LINE, working }, join(base, "cut-notes")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("CUT-NOTE-START-MARK");
+    expect(context).not.toContain("CUT-NOTE-END-MARK");
+  }, 60_000);
+
+  it("keeps the working notes of a compaction whole when the budget holds them with the Priority Context but not the waiting line", () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const working = `- 2027-01-01 10:00 WHOLE-NOTE-START-MARK ${"n".repeat(300)} WHOLE-NOTE-END-MARK`;
+    const measured = runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: null, working }, join(base, "whole-notes-base")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "compact",
+    );
+    expect(measured).toContain("WHOLE-NOTE-END-MARK");
+    // The budget leaves 50 characters beside the Priority Context and the notes, too few for the waiting block.
+    const budget = measured.length + 50;
+    const context = runHook(
+      answeringScript({ blocks: [], shown: [], waitingLine: WAITING_LINE, working }, join(base, "whole-notes")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("WHOLE-NOTE-START-MARK");
+    expect(context).toContain("WHOLE-NOTE-END-MARK");
+  }, 60_000);
+
   // The model overlay is fitted before the memory pages, so the pages come after it in the budget. Its index and text are a fixture in the copy
   // of the plugin, and CLAUDE_MODEL names the one model it matches.
   const OVERLAY_TEXT = [

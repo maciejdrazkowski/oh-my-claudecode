@@ -658,7 +658,7 @@ describe('participantReports net gain by language', () => {
   it('leaves the eval set out of the combined figures, which are the memory-compare sets only', () => {
     // Only the pl question counts: no gain at hit@3, and the rank-5 question is the one gain at hit@8.
     expect(reports['omc-w']?.rivals?.['rival-default']?.combinedNet).toEqual({ hit3: 0, hit8: 1 });
-    expect(reports['omc-w']?.combinedEval?.queries).toBe(1);
+    expect(reports['omc-w']?.combined?.queries).toBe(1);
   });
 });
 
@@ -944,7 +944,7 @@ describe('participantReports with asOf questions and search time', () => {
   const reports = participantReports(outcomes, ['pl']);
 
   it('leaves the asOf questions out of the combined eval set', () => {
-    expect(reports['omc-l']?.combinedEval?.queries).toBe(1);
+    expect(reports['omc-l']?.combined?.queries).toBe(1);
   });
 
   it('reports the asOf questions apart', () => {

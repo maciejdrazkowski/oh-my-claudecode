@@ -227,7 +227,9 @@ function parseForeign(raw: Record<string, unknown>): Result<MemoryEntry> {
   const entry: MemoryEntry = {
     id: isId(id) ? id : `ext-${digest}`,
     origin: 'imported',
-    title: titleOf(content),
+    // Read from the text the private-tag switch leaves, as withoutPrivateBlocks reads it, so a line that starts with a private block
+    // keeps a title. The id stays a digest of the raw content.
+    title: titleOf(importText(content)) || titleOf(content),
     body: content,
   };
   if (created !== undefined) entry.created = created;

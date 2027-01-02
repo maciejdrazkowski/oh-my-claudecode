@@ -33,7 +33,7 @@ export interface BlacklistEntry {
   createdAt: string;
 }
 
-/** Longest regex pattern accepted; it bounds the cost of each match, since the list is checked on every tool call. */
+/** Longest regex pattern accepted. It limits the pattern's size, not the match time (see the file header). */
 export const MAX_REGEX_LENGTH = 256;
 
 /** blacklistRootOf of each directory whose git lookup answered, kept for the life of the process: the PreToolUse hook reads the list on every tool call. */

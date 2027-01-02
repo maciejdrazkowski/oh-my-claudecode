@@ -4144,19 +4144,12 @@ ${framed}
       // Only after that are the notes left out with the pages. When no set fits, the rules, the pages and the waiting line are kept alone, then the
       // pages and the waiting line without the rules. Without the answer the steps are the ones above.
       const fittedBlocks = [pendingRestoreMessage, ...handoffDelivered, ...planDelivered, ...noteDelivered].filter((block) => block && messages.includes(block));
-      // With the memory module's answer, the Priority Context and the working notes are required in every candidate when they fit together with the
-      // rules. The waiting line is measured on its own with the rules, so the notes queued ahead of it cannot push it out of the required set.
-      // Without the answer, or when they do not fit with the rules, nothing is added to the required blocks.
+      // With the memory module's answer, the Priority Context, the working notes and the waiting line are required in every candidate when they fit
+      // together with the rules. Without the answer, or when they do not fit with the rules, nothing is added to the required blocks.
       const guardFloor = memoryContext.answered
         ? buildSessionStartAdditionalContext([...messages, memoryContext.rules, memoryContext.working, memoryContext.waiting].filter(Boolean), isStable)
         : '';
-      const waitingFloor = memoryContext.answered
-        ? buildSessionStartAdditionalContext([...messages, memoryContext.rules, memoryContext.waiting].filter(Boolean), isStable)
-        : '';
-      const guarded = [
-        ...[notepadBlock, memoryContext.working].filter((block) => block && guardFloor.includes(block)),
-        ...[memoryContext.waiting].filter((block) => block && waitingFloor.includes(block)),
-      ];
+      const guarded = [notepadBlock, memoryContext.working, memoryContext.waiting].filter((block) => block && guardFloor.includes(block));
       const workingGuarded = guarded.includes(memoryContext.working);
       const fittingWith = (texts) => {
         const candidate = [...messages, ...texts];

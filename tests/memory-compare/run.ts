@@ -8,9 +8,10 @@
  *   npx tsx tests/memory-compare/run.ts [--lang pl,en] [--split tune|eval] [--private <file>] [--rival <command>]
  *     [--wrapper <command>] [--rival-env-prefix <PREFIX_>] [--phrasings <file>] > report.json
  *
- * --split chooses the split that every set is read and scored on: eval (the default) or tune. Each run uses one split, and
- * the report names it in settings.split. Use tune to choose settings and eval for the reported measurement. Any other value
- * is refused before anything is measured.
+ * --split chooses the split that every set is scored on: eval (the default) or tune. Each run uses one split, and the
+ * report names it in settings.split. Use tune to choose settings and eval for the reported measurement. Any other value
+ * is refused before anything is measured. The memory-eval sets hold only that split as loaded; the memory-compare sets
+ * hold all their questions and score only that split.
  *
  * --rival-env-prefix names the variables the rival and the overlay read their settings from: <PREFIX_>DB_PATH and
  * <PREFIX_>CONFIG. It is required with --rival and with --wrapper. A prefix the program does not read starts it on its own settings,
@@ -575,7 +576,7 @@ function participantsOf(options: Options): Participant[] {
 
 export interface Options {
   languages: string[];
-  /** The split every set is read and scored on: eval by default, tune with --split tune. */
+  /** The split every set is scored on: eval by default, tune with --split tune. */
   split: Split;
   privateFile: string | null;
   rival: string | null;
@@ -776,8 +777,8 @@ export interface ParticipantReport {
    * Scored split of the memory-compare sets together, without the asOf questions: the decision set, with each kind's hit rate. It
    * counts questions, not scenarios: each scenario has one question in each of the 9 languages, so it counts 9 times.
    */
-  combinedEval?: Summary;
-  /** The asOf questions of all public sets, scored split; reported apart from combinedEval. */
+  combined?: Summary;
+  /** The asOf questions of all public sets, scored split; reported apart from combined. */
   changedAsOf?: Summary;
   /** Returned texts of a mustHide entry in every loaded question of every set, asOf and private set included. Must be 0. */
   mustHideLeaks?: number;
@@ -872,7 +873,7 @@ export function participantReports(
       sets,
       stored: Object.fromEntries(outcome.stored ?? []),
       privateSet,
-      combinedEval: combined.get(outcome.name),
+      combined: combined.get(outcome.name),
       changedAsOf: summarize(asOfOf(outcome, publicNames)),
       mustHideLeaks: summarize(everything).mustHideLeaks,
       falseAnswersNote: outcome.omc || gateDecided ? null : FALSE_ANSWERS_NOTE,

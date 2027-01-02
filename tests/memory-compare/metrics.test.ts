@@ -386,7 +386,7 @@ describe('participantReports scores the chosen split', () => {
   it('scores the tune split when asked for it, and keeps its asOf question apart', () => {
     const report = participantReports([outcome], ['pl'], 'tune')['omc-w'];
     expect(report?.sets?.pl?.queries).toBe(3);
-    expect(report?.combinedEval?.queries).toBe(3);
+    expect(report?.combined?.queries).toBe(3);
     expect(report?.changedAsOf?.queries).toBe(1);
   });
 });
