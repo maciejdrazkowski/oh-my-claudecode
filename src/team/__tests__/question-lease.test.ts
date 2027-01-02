@@ -1,5 +1,6 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -110,7 +111,10 @@ describe('question lease', () => {
   let cwd: string;
 
   beforeEach(async () => {
-    cwd = await mkdtemp(join(tmpdir(), 'omc-question-lease-'));
+    cwd = realpathSync.native(await mkdtemp(join(tmpdir(), 'omc-question-lease-')));
+    // The project is not a git repository, so its state root is shared by every such project under OMC_STATE_DIR. Each test gets its
+    // own root, so a task that an earlier test left claimed is not the task a later test claims.
+    process.env.OMC_STATE_DIR = join(cwd, 'state');
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(start);
   });

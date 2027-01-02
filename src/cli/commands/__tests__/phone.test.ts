@@ -17,7 +17,7 @@ import { placeCall, type CallResult } from '../../../phone/call.js';
 import { readPhoneConfig, writePhoneConfig } from '../../../phone/config.js';
 import { isExternalLLMDisabled } from '../../../lib/security-config.js';
 import { getRuntimePackageVersion } from '../../../lib/version.js';
-import { incomingCallDeps } from '../../../phone/incoming-call.js';
+import { HINT_NOT_SET, incomingCallDeps } from '../../../phone/incoming-call.js';
 import { installLivekit, livekitDir, livekitStatus, removeLivekit, startLivekit, stopLivekit } from '../../../phone/livekit.js';
 import { missedCallDeps } from '../../../phone/missed-call.js';
 import { phonePaths } from '../../../phone/paths.js';
@@ -1335,6 +1335,15 @@ describe('omc phone incoming-call', () => {
     delete process.env.OMC_PHONE;
     expect(await runPhone('incoming-call', 'off')).toBe(3);
     expect(errors.join('\n')).toContain('OMC_PHONE=1');
+    expect(incomingCallDeps).not.toHaveBeenCalled();
+    expect(readPhoneConfig().incomingCall).toBe(true);
+    expect(stopVoice).not.toHaveBeenCalled();
+  });
+
+  it('off without phone.accountId refuses with exit 3, asks Twilio nothing, and keeps the incoming calls on', async () => {
+    writePhoneConfig({ incomingCall: true, accountId: undefined });
+    expect(await runPhone('incoming-call', 'off')).toBe(3);
+    expect(errors.join('\n')).toContain(HINT_NOT_SET);
     expect(incomingCallDeps).not.toHaveBeenCalled();
     expect(readPhoneConfig().incomingCall).toBe(true);
     expect(stopVoice).not.toHaveBeenCalled();

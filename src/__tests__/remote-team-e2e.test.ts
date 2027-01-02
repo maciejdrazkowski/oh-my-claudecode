@@ -321,6 +321,8 @@ function hostEnvironment(f: Fixture): Record<string, string> {
     USERPROFILE: f.hostUser,
     TMUX_TMPDIR: f.hostTmux,
     PATH: [f.hostBin, process.env.PATH ?? ''].join(delimiter),
+    // The fixture's agents live under node_modules/.cache, which is not a standard CLI location: the trust list names this one folder.
+    OMC_TRUSTED_CLI_DIRS: f.hostBin,
     ...GIT_IDENTITY,
   };
 }
@@ -346,6 +348,8 @@ function leaderEnv(session: string, extra: Record<string, string> = {}): NodeJS.
     OMC_TEAM_MULTIPLEXER: 'tmux',
     CLAUDE_SESSION_ID: session,
     PATH: [f.leaderBin, f.sshBin, process.env.PATH ?? ''].join(delimiter),
+    // The fixture's fake `claude` lives under node_modules/.cache, which is not a standard CLI location: the trust list names this one folder.
+    OMC_TRUSTED_CLI_DIRS: f.leaderBin,
     ...extra,
   };
 }
