@@ -53,6 +53,7 @@ import { MAX_VERIFY_COMMANDS, MAX_VERIFY_COMMAND_LENGTH, VERIFY_COMMAND_PATTERN 
 import { getOmcConfigDir } from '../../utils/config-dir.js';
 import { atomicWriteJsonSync } from '../../lib/atomic-write.js';
 import { terminalText } from '../../lib/terminal-text.js';
+import { quoteForCmd } from '../tmux-utils.js';
 
 /** Read-only git commands ralph's stale-PRD detection and gitGrep checks need. */
 const RALPH_AFK_READONLY_GIT = ['git status', 'git log', 'git diff', 'git rev-parse', 'git show', 'git merge-base'];
@@ -362,7 +363,7 @@ Examples:
         // With --json, stdout carries one JSON document, also for a refusal.
         const refuseLaunch = (reason: string, details: Record<string, unknown> = {}): void => {
           const note = `launch refused — ${reason}`;
-          console.log(options.json ? JSON.stringify({ plan, outcomes: [], note, ...details }, null, 2) : note);
+          console.log(options.json ? jsonForTerminal({ plan, outcomes: [], note, ...details }, 2) : note);
           process.exitCode = 1;
         };
         const resolution = resolveFeedbackCommands(directory, sessionId);
@@ -391,6 +392,7 @@ Examples:
           refuseLaunch(approvalRefusal, {
             approvalCode: feedbackApprovalCode(declaredFeedback, directory),
             refusedCommands: declaredFeedback.map(commandText),
+            refusedCommandsRaw: declaredFeedback,
           });
           return;
         }
@@ -647,11 +649,24 @@ interface FeedbackApprovalRead {
 /**
  * A command as the user must see it before approving: every character that is invisible, reorders text, or is a space other
  * than U+0020 is shown as an escape. Stricter than `terminalText`, which other commands use for prose, where joiners belong to words and emoji.
+ * Invisible characters are escaped before `terminalText` runs, so they take the braced form; bidirectional controls keep `terminalText`'s form.
  */
 function commandText(value: string): string {
-  return terminalText(value).replace(/[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?!\u0020)\p{Zs}/gu, (character) => (
+  return terminalText(value.replace(/(?!\p{Bidi_Control})[\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]|(?!\u0020)\p{Zs}/gu, (character) => (
     `\\u{${character.codePointAt(0)!.toString(16)}}`
-  ));
+  )));
+}
+
+/**
+ * JSON text for a terminal: U+007F-U+009F and the format, line and paragraph separator characters are written as \uXXXX escapes,
+ * one per UTF-16 code unit. `JSON.parse` reads back the same values, so a consumer of the JSON sees the command as it is.
+ */
+function jsonForTerminal(value: unknown, space?: number): string {
+  return JSON.stringify(value, null, space).replace(/[\u007f-\u009f\p{Cf}\p{Zl}\p{Zp}]/gu, (character) => {
+    let escaped = '';
+    for (let index = 0; index < character.length; index += 1) escaped += `\\u${character.charCodeAt(index).toString(16).padStart(4, '0')}`;
+    return escaped;
+  });
 }
 
 /**
@@ -731,9 +746,13 @@ function describeFeedbackSource(source: FeedbackCommandSource | undefined): stri
   return 'ralph loop gate commands (pinned before the first worker session)';
 }
 
-/** A plain word is printed as it is: cmd.exe would pass single quotes on as part of the value. */
+/**
+ * Quotes a value for the shell that will run the printed command: quoteForCmd on Windows (cmd.exe and PowerShell), single quotes
+ * elsewhere. A plain word is printed as it is.
+ */
 function shellQuote(value: string): string {
   if (/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)) return value;
+  if (process.platform === 'win32') return quoteForCmd(value);
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
@@ -1056,6 +1075,16 @@ export function ralphCloseout(
   return written ? 0 : 1;
 }
 
+/** Whether a directory name is a valid session id; a session directory with another name cannot hold a session. */
+function isSessionId(name: string): boolean {
+  try {
+    validateSessionId(name);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The verify action, extracted so tests can drive it directly. Exit code is the contract. */
 export function ralphVerify(options: { json?: boolean; session?: string; writeBaseline?: boolean; timeout?: string; timeoutMs?: number; fresh?: boolean; approve?: boolean | string; trustedCommands?: string[] }, directory: string = process.cwd(), now: Date = new Date()): number {
   const stateRoot = getOmcRoot(directory);
@@ -1074,7 +1103,7 @@ export function ralphVerify(options: { json?: boolean; session?: string; writeBa
     try {
       const sessionsRoot = join(stateRoot, 'state', 'sessions');
       const candidates = readdirSync(sessionsRoot, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && existsSync(baselinePath(stateRoot, entry.name)))
+        .filter((entry) => entry.isDirectory() && isSessionId(entry.name) && existsSync(baselinePath(stateRoot, entry.name)))
         .map((entry) => entry.name);
       if (candidates.length === 1) sessionId = candidates[0];
       else if (candidates.length > 1) {
@@ -1108,7 +1137,7 @@ export function ralphVerify(options: { json?: boolean; session?: string; writeBa
     const refuse = (message: string): number => {
       console.error(`omc ralph verify refused: ${message}`);
       if (options.json) {
-        console.log(JSON.stringify({ sessionId: sessionId || null, baselinePresent: Boolean(baseline), commands: [], refusedCommands: safeCommands, approvalCode, newFailures: [], resolvedFailures: [], unrunnableCommands: [], error: message }));
+        console.log(jsonForTerminal({ sessionId: sessionId || null, baselinePresent: Boolean(baseline), commands: [], refusedCommands: safeCommands, refusedCommandsRaw: commands, approvalCode, newFailures: [], resolvedFailures: [], unrunnableCommands: [], error: message }));
       }
       return 1;
     };
