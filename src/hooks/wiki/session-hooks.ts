@@ -113,14 +113,17 @@ export function onPreCompact(data: { cwd?: string }): { additionalContext?: stri
     if (pages.length === 0) return {};
 
     const allPages = readAllPages(root);
-    const categories = [...new Set(allPages.map(p => p.frontmatter.category))];
     const latestUpdate = allPages
       .map(p => p.frontmatter.updated)
       .sort()
       .reverse()[0] || 'unknown';
+    // Under OMC_MEMORY=1 the categories are left out: they name pages that may not be approved yet.
+    const categories = memorySwitch('memory', process.env)
+      ? ''
+      : ` | categories: ${[...new Set(allPages.map(p => p.frontmatter.category))].join(', ')}`;
 
     return {
-      additionalContext: `[Wiki: ${pages.length} pages | categories: ${categories.join(', ')} | last updated: ${latestUpdate}]`,
+      additionalContext: `[Wiki: ${pages.length} pages${categories} | last updated: ${latestUpdate}]`,
     };
   } catch {
     return {};

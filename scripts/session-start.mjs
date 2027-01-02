@@ -2688,7 +2688,7 @@ async function workspaceAdvisoryMessages({ directory, omcRoot, memoryOmc, data, 
     } catch { /* best-effort: the refresh never breaks SessionStart */ }
   }
   // The project memory summary waits for the memory context: its rules are left out when the memory module answered.
-  const [memory, wiki, summary, autoMemory, tree, repoMap, observations, external] = await Promise.all([
+  const [memory, wiki, summary, autoMemory, tree, repoMap, observationTexts, external] = await Promise.all([
     memoryPending,
     settledStep(absorbedWikiIndex(data, rescanChild)),
     projectMemoryModules ? projectMemorySummaryMessage(projectMemoryRoot, projectMemoryModules, directory, memoryPending) : null,
@@ -2701,13 +2701,14 @@ async function workspaceAdvisoryMessages({ directory, omcRoot, memoryOmc, data, 
   const wikiMessage = wiki && envelopeText ? envelopeText.untrustedEnvelopeAround(wiki, 'file-content') : wiki;
   if (wikiMessage && envelopeText) indivisibleMessages.add(wikiMessage);
   if (autoMemory && envelopeText) indivisibleMessages.add(autoMemory);
-  const observationMessage = observations && envelopeText ? envelopeText.untrustedEnvelopeAround(observations, 'file-content') : observations;
-  if (observationMessage && envelopeText) indivisibleMessages.add(observationMessage);
+  // The full index is in the advisories; the short one is the same rows in a smaller text, which the chain in main may take in its place.
+  const observationIndex = observationTexts ? { full: observationIndexFramed(observationTexts.full), short: observationIndexFramed(observationTexts.short) } : null;
   const quota = quotaHorizonNote({ omcRoot, sessionId });
   const memoryContext = memory ?? NO_MEMORY_START;
   return {
-    advisories: [memoryContext.working, memoryContext.rules, memoryContext.pages, memoryContext.waiting, memoryContext.notice, wikiMessage, summary, autoMemory, observationMessage, quota?.text, escalation, external, ...(await runs), changeWindowAdvisory(directory), referencesMessage(directory)].filter(Boolean),
+    advisories: [memoryContext.working, memoryContext.rules, memoryContext.pages, memoryContext.waiting, memoryContext.notice, wikiMessage, summary, autoMemory, observationIndex?.full, quota?.text, escalation, external, ...(await runs), changeWindowAdvisory(directory), referencesMessage(directory)].filter(Boolean),
     memory: memoryContext,
+    observationIndex,
     tree,
     autoMemory,
     quota,
@@ -2861,9 +2862,13 @@ async function externalStartMessage(directory, deadline) {
 
 const EXTERNAL_START_MAX_MS = 3000;
 
+// The sizes of the observation index: the full index, and the short one the start takes when the full one would push the memory pages out.
+const OBSERVATION_INDEX_BYTES = 2000;
+const OBSERVATION_INDEX_SHORT_BYTES = 900;
+
 // The observation index (OMC_OBSERVATIONS=1): the newest observations of the project, left out of sessions ever switched off-record.
 // `eventsRoot` is the .omc the observer writes to (the memory location under OMC_MEMORY=1; null when it is refused). Null without the
-// switch, the store or rows.
+// switch, the store or rows. Otherwise the result is `{ full, short }`, both built from the same rows, as plain text (see observationIndexFramed).
 async function observationIndexMessage(eventsRoot, directory) {
   if (!observationsOn(process.env) || eventsRoot === null) return null;
   // The store opens inside the guard: a damaged or foreign events database leaves out the index, never the start context.
@@ -2874,12 +2879,25 @@ async function observationIndexMessage(eventsRoot, directory) {
     const rows = observationRowsOnRecord(db, INDEX_ROWS, offRecordEverSync);
     if (rows.length === 0) return null;
     const mode = explicitMode(await resolveMode({ cwd: directory, env: process.env }));
-    return observationIndexLines(rows, { maxBytes: 2000, reference: eventsDbPath(eventsRoot), mode: mode?.id ?? null });
+    const options = { reference: eventsDbPath(eventsRoot), mode: mode?.id ?? null };
+    return {
+      full: observationIndexLines(rows, { ...options, maxBytes: OBSERVATION_INDEX_BYTES }),
+      short: observationIndexLines(rows, { ...options, maxBytes: OBSERVATION_INDEX_SHORT_BYTES }),
+    };
   } catch {
     return null;
   } finally {
     closeEvents(db);
   }
+}
+
+// An observation index text as the start carries it. Under the untrusted-data envelope it is framed and registered as indivisible, so the
+// budget leaves it out whole or keeps it whole; without the envelope it is returned as it is.
+function observationIndexFramed(text) {
+  if (!envelopeText) return text;
+  const message = envelopeText.untrustedEnvelopeAround(text, 'file-content');
+  indivisibleMessages.add(message);
+  return message;
 }
 
 // Observation state of a session at SessionStart (OMC_OBSERVATIONS=1 only). After a compaction the host drops the index block that the
@@ -4103,7 +4121,7 @@ ${framed}
     // context, restore included, still fits, so a slow or failing step drops only its own text.
     // The batch collect runs beside the advisories and reports to the user (systemMessage), not to the model context.
     const batchLine = batchCollectMessage(directory);
-    const { advisories: workspaceAdvisories, memory: memoryContext, tree, autoMemory, quota, repoMap, refreshOffNotice } = await workspaceAdvisoryMessages({ directory, omcRoot, memoryOmc, data, sessionId, projectMemoryModules, projectMemoryRoot, autoStore, deadline: sessionStartDeadline });
+    const { advisories: workspaceAdvisories, memory: memoryContext, observationIndex, tree, autoMemory, quota, repoMap, refreshOffNotice } = await workspaceAdvisoryMessages({ directory, omcRoot, memoryOmc, data, sessionId, projectMemoryModules, projectMemoryRoot, autoStore, deadline: sessionStartDeadline });
     if (refreshOffNotice) userMessages.push(cleanBlock(refreshOffNotice));
     const advisories = [...workspaceAdvisories, await whatsNewNoticeMessage()].filter(Boolean);
     const batchNotice = await batchLine;
@@ -4111,8 +4129,9 @@ ${framed}
     if (advisories.length > 0) {
       // The blocks fitted before the advisories (restore, handoff, plan, branch note) stay whole with them. When the advisories push one of
       // them out, the auto memory advisory (the largest) is dropped first, then the memory pages are cut to the whole pages that fit (or dropped), then the pages with the working notes, then
-      // both with the auto memory advisory. The waiting line is kept by these steps; all advisories are dropped only when no such set fits.
-      // A candidate must also keep each memory pages section whole that it carries, so a section the budget cuts is never shown partly.
+      // both with the auto memory advisory. A candidate must also keep each memory pages section whole that it carries, so a section the budget cuts is never shown partly.
+      // With the memory module's answer the observation index is offered in its short form before any page is cut, because the full index takes
+      // its room ahead of the pages. When no set fits, the rules, the pages and the waiting line are kept alone. Without the answer the steps are the ones above.
       const fittedBlocks = [pendingRestoreMessage, ...handoffDelivered, ...planDelivered, ...noteDelivered].filter((block) => block && messages.includes(block));
       const fittingWith = (texts) => {
         const candidate = [...messages, ...texts];
@@ -4125,7 +4144,11 @@ ${framed}
       const withoutMemoryPages = (texts) => texts.filter((advisory) => advisory !== memoryContext.pages && advisory !== memoryContext.working);
       // The memory pages cut to the most whole pages that a candidate keeps with the blocks; when no page fits, the pages are left out.
       const fittingWithPagesCut = (texts) => fitMemoryPages(memoryContext, (pagesMessage) => fittingWith(texts.map((text) => (text === memoryContext.pages ? pagesMessage : text)))) ?? fittingWith(withoutPages(texts));
-      const kept = fittingWith(advisories) ?? fittingWith(withoutAuto(advisories)) ?? fittingWithPagesCut(advisories) ?? fittingWithPagesCut(withoutAuto(advisories)) ?? fittingWith(withoutMemoryPages(advisories)) ?? fittingWith(withoutMemoryPages(withoutAuto(advisories)));
+      // The same advisories with the short observation index in place of the full one (the rows are the same; only the text is shorter).
+      const withShortIndex = (texts) => (observationIndex === null ? texts : texts.map((text) => (text === observationIndex.full ? observationIndex.short : text)));
+      const kept = memoryContext.answered
+        ? fittingWith(advisories) ?? fittingWith(withoutAuto(advisories)) ?? fittingWith(withoutAuto(withShortIndex(advisories))) ?? fittingWithPagesCut(withShortIndex(advisories)) ?? fittingWithPagesCut(withoutAuto(withShortIndex(advisories))) ?? fittingWith(withoutMemoryPages(withShortIndex(advisories))) ?? fittingWith(withoutMemoryPages(withoutAuto(withShortIndex(advisories)))) ?? fittingWithPagesCut([memoryContext.rules, memoryContext.pages, memoryContext.waiting].filter(Boolean))
+        : fittingWith(advisories) ?? fittingWith(withoutAuto(advisories)) ?? fittingWithPagesCut(advisories) ?? fittingWithPagesCut(withoutAuto(advisories)) ?? fittingWith(withoutMemoryPages(advisories)) ?? fittingWith(withoutMemoryPages(withoutAuto(advisories)));
       if (kept) {
         messages = kept.messages;
         additionalContext = kept.additionalContext;

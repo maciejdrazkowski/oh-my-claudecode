@@ -576,36 +576,46 @@ export async function runRecall(input: RecallInput): Promise<RecallResult> {
 
 /**
  * The list of items injected in this session, for the summary before a compaction. Empty when none, or when the approved
- * items cannot be read: the summary is then left without items instead of failing the hook.
+ * items cannot be read: the summary is then left without items instead of failing the hook. Under OMC_MEMORY=1 an item is listed
+ * only while its text is approved, and with that approved text, not with the text it was shown with. A null root is a directory in no project.
  */
-export async function preCompactText(root: string, sessionId: string): Promise<string> {
+export async function preCompactText(root: string | null, sessionId: string): Promise<string> {
   const secrets = loadSecretLiterals();
   if (secrets.notice) return '';
   const state = readState(root, sessionId);
   const memoryOn = memorySwitch('memory', process.env);
-  let approved: Set<string>;
+  let approved: Map<string, Candidate>;
   try {
-    approved = new Set((await loadApprovedCandidates(root, Date.now())).map(candidate => candidate.id));
+    approved = new Map((await loadApprovedCandidates(root, Date.now())).map(candidate => [candidate.id, candidate]));
   } catch {
     return '';
   }
   const entries = Object.entries({ ...state.freeInjected, ...state.injected })
     .filter(([id]) => servedAtCompaction(root, id, approved, memoryOn))
     .sort((a, b) => a[1].turn - b[1].turn);
-  return precompactBlock(entries.map(([id, record]) => ({ id, preview: maskMemoryText(record.preview, secrets.literals) })));
+  return precompactBlock(entries.map(([id, record]) => {
+    const current = memoryOn ? approved.get(id) : undefined;
+    const preview = current === undefined
+      ? maskMemoryText(record.preview, secrets.literals)
+      : cpSlice(maskMemoryText(shownTextOf(current), secrets.literals), PREVIEW_CHARS);
+    return { id, preview };
+  }));
 }
 
 /**
  * Whether a stored item is still served. A claim, directive or note is served while the approved items have it; a wiki or
  * library page is checked by pageStillServed. Under OMC_MEMORY=1 only the approved items are served, pages included.
  */
-function servedAtCompaction(root: string, id: string, approved: ReadonlySet<string>, memoryOn: boolean): boolean {
+function servedAtCompaction(root: string | null, id: string, approved: ReadonlyMap<string, Candidate>, memoryOn: boolean): boolean {
   if (memoryOn || id.startsWith('claim:') || id.startsWith('directive:') || id.startsWith('note:')) return approved.has(id);
   return pageStillServed(root, id);
 }
 
-/** Whether a stored wiki or library page is still served: one that was deleted, conflicted, withdrawn or expired is not. */
-function pageStillServed(root: string, id: string): boolean {
+/**
+ * Whether a stored wiki or library page is still served: one that was deleted, conflicted, withdrawn or expired is not. A project
+ * wiki page of a directory in no project is never served.
+ */
+function pageStillServed(root: string | null, id: string): boolean {
   const read = (dir: string, slug: string): boolean => {
     const filename = `${slug}.md`;
     const page = readPageFile(join(dir, filename), filename);
@@ -613,13 +623,13 @@ function pageStillServed(root: string, id: string): boolean {
     const validUntil = page.frontmatter.valid_until ? Date.parse(page.frontmatter.valid_until) : Number.NaN;
     return Number.isNaN(validUntil) || validUntil > Date.now();
   };
-  if (id.startsWith('wiki:')) return read(getWikiDir(root), id.slice('wiki:'.length));
+  if (id.startsWith('wiki:')) return root !== null && read(getWikiDir(root), id.slice('wiki:'.length));
   if (id.startsWith('global:')) return read(globalWikiDir(), id.slice('global:'.length));
   return true;
 }
 
 /** After a compaction the injected text may be gone from the context: the next turn may inject it again. */
-export function postCompactClear(root: string, sessionId: string): void {
+export function postCompactClear(root: string | null, sessionId: string): void {
   expireDedupe(root, sessionId);
 }
 

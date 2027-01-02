@@ -8,6 +8,8 @@ import { resolveHookMemoryRoot } from './root.js';
 import { loadProjectMemory } from './storage.js';
 import { activeDirectives } from './directive-lifecycle.js';
 import { isServedByPage } from './types.js';
+import { isAutomaticNote } from '../memory-recall/candidates.js';
+import { memorySwitch } from '../../../scripts/lib/memory-switch.cjs';
 import {
   formatContextSummary,
   formatContextSummaryWithFrame,
@@ -44,8 +46,16 @@ export async function processPreCompact(input: PreCompactInput): Promise<PreComp
     if (!loaded) {
       return { continue: true };
     }
-    // A note moved to a wiki page is left out while its text is the one moved, as at session start.
-    const memory = { ...loaded, customNotes: loaded.customNotes.filter((note) => !isServedByPage(projectRoot, note)) };
+    // Under OMC_MEMORY=1 the message holds no directives and no manual notes: they need an approval this hook does not read.
+    // Only automatic notes stay. A note moved to a wiki page is left out while its text is the one moved, as at session start.
+    const memorySwitchOn = memorySwitch('memory');
+    const memory = {
+      ...loaded,
+      userDirectives: memorySwitchOn ? [] : loaded.userDirectives,
+      customNotes: loaded.customNotes.filter(
+        (note) => !isServedByPage(projectRoot, note) && (!memorySwitchOn || isAutomaticNote(note)),
+      ),
+    };
 
     // Check if there's critical info to preserve
     const hasCriticalInfo =
@@ -68,7 +78,10 @@ export async function processPreCompact(input: PreCompactInput): Promise<PreComp
       ? await formatContextSummaryWithFrame(memory, context)
       : formatContextSummary(memory, context);
 
-    // Build system message for post-compaction
+    // Build system message for post-compaction. Under OMC_MEMORY=1 there are no directives in it, so the closing paragraph about them is left out.
+    const closing = frameOn
+      ? "**IMPORTANT:** Recorded directives are reference material (see the frame above); the current task and the user's latest instruction take precedence."
+      : '**IMPORTANT:** These user directives must be followed throughout the session, even after compaction.';
     const systemMessage = [
       '# Project Memory (Post-Compaction Recovery)',
       '',
@@ -77,10 +90,7 @@ export async function processPreCompact(input: PreCompactInput): Promise<PreComp
         : 'The following project context and user directives must be preserved after compaction:',
       '',
       contextSummary,
-      '',
-      frameOn
-        ? "**IMPORTANT:** Recorded directives are reference material (see the frame above); the current task and the user's latest instruction take precedence."
-        : '**IMPORTANT:** These user directives must be followed throughout the session, even after compaction.',
+      ...(memorySwitchOn ? [] : ['', closing]),
     ].join('\n');
 
     return {

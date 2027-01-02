@@ -70,7 +70,7 @@ Manage memory, project state, and compaction.
 | project-memory | Manages project-level memory |
 | pre-compact | Processes state before compaction |
 
-`scripts/project-memory-precompact.mjs` is not registered in `hooks/hooks.json`, so nothing runs it. After a compaction the SessionStart hook (`scripts/session-start.mjs`, source `compact`) adds the project memory summary again.
+`scripts/project-memory-precompact.mjs` and `scripts/wiki-pre-compact.mjs` are not registered in `hooks/hooks.json`, so the plugin runs neither. They stay for sessions that were started with an earlier plugin version, which registered them, and for hand-written hook entries that still call them. Under `OMC_MEMORY=1` the project memory script writes no directives and no manual notes, only automatic notes, and no closing paragraph about directives; the wiki script writes no category names, only the page count and the date. After a compaction the SessionStart hook (`scripts/session-start.mjs`, source `compact`) adds the project memory summary again.
 
 ### Quality / Verification Hooks
 
