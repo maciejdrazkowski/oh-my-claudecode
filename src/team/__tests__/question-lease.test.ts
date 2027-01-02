@@ -240,11 +240,12 @@ describe('question lease', () => {
 
     try {
       await expect(teamExtendClaimForQuestion(teamName, 'worker-1', cwd)).resolves.toBeUndefined();
+      // Assert before restoring: mockRestore clears the recorded calls.
+      expect(warn).toHaveBeenCalledWith('[omc] team.team-ops extendClaimForQuestion task 1 refused: claim_conflict');
     } finally {
       await releaseLock();
       warn.mockRestore();
     }
-    expect(warn).toHaveBeenCalledWith('[omc] team.team-ops extendClaimForQuestion task 1 refused: claim_conflict');
   });
 
   it('logs the task and the code when the claim lease has already expired', async () => {

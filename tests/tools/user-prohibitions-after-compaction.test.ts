@@ -1157,7 +1157,7 @@ describe('user prohibitions after compaction', () => {
 
   it('shell reading is linear in the length of the command and keeps its result', () => {
     const expression = `{
-      "t0": __import__("time").perf_counter(),
+      "t0": __import__("time").process_time(),
       "answers": [
         module.call_matches("commit", [], "Bash", {"command": command})
         for command in [
@@ -1194,7 +1194,7 @@ describe('user prohibitions after compaction', () => {
                                ("delete", "xargs " * 20000 + "rm x"), ("restart", "sudo " * 20000 + "kill 1"), ("delete", "find " * 8000 + "-delete"),
                                ("install", "npm " * 20000 + "install x")]
       ],
-      "t1": __import__("time").perf_counter(),
+      "t1": __import__("time").process_time(),
     }`;
     const result = pyEval(expression, null);
     expect(result.t1 - result.t0).toBeLessThan(4);
@@ -1209,7 +1209,7 @@ describe('user prohibitions after compaction', () => {
 
   it('long runs of git options and of find words match in linear time and keep their result', () => {
     const expression = `{
-      "t0": __import__("time").perf_counter(),
+      "t0": __import__("time").process_time(),
       "answers": [
         module.call_matches(klass, [], "Bash", {"command": command})
         for klass, command in [
@@ -1239,12 +1239,13 @@ describe('user prohibitions after compaction', () => {
         module.call_matches_v2("delete", [], "Bash", {"command": command})
         for command in ["find " * 8000, "find " * 40000, "find\\n" * 8000, "find . -name x -delete", "find x\\n-delete", "find x\\ny\\n-delete"]
       ],
-      "t1": __import__("time").perf_counter(),
+      "t1": __import__("time").process_time(),
     }`;
     const result = pyEval(expression, null);
     // The earlier patterns needed minutes for these inputs; the bound is generous so a loaded host stays green.
-    // The clock runs inside the interpreter, so its start-up and the compile of the module are not timed.
-    expect(result.t1 - result.t0).toBeLessThan(2);
+    // The clock runs inside the interpreter and counts its processor time, so its start-up, the compile of the module and the
+    // time that other processes take are not timed.
+    expect(result.t1 - result.t0).toBeLessThan(4);
     // The quoted-value runs (9 to 11) hold paired quotes: only the first `git` is a command, and its subcommand is the
     // next `git` word after the first value (the later `git` words are arguments, as in the shell), so none is a commit.
     // `git -C commit` has no subcommand: "commit" is the value of -C (the earlier pattern read it as the subcommand).

@@ -558,6 +558,27 @@ describe('test gate', () => {
     expect(gate.data.evidence).toContainEqual(expect.objectContaining({ kind: 'coverage', file: 'uploads/retry.ts' }));
   });
 
+  it('reads coverage from a CRLF report with multiple SF/end_of_record blocks and backslashes', () => {
+    write(
+      root,
+      'coverage/lcov.info',
+      [
+        'SF:uploads/client.ts',
+        'DA:1,2',
+        'end_of_record',
+        'DA:3,99',
+        'SF:uploads\\retry.ts',
+        'DA:3,1',
+        'DA:6,4',
+        'end_of_record',
+        '',
+      ].join('\r\n'),
+    );
+    const gate = testGate(root, db, ['uploads/client.ts', 'uploads/retry.ts']);
+    expect(gate.data.evidence).toContainEqual({ kind: 'coverage', file: 'uploads/client.ts', symbol: 'put', covered: 1 });
+    expect(gate.data.evidence).toContainEqual({ kind: 'coverage', file: 'uploads/retry.ts', symbol: 'retryUpload', covered: 2 });
+  });
+
   it('keeps a deleted test in changed, but not in tests or evidence', () => {
     const gate = testGate(root, db, ['uploads/deleted.test.ts']);
     expect(gate.data.changed).toContain('uploads/deleted.test.ts');

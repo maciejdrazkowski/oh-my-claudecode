@@ -85,25 +85,19 @@ export function workspaceIdentifier(workspaceRoot) {
 // into a thrown error (#4033, mirrors the src/lib/worktree-paths.ts fix).
 function gitEnv() { return { ...process.env, LC_ALL: 'C' }; }
 
-// The primary root of the repository `root` belongs to, as getProjectIdentifier picks it: the parent of a common .git directory
-// (a linked worktree's primary checkout), else `root` itself (a submodule's git directory, a bare repository).
-function primaryGitRoot(root) {
-  const commonDir = gitCommonDirOf(root);
-  if (commonDir && basename(commonDir) === '.git' && !commonDir.includes(`${sep}.git${sep}modules`)) return dirname(commonDir);
-  return root;
-}
-
-// The primary root the identifier hashes, as getProjectIdentifier picks it in src/lib/worktree-paths.ts: the parent of the realpath of the
-// common git directory, with forward slashes as git prints them, else `root`. The realpath keeps a linked worktree on the identity of its
-// primary checkout when git names the common directory through a symlink; provider-task-log.cjs takes the same realpath.
+// The primary root the identifier hashes, as getProjectIdentifier picks it in src/lib/worktree-paths.ts: the parent of the realpath of a
+// common .git directory (a linked worktree's primary checkout, with forward slashes as git prints them). A submodule's git directory or a
+// bare repository keeps the native canonical form of the checkout. Outside git it is `root`, as given.
 function identityPrimaryRoot(root) {
-  const commonDir = gitCommonDirOf(root);
-  let physical = null;
-  if (commonDir) {
-    try { physical = realpathSync(commonDir).replace(/\\/g, '/'); } catch { physical = null; }
+  const gitRoot = nativeRealpath(root);
+  const gitDir = gitCommonDirOf(gitRoot);
+  let commonDir = null;
+  if (gitDir !== null) {
+    try { commonDir = realpathSync(gitDir).replace(/\\/g, '/'); } catch { commonDir = null; }
   }
-  if (physical && basename(physical) === '.git' && !physical.includes('/.git/modules/')) return dirname(physical);
-  return root;
+  if (commonDir === null) return root;
+  if (basename(commonDir) === '.git' && !commonDir.includes('/.git/modules/')) return dirname(commonDir);
+  return gitRoot;
 }
 
 // The git top level as git prints it, uncanonicalized, which getGitTopLevel gives getProjectIdentifier; null outside a repository.
@@ -114,11 +108,12 @@ function identityTopOf(directory) {
 
 // The git common directory of a checkout as an absolute path, or null when git cannot say. The first call asks for
 // --path-format=absolute. Git before 2.31 does not know that flag: it echoes it and prints the path relative to the checkout.
-// A reply that echoes the flag or has more than one line, and a failed call, are asked again without the flag and resolved
-// against the checkout (as gitCommonDirOf in src/lib/worktree-paths.ts does). `timeoutMs` is the limit of each git call: 5000 ms by default.
+// A reply that echoes the flag or has more than one line is asked again without the flag and resolved against the checkout.
+// A failed or empty first reply is null and is not asked again. `timeoutMs` is the limit of each git call: 5000 ms by default.
 export function gitCommonDirOf(checkout, timeoutMs = 5000) {
   const absolute = gitOutputOf(checkout, ['rev-parse', '--path-format=absolute', '--git-common-dir'], timeoutMs)?.trim();
-  if (absolute && !absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
+  if (!absolute) return null;
+  if (!absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
   const plain = gitOutputOf(checkout, ['rev-parse', '--git-common-dir'], timeoutMs)?.trim();
   if (!plain || plain.includes('\n')) return null;
   return resolve(checkout, plain);
@@ -130,7 +125,7 @@ export function gitCommonDirOf(checkout, timeoutMs = 5000) {
  */
 export function sharedProjectDir(directory) {
   const gitRoot = findGitRootFs(directory);
-  return gitRoot === null ? resolve(directory) : primaryGitRoot(gitRoot);
+  return gitRoot === null ? resolve(directory) : identityPrimaryRoot(gitRoot);
 }
 
 function findGitRootFs(directory) {
@@ -388,8 +383,7 @@ export function sessionAnchorOf(directory) {
 // The git top level of a directory as getGitTopLevel reports it (src/lib/worktree-paths.ts), in the native form of
 // nativeRealpath: null outside a repository and when git cannot say. The 5000 ms limit is the memory probes' limit.
 export function gitTopOf(directory) {
-  if (findGitRootFs(directory) === null) return null;
-  const top = gitTopLevelBySpawn(directory, 5000).top;
+  const top = identityTopOf(directory);
   return top === null ? null : nativeRealpath(top);
 }
 

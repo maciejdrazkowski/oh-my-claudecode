@@ -455,6 +455,39 @@ describe('delegation-enforcement-levels', () => {
       // No filePath extracted -> isAllowedPath(undefined) -> true -> continue
       expect(result.continue).toBe(true);
     });
+
+    it.each([
+      ['$&', 'src/app/$&/page.ts'],
+      ['$$', 'src/app/$$foo/page.ts'],
+      ["$'", "src/app/$'bar/page.ts"],
+      ['$`', 'src/app/$`baz/page.ts'],
+      ['$1', 'src/app/$1/page.ts'],
+    ])(
+      'preserves literal %s replacement token in file_path under warn and strict modes',
+      (_token, filePath) => {
+        setEnforcement('warn');
+        const warnResult = processOrchestratorPreTool({
+          toolName: 'Write',
+          toolInput: { file_path: filePath },
+          directory: '/tmp/test-project',
+        });
+        expect(warnResult.continue).toBe(true);
+        expect(warnResult.message).toContain(`**Path attempted:** ${filePath}`);
+        expect(warnResult.message).not.toContain('$FILE_PATH');
+
+        clearEnforcementCache();
+        setEnforcement('strict');
+        const strictResult = processOrchestratorPreTool({
+          toolName: 'Write',
+          toolInput: { file_path: filePath },
+          directory: '/tmp/test-project',
+        });
+        expect(strictResult.continue).toBe(false);
+        expect(strictResult.reason).toBe('DELEGATION_REQUIRED');
+        expect(strictResult.message).toContain(`**Path attempted:** ${filePath}`);
+        expect(strictResult.message).not.toContain('$FILE_PATH');
+      }
+    );
   });
 
   // ─── 4. AuditEntry interface ───

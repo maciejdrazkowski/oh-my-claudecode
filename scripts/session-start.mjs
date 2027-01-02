@@ -2357,8 +2357,13 @@ const SESSION_START_INNER_MS = resolveInnerTimeoutMs({
 });
 
 async function runAbsorbedStep(step, options, budgetMs = ABSORBED_STEP_BUDGET_MS) {
+  return stepHasBudget(budgetMs) ? runStepWithin(step, options, budgetMs) : null;
+}
+
+// Runs one advisory step with a budget that the caller has already fitted into the time left. Looking again here would refuse a budget
+// that is all of that time, because a moment has passed since.
+async function runStepWithin(step, options, budgetMs) {
   // Include Node startup and module loading in the runner's child budget.
-  if (!stepHasBudget(budgetMs)) return null;
   const child = forkAdvisoryChild();
   if (!child) return null;
   let timer;
@@ -2784,7 +2789,7 @@ async function workspaceTreeBlock(directory, projectRoot, projectMemoryModules) 
 }
 
 // The memory context at session start under OMC_MEMORY=1, from the memory module's sessionStartMemory. The module runs in an advisory
-// child (runAbsorbedStep), so it is ended at its budget (see memoryStartContext), and a module that never answers leaves the start as it is. Its answer
+// child (runStepWithin), so it is ended at its budget (see memoryStartContext), and a module that never answers leaves the start as it is. Its answer
 // comes as blocks by kind. The rules go in their own message, ahead of the project memory summary and outside the untrusted-data
 // envelope. The approved pages go in one memory-context section, placed after the Priority Context and in the envelope when it is on. When the
 // budget is short, the section keeps the whole pages that fit (fitMemoryPages) and counts the rest.
@@ -2811,7 +2816,7 @@ async function memoryStartContext({ directory, sessionId, source, summaryKeepsRu
   const budgetMs = Math.min(MEMORY_START_MAX_MS, Math.floor(SESSION_START_INNER_MS - performance.now() - SESSION_START_OUTPUT_RESERVE_MS));
   if (budgetMs <= 0) return unavailable;
   try {
-    const answer = await runAbsorbedStep('memory', { directory, sessionId, source }, budgetMs);
+    const answer = await runStepWithin('memory', { directory, sessionId, source }, budgetMs);
     if (!answer || !Array.isArray(answer.blocks)) return unavailable;
     const textOf = (kind) => cleanBlock(answer.blocks.filter((block) => block.kind === kind).map((block) => block.text).join('\n'));
     const rulesText = textOf('rules');

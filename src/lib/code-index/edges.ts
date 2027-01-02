@@ -286,7 +286,7 @@ function readCoverage(root: string): Map<string, Map<number, number>> {
   const coverage = new Map<string, Map<number, number>>();
   if (!existsSync(reportPath)) return coverage;
   let current: Map<number, number> | null = null;
-  for (const raw of readFileSync(reportPath, 'utf-8').split('\n')) {
+  for (const raw of readFileSync(reportPath, 'utf-8').split(/\r?\n/)) {
     if (raw.startsWith('SF:')) {
       const file = indexPath(root, raw.slice(3));
       current = new Map<number, number>();

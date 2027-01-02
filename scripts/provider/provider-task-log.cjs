@@ -279,16 +279,20 @@ const workspaceId = (workspaceRoot) => {
   } catch { /* no id */ }
   return null;
 };
-// The git common directory of a checkout as an absolute path, or null when git cannot say. The first call asks for
-// --path-format=absolute. Git before 2.31 does not know that flag: it echoes it and prints the path relative to the checkout.
-// A reply that echoes the flag or has more than one line, and a failed call, are asked again without the flag and resolved
-// against the checkout (as gitCommonDirOf in scripts/lib/state-root.mjs does).
-const commonGitDir = (checkout, env, opts) => {
-  const absolute = git(['rev-parse', '--path-format=absolute', '--git-common-dir'], checkout, env, opts);
-  if (absolute.code === 0 && absolute.out && !absolute.out.includes('--path-format') && !absolute.out.includes('\n')) return absolute.out;
-  const plain = git(['rev-parse', '--git-common-dir'], checkout, env, opts);
-  if (plain.code !== 0 || !plain.out || plain.out.includes('\n')) return null;
-  return resolve(checkout, plain.out);
+// The common git directory of a checkout, absolute: git's own absolute form, or for git before 2.31 (no --path-format: the reply
+// echoes the flag, or has two lines) the plain form resolved against the checkout. A failed or empty first reply is null and is not
+// asked again. Mirrors gitCommonDirOf of src/lib/worktree-paths.ts.
+const gitCommonDirOf = (checkout, env, opts) => {
+  const run = (args) => {
+    const r = git(args, checkout, env, opts);
+    return r.code === 0 && r.out ? r.out : null;
+  };
+  const absolute = run(['rev-parse', '--path-format=absolute', '--git-common-dir']);
+  if (!absolute) return null;
+  if (!absolute.includes('--path-format') && !absolute.includes('\n')) return absolute;
+  const plain = run(['rev-parse', '--git-common-dir']);
+  if (!plain || plain.includes('\n')) return null;
+  return resolve(checkout, plain);
 };
 // Mirrors getProjectIdentifier of src/lib/worktree-paths.ts for the centralized OMC_STATE_DIR root. `root` is the git top level
 // (getGitTopLevel), as the caller gives it; the workspace branch does not use it.
@@ -305,19 +309,19 @@ const projectIdentifier = (root, workspaceRoot, env, opts) => {
   let remoteUrl = '';
   const remote = git(['remote', 'get-url', 'origin'], root, env, opts);
   if (remote.code === 0) remoteUrl = remote.out;
-  // The physical common dir with forward slashes: the form the identifier hashes.
+  // The primary root as getProjectIdentifier picks it: the parent of a common .git directory (a linked worktree's primary checkout),
+  // else the canonical form of the given directory (a submodule, a bare repository). Outside git it is root.
   let primaryRoot = root;
-  const commonDir = (() => {
-    const dir = commonGitDir(root, env, opts);
-    if (!dir) return null;
-    try { return realpathSync(dir).replace(/\\/g, '/'); } catch { return null; }
-  })();
+  const gitRoot = realDirectory(root);
+  const gitDir = gitCommonDirOf(gitRoot, env, opts);
+  let commonDir = null;
+  if (gitDir) {
+    try { commonDir = realpathSync(gitDir).replace(/\\/g, '/'); } catch { commonDir = null; }
+  }
   if (commonDir) {
-    const isSubmodule = commonDir.includes('/.git/modules/');
-    if (basename(commonDir) === '.git' && !isSubmodule) {
-      const resolved = dirname(commonDir);
-      if (resolved && resolved !== root) primaryRoot = resolved;
-    }
+    primaryRoot = gitRoot;
+    // Only a .git directory gives the primary root: a submodule's git directory (under .git/modules/) is skipped.
+    if (basename(commonDir) === '.git' && !commonDir.includes('/.git/modules/')) primaryRoot = dirname(commonDir);
   }
   const source = remoteUrl || primaryRoot;
   const hash = createHash('sha256').update(source).digest('hex').slice(0, 16);

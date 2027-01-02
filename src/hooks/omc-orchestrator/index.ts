@@ -515,7 +515,7 @@ export function processOrchestratorPreTool(input: ToolExecuteInput): ToolExecute
 
   // Build warning with agent suggestion
   const agentSuggestion = suggestAgentForFile(filePath);
-  const warning = ORCHESTRATOR_DELEGATION_REQUIRED.replace('$FILE_PATH', filePath) +
+  const warning = ORCHESTRATOR_DELEGATION_REQUIRED.replace('$FILE_PATH', () => filePath) +
     `\n\nSuggested agent: ${agentSuggestion}`;
 
   // Block if strict mode, warn otherwise

@@ -506,6 +506,69 @@ describe('worktree-paths', () => {
     });
   });
 
+  describe('project identifier of a checkout whose git directory is not .git', () => {
+    const GIT_IDENTITY_ENV = {
+      ...process.env,
+      GIT_AUTHOR_NAME: 'test',
+      GIT_AUTHOR_EMAIL: 'test@test.com',
+      GIT_COMMITTER_NAME: 'test',
+      GIT_COMMITTER_EMAIL: 'test@test.com',
+    };
+    let root: string;
+
+    const git = (cwd: string, args: string[]): void => {
+      execFileSync('git', args, { cwd, env: GIT_IDENTITY_ENV, stdio: 'pipe' });
+    };
+
+    /**
+     * The identifier of a checkout without an origin that is not a linked worktree: its directory name and the hash of its realpath
+     * in native form (with backslashes on Windows). It is computed from the path, not from git's output.
+     */
+    function identifierOfCheckout(dir: string): string {
+      const real = realpathSync.native(dir);
+      const hash = createHash('sha256').update(real).digest('hex').slice(0, 16);
+      return `${basename(real).replace(/[^a-zA-Z0-9_-]/g, '_')}-${hash}`;
+    }
+
+    beforeEach(() => {
+      root = realpathSync.native(mkdtempSync(join(tmpdir(), 'worktree-paths-gitdir-')));
+      clearWorktreeCache();
+    });
+
+    afterEach(() => {
+      clearWorktreeCache();
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    it('gives a submodule without an origin the identifier of its own directory', () => {
+      const source = join(root, 'source');
+      const parent = join(root, 'parent');
+      mkdirSync(source);
+      mkdirSync(parent);
+      git(source, ['init', '-q']);
+      git(source, ['commit', '-q', '--allow-empty', '-m', 'sub']);
+      git(parent, ['init', '-q']);
+      git(parent, ['commit', '-q', '--allow-empty', '-m', 'init']);
+      git(parent, ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', source, 'mysub']);
+      const submodule = join(parent, 'mysub');
+      git(submodule, ['remote', 'remove', 'origin']);
+      expect(getProjectIdentifier(submodule)).toBe(identifierOfCheckout(submodule));
+    });
+
+    it('gives a worktree of a bare repository named repo.git the identifier of its own directory', () => {
+      const seed = join(root, 'seed');
+      const bare = join(root, 'repo.git');
+      const worktree = join(root, 'repo-main');
+      mkdirSync(seed);
+      git(seed, ['init', '-q']);
+      git(seed, ['commit', '-q', '--allow-empty', '-m', 'init']);
+      git(root, ['init', '-q', '--bare', bare]);
+      git(seed, ['push', '-q', bare, 'HEAD:refs/heads/main']);
+      git(bare, ['worktree', 'add', '-q', worktree, 'main']);
+      expect(getProjectIdentifier(worktree)).toBe(identifierOfCheckout(worktree));
+    });
+  });
+
   describe('getProcessSessionId (Issue #456)', () => {
     afterEach(() => {
       resetProcessSessionId();
