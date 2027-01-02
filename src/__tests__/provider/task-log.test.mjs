@@ -96,7 +96,7 @@ describe.skipIf(process.platform === 'win32')('provider task journal', () => {
     writeFileSync(script, 'const m = require(process.argv[2]); console.log(JSON.stringify(Object.keys(m).sort()));');
     const r = spawnSync(process.execPath, [script, TASK_LOG], { encoding: 'utf8', env: f.env });
     assert.equal(r.status, 0, `exit code ${r.status}: ${r.stderr}`);
-    assert.deepEqual(JSON.parse(r.stdout.trim()), ['resultHeader', 'taskRow', 'writeRow']);
+    assert.deepEqual(JSON.parse(r.stdout.trim()), ['projectIdentifier', 'resultHeader', 'taskRow', 'writeRow']);
     assert.ok(!existsSync(f.state), 'the require created the state directory');
   });
 

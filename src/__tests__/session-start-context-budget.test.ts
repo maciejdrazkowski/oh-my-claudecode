@@ -912,6 +912,42 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(committedIds(marker)).toEqual(visible.map((index) => `wiki:page-${index}`));
   }, 30_000);
 
+  it("drops the rules that do not fit the budget, and keeps the plan, the page and the waiting count", () => {
+    writeBranchPlan();
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const baseContext = runHook(answeringScript(emptyAnswer(), join(base, "rules-drop-base")), project, home, env);
+    expect(baseContext).toContain("PLAN-TAIL-MARK");
+    expect(baseContext).not.toContain("[MEMORY RULES]");
+    // The rule is about 2,000 characters, far above the 600 characters the budget adds to the start without it.
+    const answer = {
+      blocks: [
+        { kind: "rules", text: `- RULE-DROP-MARK ${"rule text ".repeat(220)}` },
+        { kind: "pages", text: "- Short page (wiki:short): SHORT-PAGE-MARK" },
+      ],
+      shown: [{ id: "wiki:short", sha256: "short-sha", preview: "SHORT-PAGE-MARK" }],
+      waitingLine: "[Memory: 2 items wait for approval; review them with `omc memory review`.]",
+    };
+    const marker = join(base, "rules-drop-small");
+    // The small start is a later session: the first session has already been offered the plan.
+    const budget = baseContext.length + 600;
+    const context = runHook(
+      answeringScript(answer, marker),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).not.toContain("[MEMORY RULES]");
+    expect(context).not.toContain("RULE-DROP-MARK");
+    expect(context).toContain("PLAN-TAIL-MARK");
+    expect(context).toContain("SHORT-PAGE-MARK");
+    expect(context).toContain("2 items wait for approval");
+    // Only the page whose line is in the output counts as shown.
+    expect(committedIds(marker)).toEqual(["wiki:short"]);
+  }, 30_000);
+
   it("keeps the checkpoint restore at a small budget, and the pages that fit beside it", () => {
     writeCheckpoint("checkpoint-base", SESSION_ID);
     const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };

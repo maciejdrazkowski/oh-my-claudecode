@@ -304,7 +304,7 @@ describe("Project Memory PreCompact Handler under OMC_MEMORY=1", () => {
     const result = await processPreCompact({ ...baseInput, cwd: memoryDir });
 
     expect(result.systemMessage).toContain("[Project Environment]");
-    expect(result.systemMessage).toContain(AUTOMATIC_TEXT);
+    expect(result.systemMessage).toContain(`automatic: ${AUTOMATIC_TEXT}`);
     expect(result.systemMessage).not.toContain(RULE_TEXT);
     expect(result.systemMessage).not.toContain(MANUAL_TEXT);
     expect(result.systemMessage).not.toContain("[Directives]");
