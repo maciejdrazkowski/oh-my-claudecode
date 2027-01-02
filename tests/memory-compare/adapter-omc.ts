@@ -19,7 +19,7 @@ import { approveEntry, approveGlobalEntry } from '../../src/features/memory/appr
 import { globalWikiOf } from '../../src/features/memory/global.js';
 import { grantProjectConsent } from '../../src/features/memory/projects.js';
 import { globalIndexPath, memoryIndexPath } from '../../src/hooks/wiki/memory-index.js';
-import { memorySaveTool } from '../../src/tools/memory-save.js';
+import { memorySaveTool, TYPE_TAG_PREFIX } from '../../src/tools/memory-save.js';
 import { recallSearchReply } from '../../src/tools/recall-tools.js';
 import { clearWorktreeCache } from '../../src/lib/worktree-paths.js';
 import { cleanupOnInterrupt } from './adapter-rival.js';
@@ -152,7 +152,8 @@ function projectOf(entry: CompareEntry): string {
 /**
  * Saves every entry with keep_both, so that similar entries never stop a save, and approves it unless its place is
  * other-no-consent. Library entries go to the global library, the others to their project. The title is saved as the
- * entry's own title, and the body as its content. Returns the entries written and the distinct active entries read back.
+ * entry's own title, and the body as its content. The tags of an entry are saved as its tags, without a type tag: memory_save
+ * refuses one, since the type is kept apart. Returns the entries written and the distinct active entries read back.
  */
 async function writeEntries(dataset: CompareDataset, roots: ReadonlyMap<string, string>): Promise<Stored> {
   const anchor = checkoutOf(roots, LIBRARY_ANCHOR);
@@ -164,6 +165,7 @@ async function writeEntries(dataset: CompareDataset, roots: ReadonlyMap<string, 
       const reply: Reply = await memorySaveTool.handler({
         title: entry.title,
         content: entry.body,
+        tags: entry.tags.filter(tag => !tag.startsWith(TYPE_TAG_PREFIX)),
         decided_at: entry.created,
         keep_both: true,
         scope: library ? 'global' : 'project',

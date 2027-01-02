@@ -9,7 +9,10 @@
  *     [--rival-env-prefix <PREFIX_>] [--phrasings <file>] > report.json
  *
  * --rival-env-prefix names the variables the rival and the overlay read their settings from: <PREFIX_>DB_PATH and
- * <PREFIX_>CONFIG. It is required with --rival and with --wrapper.
+ * <PREFIX_>CONFIG. It is required with --rival and with --wrapper. A prefix the program does not read starts it on its own settings,
+ * and the harness then stops before its first write. A rival must answer `serve` and `help`; its memory_write must store the content in
+ * <PREFIX_>DB_PATH, in a table with the columns id, content, created_at and superseded_by; and its memory_recall must answer with the
+ * candidates as structuredContent and as the same JSON text.
  *
  * The report holds the settings and numbers only: no question, answer or entry text. A participant whose program or
  * Ollama is missing is reported as skipped with the reason. A participant that fails while it runs is reported as failed

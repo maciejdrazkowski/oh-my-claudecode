@@ -1,11 +1,10 @@
-// Session summaries under the two switches (observer and auto memory) and under every pair of consents, with the observer and the rebuild
-// running at the same time, and a summary written from a linked worktree that is removed afterwards. The project of every test is a git repository. Every home, config and state directory is
+// Session summaries under the two switches (observer and auto memory) and under every pair of consents, with a rebuild that runs while the
+// observer waits for the model, and a summary written from a linked worktree that is removed afterwards. The project of every test is a git repository. Every home, config and state directory is
 // temporary; each test builds its own environment, and the auto memory consent is written where `consent on|off` writes it.
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
-import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { autoMemoryDir, autoMemoryEnabled, storeLocationOf } from '../../scripts/lib/auto-memory-store.mjs';
 import { memoryOmcRoot } from '../../scripts/lib/memory-root.mjs';
@@ -107,39 +106,6 @@ function producersOf(rows: ReturnType<typeof sessionSummaryRows>): Record<string
   return Object.fromEntries(rows.map((row) => [row.session, row.producer]));
 }
 
-const run = promisify(execFile);
-
-// Runs the observer in a child process, so it writes the events database while the test runs the rebuild. The child takes its settings from
-// its environment and answers with the summary of the matrix; it prints the report of its run as JSON.
-const OBSERVER_CHILD = `
-const env = process.env;
-const { runObserver } = await import(env.CONSENT_TEST_OBSERVER_URL);
-const answer = { code: 0, stdout: JSON.stringify({ type: 'result', is_error: false, result: env.CONSENT_TEST_SUMMARY }), stderr: '', error: null, timedOut: false };
-const report = await runObserver({
-  omcRoot: env.CONSENT_TEST_OMC_ROOT,
-  directory: env.CONSENT_TEST_PROJECT,
-  env,
-  now: Number(env.CONSENT_TEST_NOW),
-  runModel: async () => answer,
-});
-process.stdout.write(JSON.stringify(report));
-`;
-
-/** Runs the observer in a child process with the environment of the test, and returns the report of its run. */
-async function observeInChild(env: NodeJS.ProcessEnv): Promise<{ status: string }> {
-  const { stdout } = await run(process.execPath, ['--input-type=module', '-e', OBSERVER_CHILD], {
-    env: {
-      ...env,
-      CONSENT_TEST_OBSERVER_URL: new URL('../../scripts/lib/observer.mjs', import.meta.url).href,
-      CONSENT_TEST_OMC_ROOT: omcRoot,
-      CONSENT_TEST_PROJECT: project,
-      CONSENT_TEST_NOW: String(LATER),
-      CONSENT_TEST_SUMMARY: SUMMARY_XML,
-    },
-  });
-  return JSON.parse(stdout) as { status: string };
-}
-
 /** The producer of each session the switches leave in the store: the observer's session, and the extract under OMC_MEMORY=1 with auto memory. */
 function expectedProducers(memory: boolean, observer: boolean, auto: boolean): Record<string, string> {
   const expected: Record<string, string> = {};
@@ -209,19 +175,26 @@ describe('session summaries under the two switches and every pair of consents', 
     expect(producersOf(await storedSummaries(memory))).toEqual(expectedProducers(memory, observer, auto));
   });
 
-  describe('the observer and the rebuild at the same time', () => {
-    it.each(CONSENTS)('OMC_MEMORY %s, observer %s, auto memory %s: each session keeps one producer', async (memory, observer, auto) => {
-      const env = envWith(memory, observer);
-      recordCall('obs-sess', NOW);
-      await writeExtract('auto-sess', env);
-      setConsent(auto);
+  it('a rebuild that runs while the observer waits for the model takes the session, and the observer summary is not stored', async () => {
+    const env = envWith(true, true);
+    recordCall('obs-sess', NOW);
+    await writeExtract('obs-sess', env);
+    setConsent(true);
 
-      const [observed, rebuilt] = await Promise.all([observeInChild(env), runRebuild({ project, env, now: LATER })]);
-      expect(observed.status).toBe(observer ? 'done' : 'off');
-      expect(rebuilt.status).toBe(auto ? 'ok' : 'off');
-      expect(rebuilt.imported).toBe(memory && auto ? 1 : undefined);
-      expect(producersOf(await storedSummaries(memory))).toEqual(expectedProducers(memory, observer, auto));
-    }, 60_000);
+    let rebuilt: unknown;
+    const observed = await runObserver({
+      omcRoot,
+      directory: project,
+      env,
+      now: LATER,
+      runModel: async () => {
+        rebuilt = await runRebuild({ project, env, now: LATER });
+        return answer(SUMMARY_XML);
+      },
+    });
+    expect(rebuilt).toMatchObject({ status: 'ok', imported: 1 });
+    expect(observed).toMatchObject({ status: 'done', summaries: 0 });
+    expect(await storedSummaries(true)).toEqual([expect.objectContaining({ session: 'obs-sess', producer: 'extract' })]);
   });
 });
 

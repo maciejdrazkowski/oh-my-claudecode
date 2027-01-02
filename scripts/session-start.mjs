@@ -4131,7 +4131,8 @@ ${framed}
       // them out, the auto memory advisory (the largest) is dropped first, then the memory pages are cut to the whole pages that fit (or dropped), then the pages with the working notes, then
       // both with the auto memory advisory. A candidate must also keep each memory pages section whole that it carries, so a section the budget cuts is never shown partly.
       // With the memory module's answer the observation index is offered in its short form before any page is cut, because the full index takes
-      // its room ahead of the pages. When no set fits, the rules, the pages and the waiting line are kept alone. Without the answer the steps are the ones above.
+      // its room ahead of the pages. When no set fits, the rules, the pages and the waiting line are kept alone, then the pages and the waiting
+      // line without the rules. Without the answer the steps are the ones above.
       const fittedBlocks = [pendingRestoreMessage, ...handoffDelivered, ...planDelivered, ...noteDelivered].filter((block) => block && messages.includes(block));
       const fittingWith = (texts) => {
         const candidate = [...messages, ...texts];
@@ -4142,12 +4143,16 @@ ${framed}
       const withoutAuto = (texts) => texts.filter((advisory) => advisory !== autoMemory);
       const withoutPages = (texts) => texts.filter((advisory) => advisory !== memoryContext.pages);
       const withoutMemoryPages = (texts) => texts.filter((advisory) => advisory !== memoryContext.pages && advisory !== memoryContext.working);
-      // The memory pages cut to the most whole pages that a candidate keeps with the blocks; when no page fits, the pages are left out.
-      const fittingWithPagesCut = (texts) => fitMemoryPages(memoryContext, (pagesMessage) => fittingWith(texts.map((text) => (text === memoryContext.pages ? pagesMessage : text)))) ?? fittingWith(withoutPages(texts));
+      // The memory pages cut to the most whole pages that a candidate keeps with the blocks, or null when no page fits.
+      const fitSomePages = (texts) => fitMemoryPages(memoryContext, (pagesMessage) => fittingWith(texts.map((text) => (text === memoryContext.pages ? pagesMessage : text))));
+      // The same, and when no page fits, the pages are left out.
+      const fittingWithPagesCut = (texts) => fitSomePages(texts) ?? fittingWith(withoutPages(texts));
       // The same advisories with the short observation index in place of the full one (the rows are the same; only the text is shorter).
       const withShortIndex = (texts) => (observationIndex === null ? texts : texts.map((text) => (text === observationIndex.full ? observationIndex.short : text)));
+      const shortAdvisories = withShortIndex(advisories);
+      // Some pages without the auto memory come before no page at all with it: the auto memory is the first advisory to go.
       const kept = memoryContext.answered
-        ? fittingWith(advisories) ?? fittingWith(withoutAuto(advisories)) ?? fittingWith(withoutAuto(withShortIndex(advisories))) ?? fittingWithPagesCut(withShortIndex(advisories)) ?? fittingWithPagesCut(withoutAuto(withShortIndex(advisories))) ?? fittingWith(withoutMemoryPages(withShortIndex(advisories))) ?? fittingWith(withoutMemoryPages(withoutAuto(withShortIndex(advisories)))) ?? fittingWithPagesCut([memoryContext.rules, memoryContext.pages, memoryContext.waiting].filter(Boolean))
+        ? fittingWith(advisories) ?? fittingWith(withoutAuto(advisories)) ?? fittingWith(withoutAuto(shortAdvisories)) ?? fitSomePages(shortAdvisories) ?? fitSomePages(withoutAuto(shortAdvisories)) ?? fittingWith(withoutPages(shortAdvisories)) ?? fittingWith(withoutPages(withoutAuto(shortAdvisories))) ?? fittingWith(withoutMemoryPages(shortAdvisories)) ?? fittingWith(withoutMemoryPages(withoutAuto(shortAdvisories))) ?? fittingWithPagesCut([memoryContext.rules, memoryContext.pages, memoryContext.waiting].filter(Boolean)) ?? fittingWithPagesCut([memoryContext.pages, memoryContext.waiting].filter(Boolean))
         : fittingWith(advisories) ?? fittingWith(withoutAuto(advisories)) ?? fittingWithPagesCut(advisories) ?? fittingWithPagesCut(withoutAuto(advisories)) ?? fittingWith(withoutMemoryPages(advisories)) ?? fittingWith(withoutMemoryPages(withoutAuto(advisories)));
       if (kept) {
         messages = kept.messages;

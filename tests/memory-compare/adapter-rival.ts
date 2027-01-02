@@ -112,7 +112,7 @@ export async function ollamaHasModel(): Promise<Availability> {
 /** The program on PATH and Ollama with bge-m3. */
 export async function rivalAvailable(server: ServerCommand): Promise<Availability> {
   if (!(await commandWorks(server.command, ['help']))) {
-    return { ok: false, reason: `${server.command} is not on PATH` };
+    return { ok: false, reason: `\`${server.command} help\` did not succeed` };
   }
   return ollamaHasModel();
 }
@@ -297,16 +297,16 @@ function quoteIdentifier(identifier: string): string {
   return `"${identifier.replace(/"/g, '""')}"`;
 }
 
-/** The table that holds the memories: the one with id, content and created_at columns. */
+/** The table that holds the memories: the one with id, content, created_at and superseded_by columns. */
 function findMemoryTable(db: Database.Database): string {
   const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>;
   for (const { name } of tables) {
     const columns = (db.prepare(`PRAGMA table_info(${quoteIdentifier(name)})`).all() as Array<{ name: string }>).map(
       column => column.name,
     );
-    if (['id', 'content', 'created_at'].every(column => columns.includes(column))) return name;
+    if (['id', 'content', 'created_at', 'superseded_by'].every(column => columns.includes(column))) return name;
   }
-  throw new Error('the database of the program has no table with id, content and created_at columns');
+  throw new Error('the database of the program has no table with id, content, created_at and superseded_by columns');
 }
 
 /**
@@ -498,6 +498,8 @@ async function withWrittenDatabase<T>(
     for (const key of Object.keys(env)) {
       if (key.startsWith(server.envPrefix)) delete env[key];
     }
+    // A program without a shell gets the temporary directory as its home, so its default database stays there too.
+    if (!server.shell) env.HOME = env.USERPROFILE = env.XDG_CONFIG_HOME = env.XDG_DATA_HOME = dir;
     env[`${server.envPrefix}DB_PATH`] = dbFile;
     env[`${server.envPrefix}CONFIG`] = configFile;
     await writeEntries(dataset, dbFile, server, env);

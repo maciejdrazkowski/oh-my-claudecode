@@ -95,7 +95,7 @@ const require = createRequire(import.meta.url);
 const Database = require(process.argv[3]);
 const logFile = process.argv[2];
 const db = new Database(process.env.RIVAL_DB_PATH);
-db.exec('CREATE TABLE memories (id TEXT PRIMARY KEY, content TEXT NOT NULL, created_at TEXT, superseded_by TEXT)');
+db.exec('CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, content TEXT NOT NULL, created_at TEXT, superseded_by TEXT)');
 let written = 0;
 let last = null;
 const send = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n');
@@ -123,7 +123,7 @@ function entryOf(id: string, title: string, body: string, created: string): Comp
 }
 
 /**
- * Runs work with the stand-in memory program, which writes the sqlite module of this repository, and with a function that
+ * Runs work with the stand-in memory program, which uses the sqlite module of this repository, and with a function that
  * gives the texts the program was sent, in order. The temporary directory is removed afterwards.
  */
 async function withDbServer<T>(work: (server: ServerCommand, sent: () => string[]) => Promise<T>): Promise<T> {
