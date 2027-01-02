@@ -13,7 +13,7 @@ import { atomicWriteFileSync } from '../../lib/atomic-write.js';
 import { getNotepadPath } from '../../hooks/notepad/index.js';
 import { SCHEMA_VERSION } from '../../hooks/project-memory/constants.js';
 import { globalWikiDir } from '../../hooks/wiki/memory-index.js';
-import { MEMORY_STORES } from '../memory/stores.js';
+import { MEMORY_STORES, type MemoryStore } from '../memory/stores.js';
 import { getMemoryPath, loadProjectMemory, saveProjectMemory, withProjectMemoryLock } from '../../hooks/project-memory/storage.js';
 import type { CustomNote, ProjectMemory, UserDirective } from '../../hooks/project-memory/types.js';
 import { STATE_KEYS } from '../../hooks/wiki/lifecycle.js';
@@ -49,6 +49,7 @@ import {
   type BundleHistoryEntry,
   canonicalJson,
   corpusDigest,
+  type ElementKind,
   elementsOf,
   historyOf,
   historyRowOf,
@@ -327,13 +328,55 @@ export function consentOf(projectRoot: string): SyncConsent {
   }
 }
 
+/** The register store that each element kind of the project bundle is read from. A kind travels only when its store is shared (see storeSharedWith). */
+export const STORE_OF_KIND: Readonly<Record<ElementKind, string>> = {
+  note: 'project-memory',
+  directive: 'project-memory',
+  wiki: 'wiki',
+  claim: 'wiki-claims',
+  skill: 'skills',
+  notepad: 'notepad',
+  observation: 'observations',
+  summary: 'events-session-summaries',
+};
+
+/** The register store of the global library. It travels in the `global/` folder of a device folder, not as a kind of the project bundle. */
+export const GLOBAL_STORE = 'global-library';
+
+/** The consent that a store needs, for the stores that have one. */
+const CONSENT_OF_STORE: Readonly<Record<string, keyof SyncConsent>> = {
+  'wiki-claims': 'claims',
+  [GLOBAL_STORE]: 'global',
+};
+
+/** The element kinds of the project bundle, in the order of STORE_OF_KIND. */
+export const ELEMENT_KINDS = Object.keys(STORE_OF_KIND) as ElementKind[];
+
 /**
- * Whether the wiki claims travel for this project: the register lists them in its sync scope (an answer other than `no`), and the user gave the
- * claims consent. Sending and taking both need it, so a device without the consent neither sends nor imports a claim.
+ * Whether the register lets a store travel for this project under the consents. An answer of `no` or `derived` never does. An answer of `ask` does
+ * only with the store's consent. An answer of `yes` does, and also needs the consent when the store has one. A store the register does not list
+ * never travels, so a store added to the register cannot start syncing by itself.
  */
-export function claimsSharedWith(consent: SyncConsent): boolean {
-  const store = MEMORY_STORES.find((candidate) => candidate.id === 'wiki-claims');
-  return store !== undefined && store.sync.kind !== 'no' && consent.claims;
+export function storeSharedWith(storeId: string, consent: SyncConsent, stores: readonly MemoryStore[] = MEMORY_STORES): boolean {
+  const store = stores.find((candidate) => candidate.id === storeId);
+  if (store === undefined) return false;
+  const consentKey = CONSENT_OF_STORE[storeId];
+  if (store.sync.kind === 'yes') return consentKey === undefined || consent[consentKey];
+  return store.sync.kind === 'ask' && consentKey !== undefined && consent[consentKey];
+}
+
+/** The element kinds of the project bundle that travel for this project under the consents, by the register answers (see storeSharedWith). */
+export function kindsSharedWith(consent: SyncConsent, stores: readonly MemoryStore[] = MEMORY_STORES): ReadonlySet<ElementKind> {
+  return new Set(ELEMENT_KINDS.filter((kind) => storeSharedWith(STORE_OF_KIND[kind], consent, stores)));
+}
+
+/**
+ * The register stores that have a sync answer of `yes` or `ask`, yet that neither an element kind nor the global library carries. The sync leaves
+ * them out, and the sync names them in its report.
+ */
+export function storesLeftOutOfSync(stores: readonly MemoryStore[] = MEMORY_STORES): string[] {
+  const carried = new Set<string>([GLOBAL_STORE, ...Object.values(STORE_OF_KIND)]);
+  return stores.filter((store) => (store.sync.kind === 'yes' || store.sync.kind === 'ask') && !carried.has(store.id)).map((store) => store.id);
 }
 
 /**

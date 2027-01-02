@@ -2734,6 +2734,49 @@ describe('wiki lifecycle operations (OMC_WIKI_HISTORY=1)', () => {
       }
     });
 
+    it('under OMC_MEMORY=1 undo of a chain of merges in reverse order gives back every page and each merged_from level', () => {
+      const home = path.join(tempDir, 'home');
+      fs.mkdirSync(home);
+      process.env.HOME = home;
+      process.env.USERPROFILE = home;
+      const previousMemory = process.env.OMC_MEMORY;
+      process.env.OMC_MEMORY = '1';
+      try {
+        seed('a.md', 'Alpha', 'One.');
+        seed('b.md', 'Beta', 'Two.');
+        seed('c.md', 'Gamma', 'Three.');
+        const aBefore = readPage(tempDir, 'a.md')?.content;
+        const bBefore = readPage(tempDir, 'b.md')?.content;
+        const cBefore = readPage(tempDir, 'c.md')?.content;
+        runWikiLifecycle(tempDir, { action: 'merge', page: 'b.md', other: 'a.md', requestId: 'req-merge-ab-reverse', reason: 'duplicate' });
+        runWikiLifecycle(tempDir, { action: 'merge', page: 'c.md', other: 'b.md', requestId: 'req-merge-bc-reverse', reason: 'duplicate' });
+        expect(readPage(tempDir, 'c.md')?.frontmatter.merged_from).toEqual(['a.md', 'b.md']);
+
+        // b is archived by the second merge, so the first merge cannot be undone before it.
+        expect(() => runWikiLifecycle(tempDir, {
+          action: 'undo', target: 'req-merge-ab-reverse', requestId: 'req-undo-ab-early', reason: 'undo too early',
+        })).toThrow('b.md changed since req-merge-ab-reverse; undo refused');
+        expect(readPage(tempDir, 'c.md')?.frontmatter.merged_from).toEqual(['a.md', 'b.md']);
+        expect(fs.existsSync(wikiPath('archive/b.md'))).toBe(true);
+
+        runWikiLifecycle(tempDir, { action: 'undo', target: 'req-merge-bc-reverse', requestId: 'req-undo-bc-reverse', reason: 'merged by mistake' });
+        expect(readPage(tempDir, 'c.md')?.frontmatter.merged_from).toBeUndefined();
+        expect(readPage(tempDir, 'b.md')?.frontmatter.merged_from).toEqual(['a.md']);
+
+        runWikiLifecycle(tempDir, { action: 'undo', target: 'req-merge-ab-reverse', requestId: 'req-undo-ab-reverse', reason: 'merged by mistake' });
+        expect(readPage(tempDir, 'a.md')?.content).toBe(aBefore);
+        expect(readPage(tempDir, 'b.md')?.content).toBe(bBefore);
+        expect(readPage(tempDir, 'b.md')?.frontmatter.merged_from).toBeUndefined();
+        expect(readPage(tempDir, 'c.md')?.content).toBe(cBefore);
+        expect(readPage(tempDir, 'c.md')?.frontmatter.merged_from).toBeUndefined();
+        expect(fs.existsSync(wikiPath('archive/a.md'))).toBe(false);
+        expect(fs.existsSync(wikiPath('archive/b.md'))).toBe(false);
+      } finally {
+        if (previousMemory === undefined) delete process.env.OMC_MEMORY;
+        else process.env.OMC_MEMORY = previousMemory;
+      }
+    });
+
     it('without OMC_MEMORY a merge writes only the name of the merged page', () => {
       const previousMemory = process.env.OMC_MEMORY;
       delete process.env.OMC_MEMORY;

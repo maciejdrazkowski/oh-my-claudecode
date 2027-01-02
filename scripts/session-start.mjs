@@ -4142,10 +4142,20 @@ ${framed}
       // its room ahead of the pages. When no set fits, the rules, the pages and the waiting line are kept alone, then the pages and the waiting
       // line without the rules. Without the answer the steps are the ones above.
       const fittedBlocks = [pendingRestoreMessage, ...handoffDelivered, ...planDelivered, ...noteDelivered].filter((block) => block && messages.includes(block));
+      // With the memory module's answer, the Priority Context, the working notes and the waiting line are required in every candidate when they
+      // fit together with the rules. Without the answer, or when they do not fit with the rules, nothing is added to the required blocks.
+      const guardFloor = memoryContext.answered
+        ? buildSessionStartAdditionalContext([...messages, memoryContext.rules, memoryContext.working, memoryContext.waiting].filter(Boolean), isStable)
+        : '';
+      const guarded = [notepadBlock, memoryContext.working, memoryContext.waiting].filter((block) => block && guardFloor.includes(block));
       const fittingWith = (texts) => {
         const candidate = [...messages, ...texts];
         const candidateContext = buildSessionStartAdditionalContext(candidate, isStable);
-        const required = [...fittedBlocks, ...texts.filter((text) => memoryPagesMessages.has(text))];
+        const required = [
+          ...fittedBlocks,
+          ...texts.filter((text) => memoryPagesMessages.has(text)),
+          ...guarded.filter((block) => candidate.includes(block)),
+        ];
         return required.every((block) => candidateContext.includes(block)) ? { messages: candidate, additionalContext: candidateContext } : null;
       };
       const withoutAuto = (texts) => texts.filter((advisory) => advisory !== autoMemory);

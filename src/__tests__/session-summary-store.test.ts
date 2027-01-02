@@ -1,13 +1,14 @@
 import { execFile, execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setOffRecord } from '../../scripts/lib/off-record-gate.mjs';
-import { importExtracts } from '../../scripts/lib/auto-memory-store.mjs';
+// @ts-expect-error releaseLease is not in the declaration file of the store
+import { importExtracts, releaseLease } from '../../scripts/lib/auto-memory-store.mjs';
 import { memoryOmcRoot } from '../../scripts/lib/memory-root.mjs';
 import {
   appendEvent,
@@ -24,6 +25,29 @@ import {
 // @ts-expect-error the observer is a standalone JavaScript module without a declaration file
 import { IDLE_CLOSE_MS, runObserver } from '../../scripts/lib/observer.mjs';
 
+// Fault injection without changing the code under test: the lease release can be made to fail, and every closed events database is recorded.
+const faults = vi.hoisted(() => ({ failRelease: false, closed: [] as Array<{ open: boolean }> }));
+vi.mock('../../scripts/lib/auto-memory-store.mjs', async (importOriginal) => {
+  const actual = await importOriginal<{ releaseLease: (dir: string, owner: string) => void }>();
+  return {
+    ...actual,
+    releaseLease: (dir: string, owner: string): void => {
+      if (faults.failRelease) throw new Error('lease release failed');
+      actual.releaseLease(dir, owner);
+    },
+  };
+});
+vi.mock('../../scripts/lib/observation-store.mjs', async (importOriginal) => {
+  const actual = await importOriginal<{ closeEvents: (db: { open: boolean } | null) => void }>();
+  return {
+    ...actual,
+    closeEvents: (db: { open: boolean } | null): void => {
+      if (db) faults.closed.push(db);
+      actual.closeEvents(db);
+    },
+  };
+});
+
 type Db = NonNullable<ReturnType<typeof openEvents>>;
 // The statements the tests run on the events database itself: the store API does not expose them.
 interface SqlDb {
@@ -39,6 +63,17 @@ const RawDatabase = createRequire(import.meta.url)('better-sqlite3') as new (fil
 
 const run = promisify(execFile);
 const ON = { OMC_MEMORY: '1', OMC_OBSERVATIONS: '1' };
+const GIT_IDENTITY = {
+  GIT_AUTHOR_NAME: 'OMC Test',
+  GIT_AUTHOR_EMAIL: 'omc-test@example.invalid',
+  GIT_COMMITTER_NAME: 'OMC Test',
+  GIT_COMMITTER_EMAIL: 'omc-test@example.invalid',
+};
+const gitIn = (cwd: string, args: string[]): void => {
+  execFileSync('git', args, { cwd, env: { ...process.env, ...GIT_IDENTITY }, stdio: 'ignore' });
+};
+const SUMMARY_XML = '<observation><type>decision</type><title>t</title><narrative>n</narrative><files></files><concepts>c</concepts></observation>'
+  + '<summary><investigated>looked</investigated><learned></learned><completed></completed><notes></notes></summary>';
 const answer = (text: string) => ({
   code: 0,
   stdout: JSON.stringify({ type: 'result', is_error: false, result: text }),
@@ -243,6 +278,117 @@ describe('session summary store (observation-store.mjs, auto-memory-store.mjs)',
       closeEvents(after);
       closeEvents(events);
     }
+  });
+
+  it('with both switches on, an off-record session leaves no summary in either database, and an on-record one only in the memory store', async () => {
+    execFileSync('git', ['init', '-q'], { cwd: project, stdio: 'ignore' });
+    const db = openEvents(omcRoot)!;
+    const now = Date.now();
+    try {
+      appendEvent(db, { session: 'both-off', ts: now, tool: 'Bash', paths: null, command: 'ls', exit_code: 0, result_tail: '' });
+      appendEvent(db, { session: 'both-on', ts: now, tool: 'Bash', paths: null, command: 'ls', exit_code: 0, result_tail: '' });
+    } finally {
+      closeEvents(db);
+    }
+    setOffRecord({ sessionId: 'both-off', offRecord: true }, env);
+    setOffRecord({ sessionId: 'both-off', offRecord: false }, env);
+    await runObserver({ omcRoot, directory: project, env, now: now + IDLE_CLOSE_MS * 2, runModel: async () => answer(SUMMARY_XML) });
+    const storeRoot = await memoryOmcRoot(project);
+    expect(storeRoot).not.toBeNull();
+    const events = openEvents(omcRoot)!;
+    const after = openEvents(storeRoot as string)!;
+    try {
+      for (const table of ['observations', 'summaries', 'session_summaries']) {
+        expect(count(events, `SELECT COUNT(*) AS n FROM ${table} WHERE session = 'both-off'`)).toBe(0);
+        expect(count(after, `SELECT COUNT(*) AS n FROM ${table} WHERE session = 'both-off'`)).toBe(0);
+      }
+      expect(count(events, "SELECT COUNT(*) AS n FROM summaries WHERE session = 'both-on'")).toBe(0);
+      expect(count(events, "SELECT COUNT(*) AS n FROM session_summaries WHERE session = 'both-on'")).toBe(0);
+      expect(summaryRows(after, 10).map((row) => row.session)).toEqual(['both-on']);
+    } finally {
+      closeEvents(after);
+      closeEvents(events);
+    }
+  });
+
+  it('a worktree removed while the model works: its summary goes to the project memory and names the removed worktree', async () => {
+    gitIn(project, ['init', '-q']);
+    gitIn(project, ['commit', '-q', '--allow-empty', '-m', 'initial']);
+    const worktree = join(base, 'worktree');
+    gitIn(project, ['worktree', 'add', '-q', '--detach', worktree]);
+    const db = openEvents(omcRoot)!;
+    const now = Date.now();
+    try {
+      appendEvent(db, { session: 'wt-sess', ts: now, tool: 'Bash', paths: null, command: 'ls', exit_code: 0, result_tail: '' });
+    } finally {
+      closeEvents(db);
+    }
+    const observed = await runObserver({
+      omcRoot,
+      directory: worktree,
+      env,
+      now: now + IDLE_CLOSE_MS * 2,
+      runModel: async () => {
+        rmSync(worktree, { recursive: true, force: true });
+        gitIn(project, ['worktree', 'prune']);
+        return answer(SUMMARY_XML);
+      },
+    });
+    expect(observed).toMatchObject({ status: 'done', summaries: 1 });
+    expect(existsSync(worktree)).toBe(false);
+    const storeRoot = await memoryOmcRoot(project);
+    expect(storeRoot).not.toBeNull();
+    const after = openEvents(storeRoot as string)!;
+    const events = openEvents(omcRoot)!;
+    try {
+      expect(sessionSummaryRows(after, { limit: 10 })).toEqual([
+        expect.objectContaining({ session: 'wt-sess', producer: 'observer', checkout: worktree }),
+      ]);
+      expect(count(events, 'SELECT COUNT(*) AS n FROM summaries')).toBe(0);
+    } finally {
+      closeEvents(after);
+      closeEvents(events);
+    }
+  });
+
+  it('giving up a lease in a store directory that is gone is not an error, and the directory is not made again', () => {
+    const gone = join(base, 'worktree', '.omc', 'observations');
+    expect(() => releaseLease(gone, 'owner')).not.toThrow();
+    expect(existsSync(gone)).toBe(false);
+    expect(existsSync(dirname(gone))).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('giving up a lease in a path that is not a directory still reports the error', () => {
+    const file = join(base, 'not-a-directory');
+    writeFileSync(file, '');
+    expect(() => releaseLease(file, 'owner')).toThrow(/ENOTDIR/);
+  });
+
+  it('the observer closes its databases when giving up the lease fails, and the failure is reported', async () => {
+    gitIn(project, ['init', '-q']);
+    gitIn(project, ['commit', '-q', '--allow-empty', '-m', 'initial']);
+    const db = openEvents(omcRoot)!;
+    const now = Date.now();
+    try {
+      appendEvent(db, { session: 'lease-sess', ts: now, tool: 'Bash', paths: null, command: 'ls', exit_code: 0, result_tail: '' });
+    } finally {
+      closeEvents(db);
+    }
+    faults.closed.length = 0;
+    faults.failRelease = true;
+    try {
+      await expect(runObserver({
+        omcRoot,
+        directory: project,
+        env,
+        now: now + IDLE_CLOSE_MS * 2,
+        runModel: async () => answer(SUMMARY_XML),
+      })).rejects.toThrow('lease release failed');
+    } finally {
+      faults.failRelease = false;
+    }
+    expect(faults.closed.length).toBeGreaterThan(0);
+    expect(faults.closed.every((closed) => !closed.open)).toBe(true);
   });
 
   it('a database from before the session records opens with its rows, and the new writers work on it', () => {

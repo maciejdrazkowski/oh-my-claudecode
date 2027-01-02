@@ -5,8 +5,12 @@
  * of BENCH_ENTRIES entries.
  *
  * Run by hand from the repository root:
- *   npx tsx tests/memory-compare/run.ts [--lang pl,en] [--private <file>] [--rival <command>] [--wrapper <command>]
- *     [--rival-env-prefix <PREFIX_>] [--phrasings <file>] > report.json
+ *   npx tsx tests/memory-compare/run.ts [--lang pl,en] [--split tune|eval] [--private <file>] [--rival <command>]
+ *     [--wrapper <command>] [--rival-env-prefix <PREFIX_>] [--phrasings <file>] > report.json
+ *
+ * --split chooses the split that every set is read and scored on: eval (the default) or tune. Each run uses one split, and
+ * the report names it in settings.split. Use tune to choose settings and eval for the reported measurement. Any other value
+ * is refused before anything is measured.
  *
  * --rival-env-prefix names the variables the rival and the overlay read their settings from: <PREFIX_>DB_PATH and
  * <PREFIX_>CONFIG. It is required with --rival and with --wrapper. A prefix the program does not read starts it on its own settings,
@@ -17,9 +21,9 @@
  * The report holds the settings and numbers only: no question, answer or entry text. A participant whose program or
  * Ollama is missing is reported as skipped with the reason. A participant that fails while it runs is reported as failed
  * with its reason; the others are still measured and the exit code is 1. Only programs outside OMC are rivals, and only
- * questions of the eval split are scored. The decision measure, MRR@8 against a rival on the memory-compare sets, counts
- * each scenario once; the eval-<lang> sets are a control and stay out of it. The private file must lie outside every git
- * repository.
+ * questions of the chosen split (eval by default) are scored. The decision measure, MRR@8 against a rival on the
+ * memory-compare sets, counts each scenario once; the eval-<lang> sets are a control and stay out of it. The private file
+ * must lie outside every git repository.
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -194,6 +198,13 @@ function optionalStringOf(record: Record<string, unknown>, key: string, label: s
   return record[key] === undefined ? undefined : stringOf(record, key, label);
 }
 
+/** The value of --split: one of SPLITS. The error lists the allowed values. */
+function splitFlag(value: string): Split {
+  const found = SPLITS.find(split => split === value);
+  if (found === undefined) fail('--split', `must be one of ${SPLITS.join(', ')}`);
+  return found;
+}
+
 /** The option equal to value. The error names the field only, never the value, which may come from a private file. */
 function oneOf<T extends string>(value: string, options: readonly T[], label: string, field: string): T {
   const found = options.find(option => option === value);
@@ -272,25 +283,30 @@ function queryOf(raw: unknown, label: string): CompareQuery {
  *   receives it), title, body, tags (list of strings), created (YYYY-MM-DD), supersedes (optional entry id).
  * - query: id, project, lang, text, kind (one of COMPARE_KINDS), expected (entry ids; empty for no-answer and mustHide),
  *   split (tune or eval), answer (text of the expected entry; absent for no-answer), mustHide (optional entry id).
- * The content is checked by fixtures.test.ts.
+ * The content is checked by fixtures.test.ts. Only the questions of `split` are kept.
  */
-export function readDatasetFile(file: string, label: string): CompareDataset {
+export function readDatasetFile(file: string, label: string, split: Split = 'eval'): CompareDataset {
   const parsed = objectOf(parseJson(readText(file, label), label), label);
   if (!Array.isArray(parsed.entries) || !Array.isArray(parsed.queries)) fail(label, 'entries and queries must be lists');
   return {
     language: stringOf(parsed, 'language', label),
     entries: parsed.entries.map(raw => entryOf(raw, label)),
-    queries: parsed.queries.map(raw => queryOf(raw, label)),
+    queries: questionsOfSplit(parsed.queries.map(raw => queryOf(raw, label)), split),
   };
+}
+
+/** The questions of one split, in their order. Every set is read on the same split, so the split decides what is scored. */
+export function questionsOfSplit<T extends { split: Split }>(queries: readonly T[], split: Split): T[] {
+  return queries.filter(query => query.split === split);
 }
 
 /**
  * Reads one file of tests/fixtures/memory-eval as one eval set. That file has no place, lang or type fields, so they are
  * derived: the question's language is the set's; every entry is other-consent, so that each participant holds the same
- * entries; every entry's type is memory-eval. Every entry is kept, and only the eval questions. The shared fields are checked
- * as readDatasetFile checks them.
+ * entries; every entry's type is memory-eval. Every entry is kept, and only the questions of `split`. The shared fields are
+ * checked as readDatasetFile checks them.
  */
-export function readEvalFile(file: string, label: string, language: string): CompareDataset {
+export function readEvalFile(file: string, label: string, language: string, split: Split = 'eval'): CompareDataset {
   const parsed = objectOf(parseJson(readText(file, label), label), label);
   if (!Array.isArray(parsed.entries) || !Array.isArray(parsed.queries)) fail(label, 'entries and queries must be lists');
   if (stringOf(parsed, 'language', label) !== language) fail(label, 'declares another language');
@@ -298,7 +314,7 @@ export function readEvalFile(file: string, label: string, language: string): Com
   const entries = parsed.entries.map(raw =>
     entryOf({ ...objectOf(raw, label), place: 'other-consent', type: 'memory-eval' }, label),
   );
-  return { language, entries, queries: queries.filter(query => query.split === 'eval') };
+  return { language, entries, queries: questionsOfSplit(queries, split) };
 }
 
 /**
@@ -559,6 +575,8 @@ function participantsOf(options: Options): Participant[] {
 
 export interface Options {
   languages: string[];
+  /** The split every set is read and scored on: eval by default, tune with --split tune. */
+  split: Split;
   privateFile: string | null;
   rival: string | null;
   wrapper: string | null;
@@ -574,6 +592,7 @@ const ENV_PREFIX = /^[A-Z][A-Z0-9_]*_$/;
 export function parseArgs(argv: readonly string[]): Options {
   const options: Options = {
     languages: [...COMPARE_LANGUAGES],
+    split: 'eval',
     privateFile: null,
     rival: null,
     wrapper: null,
@@ -588,6 +607,9 @@ export function parseArgs(argv: readonly string[]): Options {
     switch (flag) {
       case '--lang':
         options.languages = value.split(',').map(lang => oneOf(lang, COMPARE_LANGUAGES, '--lang', 'language'));
+        break;
+      case '--split':
+        options.split = splitFlag(value);
         break;
       case '--private':
         options.privateFile = value;
@@ -720,10 +742,10 @@ export interface NetGain {
   hit8: number;
 }
 
-/** The conditions of one participant against one rival, counted on the eval split. */
+/** The conditions of one participant against one rival, counted on the scored split. */
 export interface RivalComparison {
   /**
-   * MRR@8 paired by scenario (see scenarioMrrDiff) over the answerable eval questions of the memory-compare sets; null without
+   * MRR@8 paired by scenario (see scenarioMrrDiff) over the answerable questions of the memory-compare sets; null without
    * answerable questions (with an answer, no mustHide, not no-answer).
    */
   mrr8: ScenarioDiff | null;
@@ -746,18 +768,18 @@ export interface RivalComparison {
 export interface ParticipantReport {
   status: 'ran' | 'skipped' | 'failed';
   reason?: string;
-  /** Eval split only, per public set: the memory-compare languages and the memory-eval sets (eval-<lang>). */
+  /** Scored split only, per public set: the memory-compare languages and the memory-eval sets (eval-<lang>). */
   sets?: Record<string, Summary>;
-  /** Eval split only; null without a private set. */
+  /** Scored split only; null without a private set. */
   privateSet?: Summary | null;
   /**
-   * Eval split of the memory-compare sets together, without the asOf questions: the decision set, with each kind's hit rate. It
+   * Scored split of the memory-compare sets together, without the asOf questions: the decision set, with each kind's hit rate. It
    * counts questions, not scenarios: each scenario has one question in each of the 9 languages, so it counts 9 times.
    */
   combinedEval?: Summary;
-  /** The asOf questions of all public sets, eval split; reported apart from combinedEval. */
+  /** The asOf questions of all public sets, scored split; reported apart from combinedEval. */
   changedAsOf?: Summary;
-  /** Returned texts of a mustHide entry in every question of every set: tune, eval and asOf, private set included. Must be 0. */
+  /** Returned texts of a mustHide entry in every loaded question of every set, asOf and private set included. Must be 0. */
   mustHideLeaks?: number;
   /**
    * Why the threshold-gated false answers are not decided for this program; null when they are, and always null for OMC.
@@ -790,42 +812,43 @@ export function languageSetsOf(publicNames: readonly string[]): Map<string, stri
 }
 
 /**
- * The report entry of each participant. Only the eval split is scored, and the asOf questions are kept apart. Every non-OMC
- * program that ran is a rival: each participant is compared with each of them, and no rival is picked by a single number.
- * A skipped or failed participant has no numbers and is no rival.
+ * The report entry of each participant. Only the scored split (eval by default) is scored, and the asOf questions are kept
+ * apart. Every non-OMC program that ran is a rival: each participant is compared with each of them, and no rival is picked
+ * by a single number. A skipped or failed participant has no numbers and is no rival.
  */
 export function participantReports(
   outcomes: readonly ParticipantOutcome[],
   publicNames: readonly string[],
+  split: Split = 'eval',
 ): Record<string, ParticipantReport> {
   const judgementsOf = (outcome: ParticipantOutcome, names: readonly string[]): Judgement[] =>
     names.flatMap(set => outcome.sets?.get(set) ?? []);
-  // asOf questions are reported apart, so the combined set holds the eval questions without asOf only.
-  const evalOf = (outcome: ParticipantOutcome, names: readonly string[]): Judgement[] =>
-    judgementsOf(outcome, names).filter(judgement => judgement.split === 'eval' && judgement.asOf === undefined);
+  // asOf questions are reported apart, so the combined set holds the scored questions without asOf only.
+  const scoredOf = (outcome: ParticipantOutcome, names: readonly string[]): Judgement[] =>
+    judgementsOf(outcome, names).filter(judgement => judgement.split === split && judgement.asOf === undefined);
   const asOfOf = (outcome: ParticipantOutcome, names: readonly string[]): Judgement[] =>
-    judgementsOf(outcome, names).filter(judgement => judgement.split === 'eval' && judgement.asOf !== undefined);
+    judgementsOf(outcome, names).filter(judgement => judgement.split === split && judgement.asOf !== undefined);
   const ran = outcomes.filter(outcome => outcome.status === 'ran');
   const rivals = ran.filter(outcome => !outcome.omc);
   // The memory-compare sets are the decision set; the eval-<lang> sets are a control and stay out of the combined figures.
   const compareNames = publicNames.filter(name => !isEvalSet(name));
-  const combined = new Map(ran.map(outcome => [outcome.name, summarize(evalOf(outcome, compareNames))] as const));
+  const combined = new Map(ran.map(outcome => [outcome.name, summarize(scoredOf(outcome, compareNames))] as const));
   const languages = languageSetsOf(publicNames);
   const netOf = (outcome: ParticipantOutcome, against: ParticipantOutcome, names: readonly string[]): NetGain => ({
-    hit3: netGain(hitFlags(evalOf(outcome, names), 3), hitFlags(evalOf(against, names), 3)),
-    hit8: netGain(hitFlags(evalOf(outcome, names), TOP_K), hitFlags(evalOf(against, names), TOP_K)),
+    hit3: netGain(hitFlags(scoredOf(outcome, names), 3), hitFlags(scoredOf(against, names), 3)),
+    hit8: netGain(hitFlags(scoredOf(outcome, names), TOP_K), hitFlags(scoredOf(against, names), TOP_K)),
   });
   const compare = (outcome: ParticipantOutcome, rival: ParticipantOutcome): RivalComparison => {
     const hasPrivate = outcome.sets?.has('private') === true;
     return {
-      mrr8: scenarioMrrDiff(evalOf(outcome, compareNames), evalOf(rival, compareNames)),
+      mrr8: scenarioMrrDiff(scoredOf(outcome, compareNames), scoredOf(rival, compareNames)),
       netByLanguage: Object.fromEntries(
         [...languages].map(([language, names]) => [language, netOf(outcome, rival, names)] as const),
       ),
       combinedNet: netOf(outcome, rival, compareNames),
       privateNet: hasPrivate ? netOf(outcome, rival, ['private']) : null,
       privateMrr8: hasPrivate
-        ? pairedBootstrap(reciprocalRanks(evalOf(outcome, ['private'])), reciprocalRanks(evalOf(rival, ['private'])))
+        ? pairedBootstrap(reciprocalRanks(scoredOf(outcome, ['private'])), reciprocalRanks(scoredOf(rival, ['private'])))
         : null,
     };
   };
@@ -837,10 +860,10 @@ export function participantReports(
       continue;
     }
     const hasPrivate = outcome.sets?.has('private') === true;
-    // Leaks count every question of every set, tune and asOf included; the eval summaries alone would miss them.
+    // Leaks count every loaded question of every set, asOf included; the scored summaries alone would miss them.
     const everything = judgementsOf(outcome, [...(outcome.sets?.keys() ?? [])]);
-    const sets = Object.fromEntries(publicNames.map(set => [set, summarize(evalOf(outcome, [set]))] as const));
-    const privateSet = hasPrivate ? summarize(evalOf(outcome, ['private'])) : null;
+    const sets = Object.fromEntries(publicNames.map(set => [set, summarize(scoredOf(outcome, [set]))] as const));
+    const privateSet = hasPrivate ? summarize(scoredOf(outcome, ['private'])) : null;
     const gateDecided = [...Object.values(sets), privateSet].every(
       summary => summary === null || summary.falseAnswersGated !== null,
     );
@@ -868,7 +891,7 @@ async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const datasets: NamedDataset[] = options.languages.map(lang => {
     const label = `public set ${lang}`;
-    const dataset = readDatasetFile(join(FIXTURE_DIR, `${lang}.json`), label);
+    const dataset = readDatasetFile(join(FIXTURE_DIR, `${lang}.json`), label, options.split);
     if (dataset.language !== lang) fail(label, 'declares another language');
     return { name: lang, isPublic: true, dataset };
   });
@@ -877,12 +900,20 @@ async function main(): Promise<void> {
     const lang = basename(file, '.json');
     if (dirname(file) !== EVAL_FIXTURE_DIR || !options.languages.includes(lang)) continue;
     const label = `eval set ${lang}`;
-    datasets.push({ name: `${EVAL_SET_PREFIX}${lang}`, isPublic: true, dataset: readEvalFile(file, label, lang) });
+    datasets.push({
+      name: `${EVAL_SET_PREFIX}${lang}`,
+      isPublic: true,
+      dataset: readEvalFile(file, label, lang, options.split),
+    });
   }
   checkScenarios(datasets.filter(item => item.isPublic && !isEvalSet(item.name)).map(item => item.dataset));
   if (options.privateFile !== null) {
     assertOutsideGit(options.privateFile);
-    datasets.push({ name: 'private', isPublic: false, dataset: readDatasetFile(options.privateFile, 'private set') });
+    datasets.push({
+      name: 'private',
+      isPublic: false,
+      dataset: readDatasetFile(options.privateFile, 'private set', options.split),
+    });
   }
   const phrasings = options.phrasingsFile === null ? null : loadPhrasings(options.phrasingsFile);
   if (phrasings !== null) checkPhrasingsCurrent(phrasings, loadQuestions(QUESTION_FILES));
@@ -921,8 +952,9 @@ async function main(): Promise<void> {
         benchmarkEntries: BENCH_ENTRIES,
         bootstrap: { seed: BOOTSTRAP_SEED, resamples: BOOTSTRAP_RESAMPLES },
         languages: options.languages,
+        split: options.split,
         privateSet: options.privateFile !== null,
-        /** The questions each set holds, as loaded: the eval and tune questions, asOf included. */
+        /** The questions each set holds, as loaded: the questions of the chosen split, asOf included. */
         questions: Object.fromEntries(datasets.map(item => [item.name, item.dataset.queries.length])),
         overlay: options.wrapper !== null,
         phrasings:
@@ -931,7 +963,7 @@ async function main(): Promise<void> {
             : { source: 'file', sha256: phrasings.sha256, model: phrasings.model, questions: phrasings.questions },
       },
     },
-    participants: participantReports(outcomes, publicNames),
+    participants: participantReports(outcomes, publicNames, options.split),
   };
   process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
   if (outcomes.some(outcome => outcome.status === 'failed' || (outcome.search?.reason ?? null) !== null)) process.exitCode = 1;

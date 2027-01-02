@@ -1734,6 +1734,33 @@ describe('links of the database', () => {
     expect(report.links).toMatchObject({ source: 2, linked: 0, notLinked: { unknownKind: 2 } });
   });
 
+  it('a legacy fact link whose kind is not a relation name is not linked: it stays in imported_from.edges and is counted', async () => {
+    const episode: FactsDbEpisode = {
+      id: 'e1',
+      key: stableKey('episode', 'e1', CREATED_A1),
+      situation: 'Deploy failed',
+      action: 'Rolled back',
+      outcome: null,
+      preemptive: null,
+      contentHash: 'hash-e1',
+      createdAt: CREATED_A1,
+      accessedAt: null,
+      tags: [],
+    };
+    const source: FactsDbSnapshot = {
+      ...snapshot([a1(), a2()]),
+      episodes: [episode],
+      legacyLinks: [{ factId: 'a1', episodeId: 'e1', linkType: 'is part of' }],
+    };
+
+    const report = await run(source, { apply: true });
+
+    expect(relationsOf('a1')).toEqual([]);
+    expect(relationsOf('e1')).toEqual([]);
+    expect(JSON.stringify(pageById('a1').frontmatter.imported_from?.edges)).toContain('is part of');
+    expect(report.links).toMatchObject({ source: 1, linked: 0, notLinked: { unknownKind: 1 } });
+  });
+
   it('the report counts every link of the database once: linked, or the reason it is not', async () => {
     const source: FactsDbSnapshot = {
       ...snapshot([a1(), a2()]),

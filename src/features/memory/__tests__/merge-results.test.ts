@@ -331,6 +331,17 @@ describe('mergeMemoryResults', () => {
     expect(mergeMemoryResults(groups, 10).map(result => [result.id, result.label])).toEqual([['pricing.md', 'project']]);
   });
 
+  it('keeps the imported origin of a page of this project over a team copy with the same content', () => {
+    const groups: MemoryGroup[] = [
+      { scope: 'project', entries: [candidate({ id: 'import.md', origin: 'imported', sha256: 'same-text' })] },
+      { scope: 'team', entries: [candidate({ id: 'copy.md', source: 'team', origin: 'team', sha256: 'same-text' })] },
+    ];
+
+    expect(mergeMemoryResults(groups, 10).map(result => [result.id, result.origin, result.label])).toEqual([
+      ['import.md', 'imported', 'project'],
+    ]);
+  });
+
   it('puts other projects and sessions after the words and the similarity, and shows at most two other projects by score', () => {
     const groups: MemoryGroup[] = [
       { scope: 'project', entries: [candidate({ id: 'same.md', sha256: 'shared', score: 1 })] },

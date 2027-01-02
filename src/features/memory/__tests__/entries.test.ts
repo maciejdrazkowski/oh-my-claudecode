@@ -854,6 +854,24 @@ describe('memory entries', () => {
     expect(readEntry(dir, old.id)?.content).toContain('First text.');
   });
 
+  it('undoes two replacements under different titles, newest first, and holds the first entry again', () => {
+    const dir = project('two-titles');
+    const old = createEntry(dir, { title: 'Port first', body: 'First text.', decidedOn: '2026-01-01' });
+    const second = replaceEntry(dir, old.id, { title: 'Port second', body: 'Second text.', decidedOn: '2026-06-01' },
+      optionsFor(readEntry(dir, old.id)!, 'req-titles-a'));
+    replaceEntry(dir, second.id, { title: 'Port third', body: 'Third text.', decidedOn: '2026-12-01' },
+      optionsFor(readEntry(dir, second.id)!, 'req-titles-b'));
+
+    runWikiLifecycle(dir, { action: 'undo', target: 'req-titles-b', requestId: 'req-undo-titles-b', reason: 'wrong third' });
+    expect(listEntries(dir).map(entry => entry.id).sort()).toEqual([old.id, second.id].sort());
+    expect(readEntry(dir, second.id)).toMatchObject({ lifecycle: 'active', validUntil: undefined });
+
+    runWikiLifecycle(dir, { action: 'undo', target: 'req-titles-a', requestId: 'req-undo-titles-a', reason: 'wrong second' });
+    expect(listEntries(dir).map(entry => entry.id)).toEqual([old.id]);
+    expect(readEntry(dir, old.id)).toMatchObject({ lifecycle: 'active', validFrom: '2026-01-01', validUntil: undefined });
+    expect(readEntry(dir, old.id)?.content).toContain('First text.');
+  });
+
   it('refuses a blacklisted alias or source of a new entry, and writes nothing', () => {
     const dir = project('guard-aliases');
     const entry = addBlacklistEntry(dir, { pattern: 'forbidden phrase', kind: 'substring', reason: 'test' });

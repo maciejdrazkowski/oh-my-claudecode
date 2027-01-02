@@ -14,19 +14,23 @@ import {
 // Removing read access is not possible as root, and Windows has no read bit to remove.
 const canLoseReadAccess = process.platform !== 'win32' && process.getuid?.() !== 0;
 
-// A path the test denies read access to: the access check fails with EACCES for it, as it would for a file without permission. Works as
-// root and on Windows, where the permission bits cannot be removed.
-const denied = vi.hoisted(() => ({ path: undefined as string | undefined }));
+// A path the test denies read access to: the access check fails with EACCES for it, as it would for a file without permission. `folder` is a
+// folder the test denies a look into: the look at it fails with EACCES, as it would without execute permission. Both work as root and on
+// Windows, where the permission bits cannot be removed.
+const denied = vi.hoisted(() => ({ path: undefined as string | undefined, folder: undefined as string | undefined }));
 
 vi.mock('node:fs', async importOriginal => {
   const actual = await importOriginal<typeof import('node:fs')>();
+  const denial = (path: string) => Object.assign(new Error(`EACCES: permission denied, '${path}'`), { code: 'EACCES' });
   return {
     ...actual,
     accessSync: (path: PathLike, mode?: number) => {
-      if (denied.path !== undefined && String(path) === denied.path) {
-        throw Object.assign(new Error(`EACCES: permission denied, access '${denied.path}'`), { code: 'EACCES' });
-      }
+      if (denied.path !== undefined && String(path) === denied.path) throw denial(denied.path);
       return actual.accessSync(path, mode);
+    },
+    lstatSync: (path: PathLike) => {
+      if (denied.folder !== undefined && String(path) === denied.folder) throw denial(denied.folder);
+      return actual.lstatSync(path);
     },
   };
 });
@@ -76,6 +80,17 @@ describe('mirrorPresence', () => {
       expect(() => mirrorSource(file, dir)).toThrow('cannot read the file (EACCES)');
     } finally {
       denied.path = undefined;
+    }
+  });
+
+  it('a file under a folder the process cannot look into is unknown, and is not taken for a missing file', () => {
+    const file = join(dir, 'docs', 'spec.md');
+    writeFileSync(file, 'text');
+    denied.folder = resolve(join(dir, 'docs'));
+    try {
+      expect(mirrorPresence(file, dir)).toEqual({ state: 'unknown', reason: 'cannot read the file (EACCES)' });
+    } finally {
+      denied.folder = undefined;
     }
   });
 

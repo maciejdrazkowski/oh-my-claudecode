@@ -135,6 +135,35 @@ describe('scripts/memory-recall.mjs', () => {
     expect(JSON.parse(result.stdout.trim())).toEqual({ continue: true, suppressOutput: true });
   });
 
+  it('stays silent in an off-record session whose directory is the home directory', () => {
+    const home = realpathSync.native(tempDir('recall-script-home-'));
+    const jevDir = tempDir('recall-script-home-jev-');
+    mkdirSync(join(jevDir, 'off-record'), { recursive: true });
+    writeFileSync(join(jevDir, 'off-record', 's-script-9'), '');
+    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    try {
+      writeDeployPage(home);
+      // The same directory recalls the page in a session that is on record, so the silence below is the off-record gate.
+      const recalled = runHook(
+        { hook_event_name: 'UserPromptSubmit', session_id: 's-script-8', cwd: home, prompt: PAST_PROMPT },
+        { OMC_MEMORY_RECALL: 'on', OMC_JEV_LOG_DIR: jevDir },
+      );
+      expect(recalled.stdout).toContain('czwartek');
+      const silent = runHook(
+        { hook_event_name: 'UserPromptSubmit', session_id: 's-script-9', cwd: home, prompt: PAST_PROMPT },
+        { OMC_MEMORY_RECALL: 'on', OMC_OFF_RECORD: '1', OMC_JEV_LOG_DIR: jevDir },
+      );
+      expect(JSON.parse(silent.stdout.trim())).toEqual({ continue: true, suppressOutput: true });
+    } finally {
+      if (saved.HOME === undefined) delete process.env.HOME;
+      else process.env.HOME = saved.HOME;
+      if (saved.USERPROFILE === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = saved.USERPROFILE;
+    }
+  });
+
   it('prints the injected items for the summary at PreCompact', () => {
     const cwd = tempDir('recall-script-precompact-');
     writeDeployPage(cwd);

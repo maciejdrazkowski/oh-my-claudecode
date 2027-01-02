@@ -21,7 +21,7 @@ import { readBundleDir, refreshBundleIndex, rootIndexData, versionOf, writeBundl
 import { buildMemoryBundle, collectElements, maskElement, memoryOmcRootOf, pageElement } from '../collect.js';
 import { copyName, importMemoryBundle } from '../import.js';
 import { consentOf, deviceIdOf, recordDeletion, setConsent, syncMemory } from '../sync.js';
-import { MEMORY_STORES } from '../../memory/stores.js';
+import { MEMORY_STORES, type MemoryStore } from '../../memory/stores.js';
 import { planPurge, purgeEntry } from '../../memory/purge.js';
 import { shareEntry, teamCopiesOfEntry } from '../../memory/team.js';
 import { readTeamKeys, TEAM_KEYS_FILE, teamTagOf } from '../../memory/team-link.js';
@@ -948,6 +948,59 @@ describe('omc memory sync with the consents, the global library and returned ent
     const base = page(filename, content, '2026-12-01T10:00:00.000Z');
     return { ...base, frontmatter: { ...base.frontmatter, recall: true, recall_summary: content } };
   }
+
+  /** Adds a store to the register for one test, and returns the function that takes it out again. */
+  function registerStore(store: MemoryStore): () => void {
+    const register = MEMORY_STORES as MemoryStore[];
+    register.push(store);
+    return () => {
+      register.splice(register.indexOf(store), 1);
+    };
+  }
+
+  /** Replaces the sync answer of a register store for one test, and returns the function that puts the entry back. */
+  function withSyncAnswer(id: string, sync: MemoryStore['sync']): () => void {
+    const register = MEMORY_STORES as MemoryStore[];
+    const index = register.findIndex((store) => store.id === id);
+    const original = register[index];
+    if (original === undefined) throw new Error(`no store ${id} in the register`);
+    register[index] = { ...original, sync };
+    return () => {
+      register[index] = original;
+    };
+  }
+
+  it('a store added to the register does not change the files a push writes, and the report names it', async () => {
+    const a = deviceNamed('register-added-a');
+    writePage(a.project, page('rule.md', 'rule\n', '2026-12-01T10:00:00.000Z'));
+    expect(await sync(a, { push: true })).toBe(0);
+    const before = [...readBundleDir(onlyFolder()).keys()].sort();
+
+    const template = MEMORY_STORES.find((store) => store.id === 'notepad');
+    if (template === undefined) throw new Error('no notepad store in the register');
+    const unregister = registerStore({ ...template, id: 'new-store', sync: { kind: 'yes' } });
+    try {
+      const report = await syncMemory({ projectRoot: a.project, dir: shared, push: true, pull: false });
+      expect(report.code).toBe(0);
+      expect([...readBundleDir(onlyFolder()).keys()].sort()).toEqual(before);
+      expect(report.warnings).toContain('register: store new-store has a sync answer but no bundle carries it; it is left out of the sync');
+    } finally {
+      unregister();
+    }
+  });
+
+  it('sends no global library when the register answers no for it, even with the global consent', async () => {
+    const a = deviceNamed('register-global-a');
+    onDevice(a, () => writePage(globalWikiOf(a.project), page('rule.md', 'global rule\n', '2026-12-01T10:00:00.000Z')));
+
+    const restore = withSyncAnswer('global-library', { kind: 'no', reason: 'test' });
+    try {
+      expect(await sync(a, { push: true, global: true })).toBe(0);
+      expect(globalFolders()).toEqual([]);
+    } finally {
+      restore();
+    }
+  });
 
   it('keeps the global library on a device without the global consent, and shares it only after the consent', async () => {
     const a = deviceNamed('global-a');

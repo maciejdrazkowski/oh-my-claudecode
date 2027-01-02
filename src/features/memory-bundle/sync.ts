@@ -15,7 +15,7 @@
  * and the versions it has seen of them.
  * Three things are shared only with a consent the user gave for this project (see SyncConsent): the version history of the wiki pages, the wiki claims, and
  * the global library, which travels in a `global/` folder of the device folder. Without a consent neither leaves this device, and a folder's history, claims or
- * global library is not imported. The claims also need the register (src/features/memory/stores.ts) to list them in its sync scope.
+ * global library is not imported. What travels is decided by the sync answers of the register (src/features/memory/stores.ts), see kindsSharedWith and storeSharedWith in import.ts: a store the register does not share never travels.
  * Deletions are not propagated. A page or claim deleted here (see recordDeletion and recordClaimDeletion) is not imported again from another device's folder:
  * that entry is reported as returned and waits for the user to accept it (acceptReturned). Deletion markers keep a key and a digest, never text, and stay on this device: a project's in its
  * memory folder, a global entry's beside the global library, so every project of this device checks them.
@@ -41,6 +41,7 @@ import type { WikiPage, WikiPageFrontmatter } from '../../hooks/wiki/types.js';
 import type { Claim } from '../../hooks/wiki/claims.js';
 import {
   type BundleElement,
+  type ElementKind,
   elementsOf,
   isConceptPath,
   readBundleDir,
@@ -67,16 +68,20 @@ import {
 import {
   baseFile,
   blacklistRefusalOf,
-  claimsSharedWith,
   consentFile,
   consentOf,
   copyName,
+  ELEMENT_KINDS,
+  GLOBAL_STORE,
   importMemoryBundle,
   isMarkedDeleted,
+  kindsSharedWith,
   MAIN_CHECKOUT,
   markedVersionOf,
   markersFileOf,
   readMarkers,
+  storeSharedWith,
+  storesLeftOutOfSync,
   type SyncConsent,
   type SyncScope,
   shareVersionOf,
@@ -218,8 +223,6 @@ interface WorktreeEntry {
 }
 
 const CONFLICT_KINDS = new Set(['note', 'directive', 'wiki', 'claim', 'skill', 'notepad']);
-/** The kinds that only the claims consent lets a device send or take. */
-const CLAIM_KINDS: ReadonlySet<string> = new Set(['claim']);
 /**
  * What a pull never takes from a device folder that is a checkout of this memory on this machine: the elements the checkouts share (notes, directives,
  * wiki pages, notepad), and the events, which stay in the events database of the checkout that wrote them.
@@ -503,10 +506,9 @@ function planConflicts(
 }
 
 /** The local project elements, unmasked: a conflict copy keeps the local text as it is. The comparisons use the masked form. */
-async function projectLocalOf(projectRoot: string, claims: boolean): Promise<LocalElements> {
-  return new Map(
-    (await collectElements(projectRoot, { masked: false, events: false, includeClaims: claims })).map((element) => [syncKeyOf(element), element] as const),
-  );
+async function projectLocalOf(projectRoot: string, kinds: ReadonlySet<ElementKind>): Promise<LocalElements> {
+  const elements = await collectElements(projectRoot, { masked: false, events: false, includeClaims: kinds.has('claim'), kinds });
+  return new Map(elements.map((element) => [syncKeyOf(element), element] as const));
 }
 
 /** The pages of the global library, unmasked, by sync key with the global prefix. */
@@ -572,7 +574,11 @@ export async function syncMemory(options: SyncOptions): Promise<SyncReport> {
   const binding = recordedBindingOf(options.projectRoot);
   const state = readState(options.projectRoot, binding);
   const consent = consentOf(options.projectRoot);
-  const claimsShared = claimsSharedWith(consent);
+  // What the register shares under the consents: the kinds of the project bundle, and the global library. Nothing else travels.
+  const sharedKinds = kindsSharedWith(consent);
+  const unsharedKinds = new Set(ELEMENT_KINDS.filter((kind) => !sharedKinds.has(kind)));
+  const globalShared = storeSharedWith(GLOBAL_STORE, consent);
+  report.warnings.push(...storesLeftOutOfSync().map((id) => `register: store ${id} has a sync answer but no bundle carries it; it is left out of the sync`));
   // Under OMC_MEMORY=1 this checkout is registered on this machine, so the other checkouts of the memory take only its skills from its folder.
   const registering = binding !== undefined && memorySwitch('memory', process.env) && !state.worktrees.some((entry) => entry.id === device);
   if (registering) state.worktrees.push({ id: device, binding });
@@ -625,12 +631,12 @@ export async function syncMemory(options: SyncOptions): Promise<SyncReport> {
       // A device folder of another checkout of this memory on this machine: its shared elements and events are not taken (see takenFromCheckoutFolder).
       const worktree = worktrees.has(entry);
       const fromFolder = worktree ? takenFromCheckoutFolder(incoming) : incoming;
-      // Without the claims consent the folder's claims are neither compared nor imported: this device takes none.
-      const taken = claimsShared ? fromFolder : withoutKindsOf(fromFolder, CLAIM_KINDS);
+      // A kind the register does not share under the consents (for example the claims without their consent) is neither compared nor imported.
+      const taken = withoutKindsOf(fromFolder, unsharedKinds);
       const folder = consent.history ? taken : withoutHistoryOf(taken);
       try {
         const seenFrom: SyncBase = { ...(state.devices[entry] ?? {}), ...(state.skills[checkout]?.[entry] ?? {}) };
-        const local = await projectLocalOf(options.projectRoot, claimsShared);
+        const local = await projectLocalOf(options.projectRoot, sharedKinds);
         const plan = planConflicts(options.projectRoot, folder, entry, now, seenFrom, local, '', markers.project, acceptReturned);
         const kept = new Map(folder);
         if (plan.dropped.size > 0) {
@@ -688,9 +694,9 @@ export async function syncMemory(options: SyncOptions): Promise<SyncReport> {
       report.warnings.push(`team keys were not taken: ${error.message}`);
     }
 
-    // The global library travels only with its consent, and a checkout of this memory shares one global library with the others on this machine,
-    // so its folder is not taken either.
-    if (consent.global) {
+    // The global library travels only when the register shares it under the consent, and a checkout of this memory shares one global library with the
+    // others on this machine, so its folder is not taken either.
+    if (globalShared) {
       for (const entry of readdirSync(shared).sort()) {
         if (entry.startsWith('.') || entry === device || worktrees.has(entry)) continue;
         const dir = join(shared, entry, GLOBAL_FOLDER);
@@ -763,7 +769,8 @@ export async function syncMemory(options: SyncOptions): Promise<SyncReport> {
       skipped,
       previous,
       includeHistory: consent.history,
-      includeClaims: claimsShared,
+      includeClaims: sharedKinds.has('claim'),
+      kinds: sharedKinds,
     });
     skipped.push(...unreadable.map((entry) => unreadableEntryNote(entry, files)));
     report.warnings.push(...skipped.map((item) => `push: skipped: ${item}`));
@@ -778,9 +785,10 @@ export async function syncMemory(options: SyncOptions): Promise<SyncReport> {
     const written = writeBundleDir(deviceDir, files).written;
     report.pushed = written;
     report.changed += written;
-    // The global library is sent only with its consent. Without it, a folder left by an earlier consent is removed, so no other device takes it.
+    // The global library is sent only when the register shares it under the consent. Otherwise a folder left by an earlier consent is removed, so no
+    // other device takes it.
     const globalDir = join(deviceDir, GLOBAL_FOLDER);
-    if (consent.global) report.changed += writeBundleDir(globalDir, buildGlobalBundle(globalWikiOf(options.projectRoot), device, now)).written;
+    if (globalShared) report.changed += writeBundleDir(globalDir, buildGlobalBundle(globalWikiOf(options.projectRoot), device, now)).written;
     else rmSync(globalDir, { recursive: true, force: true });
   }
 

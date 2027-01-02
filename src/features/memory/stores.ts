@@ -362,7 +362,7 @@ export const MEMORY_STORES: readonly MemoryStore[] = [
     locate: (project) => [join(stateOf(project), 'media-memory'), join(stateOf(project), 'media-cache')],
     writers: ['module:media-memory', 'module:media-understanding'],
     consent: rule('the OMC_MEDIA_MEMORY=1 switch for the media-memory folder; the media-cache file <sha>.txt is written by OMC_MEDIA_UNDERSTANDING=1 alone'),
-    offRecord: none('media-memory is checked by storedTextMask in scripts/lib/media-memory.mjs; the media-cache write (writeCache in scripts/lib/media-understanding.mjs) checks no off-record marker and masks no secrets'),
+    offRecord: rule('media-memory is checked by storedTextMask in scripts/lib/media-memory.mjs; an off-record session writes no media-cache file (describeAudio and videoTranscript in scripts/lib/media-understanding.mjs check speech.offRecord); the media-understanding cache write masks no secrets'),
     expiry: none('no expiry found in the code'),
     recall: no('recall_search does not read media memory; media_memory_recall does'),
     purge: no('omc memory delete does not read the media folder (purge.ts)'),

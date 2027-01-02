@@ -18,7 +18,7 @@ import { globalIndexPath, openMemoryIndex, searchGlobalLibrary } from '../../../
 import { memoryEgress } from '../../../lib/external-policy.js';
 import { WIKI_SCHEMA_VERSION } from '../../../hooks/wiki/types.js';
 import { saveProjectMemory } from '../../../hooks/project-memory/storage.js';
-import { approveGlobalEntry } from '../../../features/memory/approvals.js';
+import { approveEntry, approveGlobalEntry, isApproved, isGlobalApproved } from '../../../features/memory/approvals.js';
 import { readEntry } from '../../../features/memory/entries.js';
 import { globalWikiOf } from '../../../features/memory/global.js';
 import { clearWorktreeCache } from '../../../lib/worktree-paths.js';
@@ -782,7 +782,7 @@ describe('omc memory subcommands', () => {
     }
   });
 
-  it('index --force run from a second project rebuilds the library and leaves the first project and the library answering', async () => {
+  it('index --force run from a second project rebuilds the library from nothing and keeps both projects and their approvals', async () => {
     const omcHome = realpathSync.native(mkdtempSync(join(tmpdir(), 'memory-cli-omc-')));
     const otherRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'memory-cli-other-')));
     process.env.OMC_HOME = omcHome;
@@ -802,6 +802,15 @@ describe('omc memory subcommands', () => {
       // Both indexes exist before the second project forces a rebuild.
       expect(await memoryIndexCommand(root, {}, capture().logger)).toBe(0);
       expect((await searchGlobalLibrary('gateway', { limit: 5 }))?.matches.map(match => match.doc.title)).toContain('Shared runbook');
+      const libraryIndexBefore = statSync(globalIndexPath()).ino;
+      // The approvals of both projects and of the library are made before the rebuild, and must hold after it.
+      const rootPage = readEntry(root, 'a-page.md');
+      const otherPage = readEntry(otherRoot, 'b-page.md');
+      const libraryPage = readEntry(globalWikiOf(root), 'shared-runbook.md');
+      if (rootPage === null || otherPage === null || libraryPage === null) throw new Error('a page of the test is missing');
+      approveEntry(root, 'a-page.md', rootPage.sha256);
+      approveEntry(otherRoot, 'b-page.md', otherPage.sha256);
+      approveGlobalEntry('shared-runbook.md', libraryPage.sha256);
 
       process.chdir(otherRoot);
       clearWorktreeCache();
@@ -816,6 +825,13 @@ describe('omc memory subcommands', () => {
       }
 
       expect(existsSync(indexPath())).toBe(true);
+      // A rebuild writes a new file in place of the old one; an update in place keeps the file.
+      expect(statSync(globalIndexPath()).ino).not.toBe(libraryIndexBefore);
+      expect(isApproved(root, 'a-page.md', rootPage.sha256)).toBe(true);
+      expect(isApproved(otherRoot, 'b-page.md', otherPage.sha256)).toBe(true);
+      expect(isGlobalApproved('shared-runbook.md', libraryPage.sha256)).toBe(true);
+      expect(readPage(root, 'a-page.md')).not.toBeNull();
+      expect(readPage(otherRoot, 'b-page.md')).not.toBeNull();
       const first = capture();
       expect(await memorySearchCommand(root, 'Body', { json: true }, first.logger)).toBe(0);
       expect(JSON.parse(first.lines.join('\n')).hits.map((hit: { title: string }) => hit.title)).toEqual(['a-page']);

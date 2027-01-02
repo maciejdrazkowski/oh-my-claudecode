@@ -18,6 +18,7 @@ import { readEntry } from "../features/memory/entries.js";
 import { readState } from "../hooks/memory-recall/state.js";
 import { notReviewedItemsOf } from "../features/memory/transition.js";
 import { closeEvents, insertObservation, openEvents } from "../../scripts/lib/observation-store.mjs";
+import { storeLocationOf } from "../../scripts/lib/auto-memory-store.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // The standalone template imports ./lib/ at load time; the installer provides that
@@ -41,6 +42,8 @@ const REPO_ROOT = join(__dirname, "..", "..");
 const SESSION_ID = "budget-env";
 // A later session of the same project. Its length matches SESSION_ID, so the context sizes of two starts compare directly.
 const LATER_SESSION_ID = "budget-two";
+// A third session of the same project. Its length matches the two above.
+const THIRD_SESSION_ID = "budget-3rd";
 // Bridge bundles that stand in for dist/hooks/memory-recall-bridge.cjs: the memory module fails, or does not answer in time.
 const REJECTING_BRIDGE = 'module.exports = new Proxy({ sessionStartMemory: () => Promise.reject(new Error("stub failure")) }, { get: (target, name) => (name in target ? target[name] : () => null) });\n';
 // The same bridge, but it records the call in a marker file before it never answers: the test checks that the start called it.
@@ -1008,6 +1011,203 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(context).toContain("PAGE-OVERFLOW-RULE-MARK");
     expect(context).toContain("PLAN-TAIL-MARK");
   }, 30_000);
+
+  // The Priority Context of about 1,950 characters; its last line is the sentinel.
+  const NOTEPAD_PRIORITY = `${"- keep this priority line\n".repeat(75)}NOTEPAD-END-MARK`;
+  // The autonomous memory summary of about 1,500 characters.
+  const AUTO_SUMMARY = `- AUTO-SUMMARY-MARK ${"earlier session fact ".repeat(70)}`;
+  const WAITING_LINE = "[Memory: 2 items wait for approval; review them with `omc memory review`.]";
+
+  // The autonomous memory summary of the project under the memory switch, as the session start reads it.
+  async function seedAutoMemorySummary(summary: string): Promise<void> {
+    const store = await storeLocationOf(project, { ...process.env, OMC_MEMORY: "1", OMC_AUTO_MEMORY: "1" });
+    if (store === null) throw new Error("no autonomous memory store for the project");
+    mkdirSync(store.dir, { recursive: true });
+    writeFileSync(join(store.dir, "memory_summary.md"), summary, "utf-8");
+  }
+
+  // The rules and the pages of a start that takes every add-on at once.
+  function allAddonsAnswer(working: string | null): unknown {
+    return {
+      blocks: [
+        { kind: "rules", text: "- ALL-ADDONS-RULE-MARK keep the rules" },
+        { kind: "pages", text: PAGE_LINES.join("\n") },
+      ],
+      shown: PAGE_LINES.map((_, index) => ({ id: `wiki:page-${index}`, sha256: `page-sha-${index}`, preview: `PAGE-${index}-MARK` })),
+      waitingLine: null,
+      working,
+    };
+  }
+
+  it("shows the short observation index, and keeps the Priority Context and the waiting line whole, when the full index would push them out", () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    seedObservationRows(memoryOmcDir(), 12);
+    const answer = { blocks: [], shown: [], waitingLine: WAITING_LINE };
+    const env = { OMC_MEMORY: "1", OMC_OBSERVATIONS: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const full = runHook(answeringScript(answer, join(base, "guard-index-full")), project, home, {
+      ...env,
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    });
+    expect(full).toContain("OBS-ROW-9-MARK");
+    // The full index does not fit beside the Priority Context at this budget; the short one does.
+    const budget = full.length - 700;
+    const context = runHook(
+      answeringScript(answer, join(base, "guard-index-small")),
+      project,
+      home,
+      { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("2 items wait for approval");
+    expect(context).toContain("OBS-ROW-0-MARK");
+    expect(context).not.toContain("OBS-ROW-9-MARK");
+  }, 60_000);
+
+  it("leaves the auto memory out, and keeps the whole Priority Context, when the auto memory would push it out", async () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    seedObservationRows(memoryOmcDir(), 12);
+    await seedAutoMemorySummary(AUTO_SUMMARY);
+    const answer = { blocks: [], shown: [], waitingLine: WAITING_LINE };
+    const env = { OMC_MEMORY: "1", OMC_OBSERVATIONS: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT, OMC_SESSION_START_CONTEXT_BUDGET: "20000" };
+    // The start without the auto memory is measured first; the switch is not set, so no auto memory block is read.
+    const withoutAuto = runHook(answeringScript(answer, join(base, "guard-auto-base")), project, home, env);
+    expect(withoutAuto).not.toContain("[AUTO MEMORY]");
+    // The background rebuild of the auto memory is not started: the summary is the one seeded above.
+    const withAuto = runHook(
+      answeringScript(answer, join(base, "guard-auto-full")),
+      project,
+      home,
+      { ...env, OMC_AUTO_MEMORY: "1", OMC_HOOK_BACKGROUND_CHILD: "1" },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(withAuto).toContain("[AUTO MEMORY]");
+    expect(withAuto.length).toBeGreaterThan(withoutAuto.length + 1000);
+    // The budget is the start without the auto memory plus a margin of 50 characters: the auto memory does not fit beside the Priority Context.
+    const budget = withoutAuto.length + 50;
+    const context = runHook(
+      answeringScript(answer, join(base, "guard-auto-small")),
+      project,
+      home,
+      { ...env, OMC_AUTO_MEMORY: "1", OMC_HOOK_BACKGROUND_CHILD: "1", OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "startup",
+      THIRD_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).not.toContain("[AUTO MEMORY]");
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("2 items wait for approval");
+  }, 60_000);
+
+  it("keeps the working notes of a compaction whole, with no checkpoint, when the auto memory would push them out", async () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    await seedAutoMemorySummary(AUTO_SUMMARY);
+    const answer = {
+      blocks: [],
+      shown: [],
+      waitingLine: WAITING_LINE,
+      working: `- 2027-01-01 10:00 ${"WORKING-GUARD-NOTE ".repeat(20)}WORKING-GUARD-NOTE-END`,
+    };
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT, OMC_SESSION_START_CONTEXT_BUDGET: "20000" };
+    const withoutAuto = runHook(answeringScript(answer, join(base, "guard-working-base")), project, home, env, "compact");
+    expect(withoutAuto).toContain("WORKING-GUARD-NOTE-END");
+    const withAuto = runHook(
+      answeringScript(answer, join(base, "guard-working-full")),
+      project,
+      home,
+      { ...env, OMC_AUTO_MEMORY: "1", OMC_HOOK_BACKGROUND_CHILD: "1" },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(withAuto).toContain("[AUTO MEMORY]");
+    const budget = withoutAuto.length + 50;
+    const context = runHook(
+      answeringScript(answer, join(base, "guard-working-small")),
+      project,
+      home,
+      { ...env, OMC_AUTO_MEMORY: "1", OMC_HOOK_BACKGROUND_CHILD: "1", OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      THIRD_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).not.toContain("[AUTO MEMORY]");
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("WORKING-GUARD-NOTE-END");
+    expect(context).toContain("NOTEPAD-END-MARK");
+  }, 60_000);
+
+  it("keeps the rules when the Priority Context is larger than the budget, and cuts the Priority Context as before", () => {
+    writeMemoryNotepad(`${"- keep this priority line\n".repeat(200)}NOTEPAD-END-MARK`);
+    const answer = { blocks: [{ kind: "rules", text: "- OVERSIZE-RULE-MARK keep the rules" }], shown: [], waitingLine: WAITING_LINE };
+    const context = runHook(answeringScript(answer, join(base, "guard-oversize")), project, home, {
+      OMC_MEMORY: "1",
+      CLAUDE_PLUGIN_ROOT: REPO_ROOT,
+      OMC_SESSION_START_CONTEXT_BUDGET: "3000",
+    });
+    expect(context.length).toBeLessThanOrEqual(3000);
+    expect(context).toContain("[MEMORY RULES]");
+    expect(context).toContain("OVERSIZE-RULE-MARK");
+    expect(context).toContain("[NOTEPAD - Priority Context]");
+    expect(context).not.toContain("NOTEPAD-END-MARK");
+  }, 60_000);
+
+  it("leaves the observation index out whole without the memory switch, and keeps the Priority Context whole", () => {
+    mkdirSync(join(project, ".omc"), { recursive: true });
+    writeFileSync(join(project, ".omc", "notepad.md"), `## Priority Context\n\n${NOTEPAD_PRIORITY}\n\n## Working Memory\n`, "utf-8");
+    seedObservationRows(join(project, ".omc"), 12);
+    // The index is an untrusted-data envelope, so it is left out whole when it does not fit, never cut to its first rows.
+    const env = { OMC_OBSERVATIONS: "1", OMC_UNTRUSTED_ENVELOPE: "1" };
+    const full = runHook(PLUGIN_SCRIPT, project, home, { ...env, OMC_SESSION_START_CONTEXT_BUDGET: "20000" });
+    expect(full).toContain("OBS-ROW-9-MARK");
+    const budget = full.length - 700;
+    const context = runHook(PLUGIN_SCRIPT, project, home, { ...env, OMC_SESSION_START_CONTEXT_BUDGET: String(budget) }, "startup", LATER_SESSION_ID);
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).not.toContain("OBS-ROW-");
+    expect(context).toContain("NOTEPAD-END-MARK");
+  }, 60_000);
+
+  it("starts with the plan, the rules, the pages and the Priority Context together, all whole at a large budget", () => {
+    writeMemoryNotepad(`${"- keep this priority line\n".repeat(20)}NOTEPAD-END-MARK`);
+    writeBranchPlan();
+    const context = runHook(
+      answeringScript(allAddonsAnswer(null), join(base, "all-addons-startup")),
+      project,
+      home,
+      { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "startup",
+      LATER_SESSION_ID,
+    );
+    expect(context).toContain("PLAN-TAIL-MARK");
+    expect(context).toContain("[MEMORY RULES]");
+    expect(context).toContain("ALL-ADDONS-RULE-MARK");
+    expect(visiblePages(context)).toEqual(PAGE_LINES.map((_, index) => index));
+    expect(context).toContain("[NOTEPAD - Priority Context]");
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).not.toContain("memory items omitted");
+  }, 60_000);
+
+  it("restores a compaction checkpoint with the rules, the pages, the Priority Context and the working notes, all whole at a large budget", () => {
+    writeMemoryNotepad(`${"- keep this priority line\n".repeat(20)}NOTEPAD-END-MARK`);
+    writeCheckpoint("checkpoint-all-compact", LATER_SESSION_ID);
+    const context = runHook(
+      answeringScript(allAddonsAnswer("- 2027-01-01 10:00 ALL-ADDONS-WORKING-MARK"), join(base, "all-addons-compact")),
+      project,
+      home,
+      { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT, OMC_SESSION_START_CONTEXT_BUDGET: "20000" },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context).toContain("[PRECOMPACT CHECKPOINT RESTORED]");
+    expect(context).toContain("[MEMORY RULES]");
+    expect(context).toContain("ALL-ADDONS-RULE-MARK");
+    expect(visiblePages(context)).toEqual(PAGE_LINES.map((_, index) => index));
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).toContain("ALL-ADDONS-WORKING-MARK");
+    expect(context).not.toContain("memory items omitted");
+  }, 60_000);
 
   it("shows the short observation index, with every approved page and the plan, when the full index would push the pages out", () => {
     // The full index is about 1,900 characters and the short one about 850. The pages come after the index in the budget and take about

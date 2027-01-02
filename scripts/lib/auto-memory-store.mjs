@@ -410,17 +410,22 @@ export function renewLease(dir, owner, now = Date.now()) {
   }) === true;
 }
 
-// Gives the lease up; a lease of another owner stays.
+// Gives the lease up; a lease of another owner stays. A store directory that is gone (its worktree was removed while the lease was held)
+// has no lease left to give up: that is not an error, and the directory is not made again.
 export function releaseLease(dir, owner) {
   const file = join(dir, 'lease.json');
-  withLeaseLock(dir, () => {
-    if (readLease(file)?.owner !== owner) return;
-    try {
-      unlinkSync(file);
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-  });
+  try {
+    withLeaseLock(dir, () => {
+      if (readLease(file)?.owner !== owner) return;
+      try {
+        unlinkSync(file);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    });
+  } catch (error) {
+    if (error.code !== 'ENOENT' || existsSync(dir)) throw error;
+  }
 }
 
 // Cuts text to max characters at a line boundary (the text after the last line break that fits).

@@ -387,10 +387,10 @@ What works in each setup:
 
 Optional, each one a separate decision:
 
-- **Search by meaning:** set `OMC_EMBED_URL`, and the indexed text and searches go to that server. `omc memory semantic setup` checks it and asks before anything is sent.
+- **Search by meaning:** set `OMC_EMBED_URL`, and the indexed text and searches go to that server. Without it, search uses words only. A loopback address (`127.0.0.1` or `[::1]`) keeps the text on this computer; any other address is a remote model, and the text leaves this computer. `omc memory semantic setup` checks the service and asks before anything is sent.
 - **Team:** `omc memory share <id>` copies one active entry into `.omc/wiki-shared`. Nothing is committed.
-- **Several computers:** `omc memory sync --git <remote>` or `omc memory sync --dir <folder>`.
-- **Other projects:** `omc memory projects allow [name]` shows whose memory becomes visible and asks first. `omc memory projects deny [name]` withdraws that consent.
+- **Several computers:** `omc memory sync --git <remote>` or `omc memory sync --dir <folder>`, or run the MCP server on the computer that holds the project and connect to it over ssh. A network drive (NFS or SMB) is not tested and not supported.
+- **Other projects:** `omc memory projects allow [name]` shows whose memory becomes visible and asks first. `omc memory projects deny [name]` withdraws that consent. Consents stay on this computer: sync and export do not carry them.
 
 ### `.omc/` state and git
 

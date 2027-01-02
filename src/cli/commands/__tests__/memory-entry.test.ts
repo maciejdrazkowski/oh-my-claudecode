@@ -787,6 +787,25 @@ describe('approval and undo', () => {
     expect(await cli(['undo', id, '--project', dir])).toBe(0);
 
     expect(entryOf(dir, id).content).toContain(ORIGINAL);
+    expect(entryOf(dir, id).content).not.toContain('9090');
+    expect(approved(dir, id)).toBe(false);
+  });
+
+  it('undo of an edit made after approval restores the approved text, and its approval does not come back', async () => {
+    const dir = project();
+    const id = seed(dir);
+    expect(await cli(['approve', id, '--project', dir, '--yes'])).toBe(0);
+    expect(approved(dir, id)).toBe(true);
+
+    at(1);
+    expect(await cli(['edit', id, '--text', CHANGED, '--project', dir])).toBe(0);
+    expect(approved(dir, id)).toBe(false);
+
+    at(2);
+    expect(await cli(['undo', id, '--project', dir])).toBe(0);
+
+    expect(entryOf(dir, id).content).toContain(ORIGINAL);
+    expect(entryOf(dir, id).content).not.toContain('9090');
     expect(approved(dir, id)).toBe(false);
   });
 });
@@ -975,6 +994,7 @@ describe('global library', () => {
     expect(await cli(['undo', id, '--global', '--project', dir])).toBe(0);
 
     expect(libraryEntry(dir, id).content).toContain('9090 everywhere');
+    expect(libraryEntry(dir, id).content).not.toContain('7070');
     expect(libraryApproved(dir, id)).toBe(false);
     expect(entryOf(dir, id).sha256).toBe(projectSha);
   });
@@ -1049,6 +1069,22 @@ describe('library entries from the home directory', () => {
     expect(logs.join('\n')).toContain('Home keeps port 7070.');
     expect(errors.join('\n')).toContain('run again with --yes');
     expect(isGlobalApproved(id, readEntry(globalWikiOf(home), id)?.sha256 ?? '')).toBe(false);
+    expect(existsSync(join(home, '.omc'))).toBe(false);
+  });
+
+  it('approve --global without --project, run from the home directory, approves the library text', async () => {
+    const home = join(base, 'home');
+    mkdirSync(home, { recursive: true });
+    const id = createEntry(globalWikiOf(home), { title: 'Port rule', body: 'Home keeps port 7070.' }).id;
+    process.chdir(home);
+    clearWorktreeCache();
+
+    expect(await cli(['approve', id, '--global', '--yes'])).toBe(0);
+
+    const entry = readEntry(globalWikiOf(home), id);
+    expect(entry).not.toBeNull();
+    expect(isGlobalApproved(id, entry?.sha256 ?? '')).toBe(true);
+    expect(errors).toEqual([]);
     expect(existsSync(join(home, '.omc'))).toBe(false);
   });
 

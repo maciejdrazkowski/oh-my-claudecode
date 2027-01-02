@@ -672,6 +672,35 @@ describe('install() standalone hook reconciliation', () => {
     }
   });
 
+  it('copies every helper the installed standalone hooks import, with no plugin, so no hook needs a module the installer leaves out', async () => {
+    const installer = await loadInstaller();
+    const result = installer.install({ force: true, skipClaudeCheck: true, noPlugin: true });
+    expect(result.success).toBe(true);
+
+    // The relative specifiers of the files as installed: a hook in hooks/ loads ./lib/<name>, a helper in hooks/lib loads ./<name>.
+    const specifiersOf = (source: string): string[] => [
+      ...source.matchAll(/\bfrom\s+['"](\.\/[^'"]+)['"]/g),
+      ...source.matchAll(/\bimport\(\s*['"](\.\/[^'"]+)['"]\s*\)/g),
+    ].map(match => match[1]);
+    const hooksDir = join(testClaudeDir, 'hooks');
+    const libDir = join(hooksDir, 'lib');
+    const missing: string[] = [];
+    for (const entry of readdirSync(libDir)) {
+      if (!/\.(c|m)?js$/.test(entry)) continue;
+      for (const specifier of specifiersOf(readFileSync(join(libDir, entry), 'utf-8'))) {
+        if (!existsSync(join(libDir, specifier.slice('./'.length)))) missing.push(`hooks/lib/${entry} imports ${specifier}`);
+      }
+    }
+    for (const entry of installer.STANDALONE_HOOK_TEMPLATE_FILES) {
+      for (const specifier of specifiersOf(readFileSync(join(hooksDir, entry), 'utf-8'))) {
+        if (!specifier.startsWith('./lib/') || !existsSync(join(libDir, specifier.slice('./lib/'.length)))) {
+          missing.push(`hooks/${entry} imports ${specifier}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
   it('repairs stale partial standalone hooks/lib payloads before hook entrypoints are refreshed', async () => {
     const hooksDir = join(testClaudeDir, 'hooks');
     const hooksLibDir = join(hooksDir, 'lib');

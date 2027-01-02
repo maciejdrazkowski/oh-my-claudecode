@@ -15,7 +15,16 @@ import { deletePage, getWikiDir, parseFrontmatter, readAllPages, readPage, withW
 import { type Claim, readClaim, writeClaimUnsafe } from '../../../hooks/wiki/claims.js';
 import { getOmcRoot } from '../../../lib/worktree-paths.js';
 import { elementsOf, KIND_DIR, parseDocument, refreshBundleIndex, renderConcept, rootIndexData, sha256, writeBundleDir } from '../bundle.js';
-import { importMemoryBundle } from '../import.js';
+import {
+  ELEMENT_KINDS,
+  GLOBAL_STORE,
+  importMemoryBundle,
+  kindsSharedWith,
+  STORE_OF_KIND,
+  storeSharedWith,
+  storesLeftOutOfSync,
+  type SyncConsent,
+} from '../import.js';
 import { MEMORY_STORES, type MemoryStore } from '../../memory/stores.js';
 import { lintBundle } from '../lint.js';
 import { readBundleDir } from '../index.js';
@@ -1852,60 +1861,70 @@ describe('omc memory bundle root index with team keys', () => {
 });
 
 describe('the sync scope of the memory bundle and the register of stores', () => {
-  /** The register store that each kind of project bundle element is read from. */
-  const STORES_OF_KIND: Record<string, readonly string[]> = {
-    note: ['project-memory'],
-    directive: ['project-memory'],
-    wiki: ['wiki'],
-    claim: ['wiki-claims'],
-    skill: ['skills'],
-    notepad: ['notepad'],
-    observation: ['observations', 'events-session-summaries'],
-    summary: ['events-session-summaries'],
-  };
-  /** The global library travels in its own bundle, under its own consent, so it is not a kind of the project bundle. */
-  const GLOBAL_LIBRARY = 'global-library';
-  const SYNCED_STORES: ReadonlySet<string> = new Set([...Object.values(STORES_OF_KIND).flat(), GLOBAL_LIBRARY]);
+  const NONE: SyncConsent = { history: false, claims: false, global: false };
+  const ALL: SyncConsent = { history: true, claims: true, global: true };
+  /** The kinds that travel with no consent: every kind but the claims. */
+  const WITHOUT_CLAIMS = ['directive', 'note', 'notepad', 'observation', 'skill', 'summary', 'wiki'];
 
-  /** What the check finds wrong: a store without a sync answer, a sync answer that the bundle does not match, or a synced store missing. */
-  function syncProblemsOf(stores: readonly MemoryStore[]): string[] {
-    const problems: string[] = [];
-    for (const store of stores) {
-      if (store.sync === undefined) {
-        problems.push(`${store.id}: no sync answer`);
-      } else if ((store.sync.kind === 'yes' || store.sync.kind === 'ask') !== SYNCED_STORES.has(store.id)) {
-        problems.push(`${store.id}: sync answer ${store.sync.kind} does not match the bundle`);
-      }
-    }
-    for (const id of SYNCED_STORES) {
-      if (!stores.some((store) => store.id === id)) problems.push(`${id}: missing from the register`);
-    }
-    return problems;
-  }
-
-  /** A copy of the notepad entry of the register under another id and sync answer. */
-  function addedStore(id: string, sync: MemoryStore['sync'] | undefined): MemoryStore {
+  /** The register with one store added: a copy of the notepad entry under the given id and sync answer. */
+  function withAdded(id: string, sync: MemoryStore['sync']): MemoryStore[] {
     const template = MEMORY_STORES.find((store) => store.id === 'notepad');
     if (template === undefined) throw new Error('no notepad store in the register');
-    return { ...template, id, sync } as MemoryStore;
+    return [...MEMORY_STORES, { ...template, id, sync }];
   }
 
-  it('gives every store of the register a sync answer that matches what the bundle carries', () => {
-    expect(syncProblemsOf(MEMORY_STORES)).toEqual([]);
+  /** The register with the sync answer of one of its stores replaced. */
+  function withSync(id: string, sync: MemoryStore['sync']): MemoryStore[] {
+    return MEMORY_STORES.map((store) => (store.id === id ? { ...store, sync } : store));
+  }
+
+  it('gives every element kind a register store that is synced with yes or ask', () => {
+    for (const kind of ELEMENT_KINDS) {
+      const store = MEMORY_STORES.find((entry) => entry.id === STORE_OF_KIND[kind]);
+      expect(store?.sync.kind, `${kind} -> ${STORE_OF_KIND[kind]}`).toMatch(/^(yes|ask)$/);
+    }
+    expect(MEMORY_STORES.find((entry) => entry.id === GLOBAL_STORE)?.sync.kind).toBe('ask');
   });
 
-  it('stops the check when a store is added to the register without a sync answer', () => {
-    expect(syncProblemsOf([...MEMORY_STORES, addedStore('new-store', undefined)])).toEqual(['new-store: no sync answer']);
+  it('names no store of the register: each store answered yes or ask is carried by the bundle or the global library', () => {
+    expect(storesLeftOutOfSync()).toEqual([]);
   });
 
-  it('stops the check when a store is added with a sync answer the bundle does not carry', () => {
-    expect(syncProblemsOf([...MEMORY_STORES, addedStore('new-store', { kind: 'yes' })])).toEqual([
-      'new-store: sync answer yes does not match the bundle',
-    ]);
+  it('names a store added with a yes answer that no element kind carries, and syncs no more kinds for it', () => {
+    expect(storesLeftOutOfSync(withAdded('new-store', { kind: 'yes' }))).toEqual(['new-store']);
+    expect([...kindsSharedWith(ALL, withAdded('new-store', { kind: 'yes' }))].sort()).toEqual(['claim', ...WITHOUT_CLAIMS].sort());
   });
 
-  it('stops the check when a synced store leaves the register', () => {
-    expect(syncProblemsOf(MEMORY_STORES.filter((store) => store.id !== 'skills'))).toEqual(['skills: missing from the register']);
+  it('names a store added with an ask answer that no element kind carries', () => {
+    expect(storesLeftOutOfSync(withAdded('new-store', { kind: 'ask' }))).toEqual(['new-store']);
+  });
+
+  it('does not name a store added with a no answer, whose reason the register already gives', () => {
+    expect(storesLeftOutOfSync(withAdded('new-store', { kind: 'no', reason: 'test' }))).toEqual([]);
+  });
+
+  it('leaves the kinds that travel unchanged when a store is added to the register', () => {
+    expect([...kindsSharedWith(NONE, withAdded('new-store', { kind: 'yes' }))].sort()).toEqual(WITHOUT_CLAIMS);
+    expect([...kindsSharedWith(NONE, withAdded('new-store', { kind: 'ask' }))].sort()).toEqual(WITHOUT_CLAIMS);
+  });
+
+  it('sends the claims only with their consent', () => {
+    expect(kindsSharedWith(NONE).has('claim')).toBe(false);
+    expect(kindsSharedWith({ ...NONE, claims: true }).has('claim')).toBe(true);
+  });
+
+  it('shares the global library only with its consent', () => {
+    expect(storeSharedWith(GLOBAL_STORE, NONE)).toBe(false);
+    expect(storeSharedWith(GLOBAL_STORE, { ...NONE, global: true })).toBe(true);
+  });
+
+  it('shares no store the register answers no, whatever the consents', () => {
+    expect(storeSharedWith(GLOBAL_STORE, ALL, withSync(GLOBAL_STORE, { kind: 'no', reason: 'test' }))).toBe(false);
+  });
+
+  it('needs the claims consent for the claims even where the register answers yes', () => {
+    expect(storeSharedWith('wiki-claims', NONE, withSync('wiki-claims', { kind: 'yes' }))).toBe(false);
+    expect(storeSharedWith('wiki-claims', { ...NONE, claims: true }, withSync('wiki-claims', { kind: 'yes' }))).toBe(true);
   });
 
   it('carries elements of the kinds whose register stores are synced, and every kind a project holds', async () => {
@@ -1918,11 +1937,8 @@ describe('the sync scope of the memory bundle and the register of stores', () =>
     expect(kinds).toEqual(['directive', 'note', 'notepad', 'skill', 'wiki']);
 
     for (const kind of kinds) {
-      const ids = STORES_OF_KIND[kind];
-      expect(ids, kind).toBeDefined();
-      for (const id of ids ?? []) {
-        expect(MEMORY_STORES.find((store) => store.id === id)?.sync.kind, `${kind} -> ${id}`).toMatch(/^(yes|ask)$/);
-      }
+      const id = STORE_OF_KIND[kind];
+      expect(MEMORY_STORES.find((store) => store.id === id)?.sync.kind, `${kind} -> ${id}`).toMatch(/^(yes|ask)$/);
     }
   });
 });

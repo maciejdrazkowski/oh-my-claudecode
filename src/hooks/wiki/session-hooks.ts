@@ -3,7 +3,6 @@
  *
  * SessionStart: load wiki context, inject relevant pages, lazy index rebuild,
  *   feed project-memory into wiki environment.md
- * PreCompact: inject wiki summary for compaction survival
  */
 
 import { createHash } from 'crypto';
@@ -19,7 +18,6 @@ import {
   isPageFilename,
   readIndex,
   readPage,
-  readAllPages,
   listPages,
   withWikiLock,
   writeEnvironmentUnsafe,
@@ -95,36 +93,6 @@ export function onSessionStart(data: { cwd?: string }): { additionalContext?: st
     ].join('\n');
 
     return { additionalContext: summary };
-  } catch {
-    return {};
-  }
-}
-
-/**
- * PreCompact hook: inject wiki summary for compaction survival.
- */
-export function onPreCompact(data: { cwd?: string }): { additionalContext?: string } {
-  try {
-    const session = resolveSessionMemoryRoot(data.cwd || process.cwd());
-    if (!session.ok) return {};
-    const root = session.root;
-    const pages = listPages(root);
-
-    if (pages.length === 0) return {};
-
-    const allPages = readAllPages(root);
-    const latestUpdate = allPages
-      .map(p => p.frontmatter.updated)
-      .sort()
-      .reverse()[0] || 'unknown';
-    // Under OMC_MEMORY=1 the categories are left out: they name pages that may not be approved yet.
-    const categories = memorySwitch('memory', process.env)
-      ? ''
-      : ` | categories: ${[...new Set(allPages.map(p => p.frontmatter.category))].join(', ')}`;
-
-    return {
-      additionalContext: `[Wiki: ${pages.length} pages${categories} | last updated: ${latestUpdate}]`,
-    };
   } catch {
     return {};
   }

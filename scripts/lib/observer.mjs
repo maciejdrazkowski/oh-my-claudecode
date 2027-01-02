@@ -446,8 +446,11 @@ export async function runObserver({
       }
     }
   } finally {
-    releaseLease(dir, owner);
-    closeStores(db, store);
+    try {
+      releaseLease(dir, owner);
+    } finally {
+      closeStores(db, store);
+    }
   }
   return report;
 }

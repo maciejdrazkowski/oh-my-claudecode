@@ -34,6 +34,7 @@ import { providerLib } from '../../../scripts/lib/provider-lib.mjs';
 import {
   type BundleElement,
   type BundleHistoryEntry,
+  type ElementKind,
   elementsOf,
   historyRowOf,
   isConceptPath,
@@ -64,6 +65,8 @@ export interface CollectOptions {
   includeHistory?: boolean;
   /** Carries the wiki claims as `claim` elements. Default false: a claim leaves the project only when the sync says it may. */
   includeClaims?: boolean;
+  /** Carries only the elements of these kinds. Default: every kind the other options allow. */
+  kinds?: ReadonlySet<ElementKind>;
 }
 
 /** The ISO time of a stored time (epoch milliseconds or an ISO string); the epoch when it cannot be read. */
@@ -451,7 +454,9 @@ export async function collectElements(projectRoot: string, options: CollectOptio
     ...(notepad ? [notepad] : []),
     ...(options.events === false ? [] : observationElements(memoryOmcRootOf(projectRoot))),
   ];
-  return options.masked === false ? elements : elements.map(maskElement);
+  const kinds = options.kinds;
+  const kept = kinds === undefined ? elements : elements.filter((element) => kinds.has(element.kind));
+  return options.masked === false ? kept : kept.map(maskElement);
 }
 
 /**
@@ -562,12 +567,16 @@ export async function buildMemoryBundle(options: {
   includeHistory?: boolean;
   /** Carries the wiki claims (see CollectOptions). Default false. */
   includeClaims?: boolean;
+  /** Carries only the elements of these kinds (see CollectOptions). Default: every kind. */
+  kinds?: ReadonlySet<ElementKind>;
 }): Promise<Map<string, string>> {
   const at = (options.now ?? new Date()).toISOString();
   const files = new Map<string, string>();
   const skipped = options.skipped ?? [];
-  const collected = await collectElements(options.projectRoot, { skipped, includeHistory: options.includeHistory, includeClaims: options.includeClaims });
-  const elements = [...collected, ...carriedSkillsOf(options.projectRoot, options.previous, skipped)];
+  const { kinds } = options;
+  const collected = await collectElements(options.projectRoot, { skipped, includeHistory: options.includeHistory, includeClaims: options.includeClaims, kinds });
+  const carried = carriedSkillsOf(options.projectRoot, options.previous, skipped).filter((element) => kinds === undefined || kinds.has(element.kind));
+  const elements = [...collected, ...carried];
   for (const element of elements) {
     const dir = KIND_DIR[element.kind];
     let id = element.id;
