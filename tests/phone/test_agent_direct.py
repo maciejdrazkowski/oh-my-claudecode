@@ -564,7 +564,10 @@ class OutgoingDirectTest(unittest.IsolatedAsyncioTestCase):
         self.session.generate_reply = mock.Mock()
         with mock.patch.object(agent, "SILENCE_GUARD_S", 0.01):
             await agent._outgoing(make_context({"call": True}), make_config(model="direct"))
-            self.session.emit("conversation_item_added", item=SimpleNamespace(type="message", role="user", metrics={}))
+            self.session.emit(
+                "conversation_item_added",
+                item=SimpleNamespace(type="message", role="user", text_content="", metrics={}),
+            )
             await asyncio.sleep(0.05)
         self.session.generate_reply.assert_called_once()
 
