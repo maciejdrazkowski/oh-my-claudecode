@@ -453,6 +453,26 @@ describe('applyRemoteApi', () => {
     expect(completed).toMatchObject({ ok: true, data: { ok: true, task: { status: 'completed' } } });
   });
 
+  it('keeps a claim through a 5 hour break when the leases are renewed every 5 minutes', async () => {
+    const taskId = await createTask(cwd, 'Five hour break task');
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(start);
+    const claimed = await apply(cwd, 1, '1e000000-0000-4000-8000-000000000001', 'claim-task', { team_name: TEAM, task_id: taskId, worker: WORKER });
+    if (!claimed.ok) throw new Error(`claim failed: ${claimed.error.message}`);
+    const token = (claimed.data as { claimToken: string }).claimToken;
+
+    for (let step = 1; step <= 60; step += 1) {
+      vi.setSystemTime(start + step * 5 * MINUTE_MS);
+      await ensureRemoteLeases(TEAM, WORKER, cwd);
+    }
+    const completed = await apply(cwd, 2, '1e000000-0000-4000-8000-000000000002', 'transition-task-status', {
+      team_name: TEAM, task_id: taskId, from: 'in_progress', to: 'completed', claim_token: token,
+    });
+
+    expect(completed).toMatchObject({ ok: true, data: { ok: true, task: { status: 'completed' } } });
+  });
+
   it('lets the lease lapse in a 60 minute break when the leases are not renewed', async () => {
     const taskId = await createTask(cwd, 'Lapse task');
     const start = Date.now();

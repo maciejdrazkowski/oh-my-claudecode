@@ -1062,7 +1062,9 @@ export async function teamRebindRemoteClaims(
   cwd: string,
   previousAttemptId: string | undefined,
 ): Promise<RebindRemoteClaimsResult> {
-  if (newAttemptId.trim() === '') throw new Error('invalid_launch_attempt_id');
+  if (newAttemptId.trim() === '') {
+    throw new Error(`invalid_launch_attempt_id: previous attempt ${previousAttemptId ?? 'none'}`);
+  }
   const openTasks = (await teamListTasks(teamName, cwd)).filter((task) => isOpenClaimOf(task, workerName));
 
   const previousAttemptIds = new Set<string>();
@@ -1097,7 +1099,7 @@ export async function teamRebindRemoteClaims(
       await writeAtomic(canonicalTaskFilePath(teamName, task.id, cwd), JSON.stringify(updated, null, 2));
       return true;
     });
-    if (!lock.ok) throw new Error(`task_claim_lock_busy:${task.id}`);
+    if (!lock.ok) throw new Error(`task_claim_lock_busy:${task.id}: previous attempt ${task.claim?.launch_attempt_id ?? 'none'}`);
     if (lock.value) tasks.push(task.id);
   }
 

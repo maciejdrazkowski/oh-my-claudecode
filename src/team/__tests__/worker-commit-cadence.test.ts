@@ -217,6 +217,14 @@ describe('pauseHookViaSentinel / resumeHookViaSentinel', () => {
     expect(isHookPaused(worktreePath)).toBe(true);
   });
 
+  it('resume removes the sentinel before the returned promise is awaited', async () => {
+    await pauseHookViaSentinel(worktreePath);
+
+    void resumeHookViaSentinel(worktreePath);
+
+    expect(existsSync(join(worktreePath, '.hook-paused'))).toBe(false);
+  });
+
   it('resume is idempotent — calling when not paused does not throw', async () => {
     expect(isHookPaused(worktreePath)).toBe(false);
     await expect(resumeHookViaSentinel(worktreePath)).resolves.toBeUndefined();

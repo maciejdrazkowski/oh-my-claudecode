@@ -615,6 +615,21 @@ describe("chat outbox worker", () => {
     expect(second).toMatchObject({ sent: 1, pending: 0 });
   });
 
+  it("moves an entry refused with its key to expired/ once it is a day old, without a new request", async () => {
+    writeConfig({ "discord-bot": discordBot("chan-1", "tok-old") });
+    queue("chan-1", ["hello"]);
+    respond = () => status(401);
+    await run();
+    expect(calls).toHaveLength(1);
+
+    clock += DAY_MS + 1;
+    const report = await run({ once: true });
+    expect(calls).toHaveLength(1);
+    expect(queueFiles()).toEqual([]);
+    expect(chatQueueStatus()).toEqual({ queued: 0, expired: 1 });
+    expect(report).toMatchObject({ sent: 0, dropped: 1, pending: 0 });
+  });
+
   it("sends nothing to a target refused with its key, later entries included", async () => {
     writeConfig({ "discord-bot": discordBot("chan-1", "tok-old") });
     queue("chan-1", ["first"]);

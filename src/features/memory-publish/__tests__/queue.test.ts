@@ -25,6 +25,7 @@ import {
   publishEnabled,
   publishExcludedBy,
   publishQueueDir,
+  unreadableExcludedPaths,
   type PublishEntry,
 } from '../queue.js';
 
@@ -406,6 +407,13 @@ describe('OMC_MEMORY_PUBLISH_EXCLUDE', () => {
     expect(missingExcludedPaths({ OMC_MEMORY_PUBLISH_EXCLUDE: `${loop}, ${missing}, ${belowFile}` })).toEqual([missing, belowFile]);
   });
 
+  it('names a full path that is there but cannot be read, and not a missing one', () => {
+    const loop = join(base, 'loop');
+    const missing = join(base, 'missing');
+    symlinkSync(loop, loop, 'junction');
+    expect(unreadableExcludedPaths({ OMC_MEMORY_PUBLISH_EXCLUDE: `${loop}, ${missing}` })).toEqual([loop]);
+  });
+
   it('matches another letter case only where the file system does', () => {
     const caseSensitive = !existsSync(join(base, 'WORK'));
     for (const entry of ['Secret', 'Work/SECRET', join(base, 'work', 'Secret')]) expect(enabledWith(entry), entry).toBe(caseSensitive);
@@ -671,6 +679,18 @@ describe('drainPublishQueue', () => {
     await drainPublishQueue(project, [sink], { sleep: noSleep, log: () => {} });
     const [name] = listPublishQueue(project);
     expect(JSON.parse(readFileSync(join(publishQueueDir(project), name), 'utf8')).notionPage).toBe('page-9');
+  });
+
+  it('names an exclude entry that cannot be read in the log, and holds the queued entries back', async () => {
+    enqueuePublish(project, [entry('a.md')]);
+    const loop = join(project, 'loop');
+    symlinkSync(loop, loop, 'junction');
+    const lines: string[] = [];
+    const sink = fakeSink('obsidian');
+    await drainPublishQueue(project, [sink], { sleep: noSleep, log: line => lines.push(line), env: { OMC_MEMORY_PUBLISH_EXCLUDE: loop } });
+    expect(lines[0]).toContain(`names ${loop}, which cannot be read`);
+    expect(sink.calls).toEqual([]);
+    expect(listPublishQueue(project)).toHaveLength(1);
   });
 
   it('publishes every entry once and empties the queue', async () => {

@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import type { MailboxNotificationTarget } from '../mailbox-notification-guard.js';
-import { withPaneInputLock, writePaneInputRecord } from '../pane-input-lock.js';
+import { readPaneInputRecord, withPaneInputLock, writePaneInputRecord } from '../pane-input-lock.js';
 import {
+  injectToLeaderPane,
   invokeDirectMailboxEffect,
   retryStartupInboxSubmit,
   type DirectMailboxEffectDependencies,
@@ -58,6 +59,10 @@ interface Scenario {
   clearOnEnter?: (attempt: number) => boolean;
   /** A text Enter clears leaves no line on the screen: the pane shows no sign that it was sent. */
   sentLeavesNoTrace?: boolean;
+  /** The first Enter leaves a paste placeholder in the field: a person pasted after our text. */
+  pasteAfterEnter?: boolean;
+  /** The first capture after the first Enter is unreadable: the pane draws a choice dialog for that one read. */
+  unreadableFrameAfterEnter?: boolean;
 }
 
 interface PaneState {
@@ -74,6 +79,12 @@ interface PaneState {
   captureReads: number;
   /** Lines above the field: the texts Enter sent, as the agent keeps them. */
   history: string[];
+  /** Captures that still draw a choice dialog instead of the field. */
+  unreadableFrames: number;
+  /** A paste placeholder stands in the field after the first Enter. */
+  pastedAfterEnter: boolean;
+  /** The typed hash in the pane record at each literal and each Enter, in order. */
+  recordSeen: Array<string | undefined>;
 }
 
 const pane = vi.hoisted(() => ({ state: undefined as PaneState | undefined }));
@@ -93,7 +104,13 @@ vi.mock('../../cli/tmux-utils.js', async importOriginal => ({
   }),
   tmuxCmdAsync: vi.fn(async (args: string[]) => {
     if (args.includes('if-shell')) return { stdout: applyGuardedInput(args), stderr: '' };
-    if (args.includes('capture-pane')) return { stdout: captureScreen(), stderr: '' };
+    if (args.includes('capture-pane')) {
+      if (pane.state && pane.state.unreadableFrames > 0) {
+        pane.state.unreadableFrames -= 1;
+        return { stdout: CHOICE_DIALOG, stderr: '' };
+      }
+      return { stdout: captureScreen(), stderr: '' };
+    }
     if (args.includes('#{pane_in_mode}')) return { stdout: '0\n', stderr: '' };
     if (args.includes('#{pid}')) return { stdout: `${process.pid}\n`, stderr: '' };
     return { stdout: '4242\n', stderr: '' };
@@ -116,6 +133,7 @@ function requireState(): PaneState {
 
 function shownText(state: PaneState): string {
   const { visibleAfterMs, pasted } = state.scenario;
+  if (state.pastedAfterEnter && state.text === '') return PASTE_PLACEHOLDER;
   if (visibleAfterMs === null) return '';
   if (visibleAfterMs !== undefined && Date.now() - state.typedAt < visibleAfterMs) return '';
   return pasted && state.text !== '' ? PASTE_PLACEHOLDER : state.text;
@@ -140,9 +158,15 @@ function shellWords(command: string): string[] {
     .map(match => (match[1] ?? '').replace(/'"'"'/gu, "'"));
 }
 
+/** The typed hash the pane record holds now. */
+function recordedTypedHash(): string | undefined {
+  return readPaneInputRecord(identity, PANE)?.typed_sha256;
+}
+
 function typeLiteral(text: string): void {
   const state = requireState();
   state.literals.push(text);
+  state.recordSeen.push(recordedTypedHash());
   state.typedAt = Date.now();
   state.text += text;
   if (state.scenario.dialogAfterLiteral) state.dialog = true;
@@ -152,6 +176,7 @@ function pressEnter(): void {
   const state = requireState();
   state.enters += 1;
   state.enterFields.push(state.text);
+  state.recordSeen.push(recordedTypedHash());
   if (state.scenario.clearOnEnter?.(state.enters) ?? true) {
     // The agent keeps the sent text above the field, unless the scenario leaves no trace of it.
     if (state.text !== '' && !state.scenario.sentLeavesNoTrace) state.history.push(`❯ ${state.text}`);
@@ -159,6 +184,8 @@ function pressEnter(): void {
   }
   if (state.enters === 1 && state.scenario.dialogAfterEnter) state.dialog = true;
   if (state.enters === 1 && state.scenario.shellAfterEnter) state.shellExited = true;
+  if (state.enters === 1 && state.scenario.pasteAfterEnter) state.pastedAfterEnter = true;
+  if (state.enters === 1 && state.scenario.unreadableFrameAfterEnter) state.unreadableFrames = 1;
 }
 
 /** Plays a guarded `if-shell` command: its success branch sends the keys, then prints the marker. */
@@ -185,6 +212,9 @@ function setupPane(scenario: Scenario = {}): PaneState {
     enterFields: [],
     captureReads: 0,
     history: [...(scenario.history ?? [])],
+    unreadableFrames: 0,
+    pastedAfterEnter: false,
+    recordSeen: [],
   };
   return pane.state;
 }
@@ -373,6 +403,13 @@ const ROWS: Row[] = [
   { name: 'choice dialog between typing and Enter', scenario: { dialogAfterLiteral: true }, expected: NOT_SUBMITTED, literals: 1, enters: 0 },
   { name: 'choice dialog after the first Enter', scenario: { dialogAfterEnter: true }, expected: CONFIRMED, literals: 1, enters: 1 },
   {
+    name: 'one unreadable frame after the first Enter, Enter ignored: the next frame decides',
+    scenario: { clearOnEnter: () => false, unreadableFrameAfterEnter: true },
+    expected: NOT_SUBMITTED,
+    literals: 1,
+    enters: 2,
+  },
+  {
     name: 'provider process gone while the text still waits after the first Enter',
     scenario: { clearOnEnter: () => false, shellAfterEnter: true },
     expected: UNCONFIRMED,
@@ -486,6 +523,31 @@ describe('guarded tmux input submit', () => {
   }
 });
 
+describe('guarded tmux input submit timing and record', () => {
+  it.skipIf(!supportsStrictTmuxFixture)('ends the wait for Enter once the field has left the text', async () => {
+    setupPane({});
+    const { result, elapsedMs } = await attempt(MESSAGE);
+    expect(result).toEqual(CONFIRMED);
+    // The render poll (100 ms) and one submit poll (150 ms); a wait that runs to its end takes 1 600 ms.
+    expect(elapsedMs).toBeLessThan(1_000);
+  });
+
+  it.skipIf(!supportsStrictTmuxFixture)('a paste placeholder that appears after Enter is not our text still waiting', async () => {
+    const state = setupPane({ pasteAfterEnter: true });
+    const { result } = await attempt(MESSAGE);
+    expect(result).toEqual(CONFIRMED);
+    expect(state.enters).toBe(1);
+  });
+
+  it.skipIf(!supportsStrictTmuxFixture)('records the typed hash for the literal and for Enter, and clears it once the text has left', async () => {
+    const state = setupPane({});
+    const { result } = await attempt(MESSAGE);
+    expect(result).toEqual(CONFIRMED);
+    expect(state.recordSeen).toEqual([typedSha256(MESSAGE), typedSha256(MESSAGE)]);
+    expect(readPaneInputRecord(identity, PANE)?.typed_sha256).toBeUndefined();
+  });
+});
+
 describe('guarded tmux input submit under the pane input lock', () => {
   it.skipIf(!supportsStrictTmuxFixture)('lets two leader injections of the same text type and submit it once each', async () => {
     const state = setupPane({});
@@ -518,6 +580,30 @@ describe('guarded tmux input submit under the pane input lock', () => {
       expect(result).toEqual({ kind: 'not_attempted', reason: 'pane_input_busy' });
       expect(elapsedMs).toBeGreaterThanOrEqual(1_000);
       expect(elapsedMs).toBeLessThan(5_000);
+      expect(state.literals).toEqual([]);
+      expect(state.enters).toBe(0);
+    } finally {
+      release();
+      await holder;
+    }
+  });
+
+  it.skipIf(!supportsStrictTmuxFixture)('injectToLeaderPane waits the full pane lock wait before refusing', async () => {
+    const state = setupPane({});
+    let markStarted!: () => void;
+    const started = new Promise<void>(resolve => { markStarted = resolve; });
+    let release!: () => void;
+    const holder = withPaneInputLock(identity.socket_path, PANE, 5_000, () => {
+      markStarted();
+      return new Promise<void>(resolve => { release = resolve; });
+    });
+    await started;
+
+    try {
+      const startedAt = Date.now();
+      const injected = await settleOnFakeClock(injectToLeaderPane('input-team', PANE, MESSAGE, identity));
+      expect(injected).toBe(false);
+      expect(Date.now() - startedAt).toBeGreaterThanOrEqual(5_000);
       expect(state.literals).toEqual([]);
       expect(state.enters).toBe(0);
     } finally {

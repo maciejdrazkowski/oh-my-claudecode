@@ -53,15 +53,12 @@ export function computeTurnProgress(input: TurnProgressInput): TurnProgressResul
   }
 
   let baselineTurnCount: number;
-  if (turnCount === previousTurnCount) {
-    // Silence after a burst keeps the baseline from before the burst.
-    baselineTurnCount = previousBaseline.turn_count;
-  } else if (turnCount > previousTurnCount) {
-    // Turns since the previous poll are the new work.
-    baselineTurnCount = previousTurnCount;
-  } else {
+  if (turnCount < previousTurnCount) {
     // The count went down: the worker started again, so count from zero.
     baselineTurnCount = 0;
+  } else {
+    // Turns of the tracked task add up across polls, whether they come in a burst or one at a time; silence keeps the count.
+    baselineTurnCount = previousBaseline.turn_count;
   }
 
   return {

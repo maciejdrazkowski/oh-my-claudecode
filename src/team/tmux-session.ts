@@ -4051,52 +4051,64 @@ export async function spawnWorkerInPane(
       );
     }
 
-    const sendArgs = ["send-keys", "-t", paneId, "-l", startCmd];
-    const sendResult = await (async () => {
-      const result = await runGuardedNativeTmuxCommand(
-        ownedTmuxIdentity!,
-        tmuxCommandString(sendArgs),
-        paneId,
-      );
-      if (result.outcome !== "executed")
-        throw new Error("worker_start_tmux_server_guard_failed");
-      return result;
-    })();
-    logWorkerSpawnDiagnostic(
-      `worker start send-keys literal session=${sessionName} pane=${paneId} ` +
-        `worker=${config.workerName} cmdSha=${fingerprint} cmdBytes=${commandBytes} ` +
-        `sendStatus=0 stderr=${JSON.stringify(redactBoundedDiagnostic(sendResult.stderr))}`,
-    );
-
-    if (!config.launchAttempt) {
-      const delivered = await verifyWorkerStartCommandDelivered(
-        paneId,
-        startCmd,
-        ownedTmuxIdentity,
-      );
-      if (!delivered) {
-        throw new Error(
-          `worker_start_delivery_unverified:${config.workerName}:${paneId}:${fingerprint}`,
+    // The literal and its Enter go in under the pane input lock, as every other OMC input to the pane does.
+    const typing = await withPaneInputLock(
+      ownedTmuxIdentity!.socket_path,
+      paneId,
+      PANE_LOCK_WAIT_MS,
+      async () => {
+        const sendArgs = ["send-keys", "-t", paneId, "-l", startCmd];
+        const sendResult = await (async () => {
+          const result = await runGuardedNativeTmuxCommand(
+            ownedTmuxIdentity!,
+            tmuxCommandString(sendArgs),
+            paneId,
+          );
+          if (result.outcome !== "executed")
+            throw new Error("worker_start_tmux_server_guard_failed");
+          return result;
+        })();
+        logWorkerSpawnDiagnostic(
+          `worker start send-keys literal session=${sessionName} pane=${paneId} ` +
+            `worker=${config.workerName} cmdSha=${fingerprint} cmdBytes=${commandBytes} ` +
+            `sendStatus=0 stderr=${JSON.stringify(redactBoundedDiagnostic(sendResult.stderr))}`,
         );
-      }
-    }
 
-    const enterArgs = ["send-keys", "-t", paneId, "Enter"];
-    const enterResult = await (async () => {
-      const result = await runGuardedNativeTmuxCommand(
-        ownedTmuxIdentity!,
-        tmuxCommandString(enterArgs),
-        paneId,
-      );
-      if (result.outcome !== "executed")
-        throw new Error("worker_start_tmux_server_guard_failed");
-      return result;
-    })();
-    logWorkerSpawnDiagnostic(
-      `worker start submit key sent session=${sessionName} pane=${paneId} ` +
-        `worker=${config.workerName} cmdSha=${fingerprint} cmdBytes=${commandBytes} ` +
-        `sendStatus=0 stderr=${JSON.stringify(redactBoundedDiagnostic(enterResult.stderr))}`,
+        if (!config.launchAttempt) {
+          const delivered = await verifyWorkerStartCommandDelivered(
+            paneId,
+            startCmd,
+            ownedTmuxIdentity,
+          );
+          if (!delivered) {
+            throw new Error(
+              `worker_start_delivery_unverified:${config.workerName}:${paneId}:${fingerprint}`,
+            );
+          }
+        }
+
+        const enterArgs = ["send-keys", "-t", paneId, "Enter"];
+        const enterResult = await (async () => {
+          const result = await runGuardedNativeTmuxCommand(
+            ownedTmuxIdentity!,
+            tmuxCommandString(enterArgs),
+            paneId,
+          );
+          if (result.outcome !== "executed")
+            throw new Error("worker_start_tmux_server_guard_failed");
+          return result;
+        })();
+        logWorkerSpawnDiagnostic(
+          `worker start submit key sent session=${sessionName} pane=${paneId} ` +
+            `worker=${config.workerName} cmdSha=${fingerprint} cmdBytes=${commandBytes} ` +
+            `sendStatus=0 stderr=${JSON.stringify(redactBoundedDiagnostic(enterResult.stderr))}`,
+        );
+      },
     );
+    if (typing === PANE_INPUT_BUSY)
+      throw new Error(
+        `worker_start_pane_input_busy:${config.workerName}:${paneId}:${fingerprint}`,
+      );
     if (nativeAttemptTransport) {
       const [status, observation] = await Promise.all([
         getPaneCurrentCommandStatus(paneId, ownedTmuxIdentity),
@@ -4618,8 +4630,8 @@ function recordLeaderWait(
 }
 
 /**
- * Whether `typed` is still waiting in the field after Enter: our text is in it, a paste placeholder is,
- * or it is unchanged from `before`. Enter has not taken it yet.
+ * Whether `typed` is still waiting in the field after Enter: our text is in it, a paste placeholder that was
+ * already there before Enter is, or it is unchanged from `before`. Enter has not taken it yet.
  */
 function inputTextWaits(
   field: PaneInputField,
@@ -4627,9 +4639,14 @@ function inputTextWaits(
   typed: string,
 ): boolean {
   if (field.kind !== "text") return false;
+  // A placeholder that shows up only after Enter is not our text, so it does not keep our text waiting.
+  const placeholderWaits =
+    before.kind === "text" &&
+    before.text.includes(PASTED_TEXT_MARKER) &&
+    field.text.includes(PASTED_TEXT_MARKER);
   return (
     inputFieldHolds(field, typed) ||
-    field.text.includes(PASTED_TEXT_MARKER) ||
+    placeholderWaits ||
     (before.kind === "text" && inputFieldIsExactly(field, before.text))
   );
 }
@@ -4695,12 +4712,20 @@ async function submitTypedText(
     if (before.kind === "unknown") return { kind: "submitted" };
     let last: PaneInputField = before;
     let sawWaiting = false;
+    let sawReadable = false;
     for (let waited = 0; waited < INPUT_SUBMIT_WAIT_MS; waited += INPUT_SUBMIT_POLL_MS) {
       await sleep(INPUT_SUBMIT_POLL_MS);
-      last = await readInputField(paneId, identity);
-      if (last.kind === "unknown") return { kind: "submitted" };
+      const field = await readInputField(paneId, identity);
+      // An unreadable frame says nothing about the field: the next frame decides.
+      if (field.kind === "unknown") continue;
+      sawReadable = true;
+      last = field;
       if (inputTextWaits(last, before, typed)) sawWaiting = true;
+      // The text has left the field, so Enter has taken it or the checks below decide: the wait is over.
+      else if (before.kind === "text") break;
     }
+    // Unreadable in every frame after Enter: kept as `submitted`, which the choice dialog after Enter relies on.
+    if (!sawReadable) return { kind: "submitted" };
     // Still waiting after this round: the next round presses Enter once more; after the last round, held.
     if (inputTextWaits(last, before, typed)) continue;
     // The text left the field. Enter sent it when the pane shows it; otherwise it may be sent or deleted.

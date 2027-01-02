@@ -4,6 +4,8 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { resolveOmcStateRoot } from "../../scripts/lib/state-root.mjs";
+// @ts-expect-error Local hook helper is a JS module loaded directly by the tests.
+import { estimateContextPercent } from "../../scripts/lib/context-usage.mjs";
 import { checkPersistentModes } from "../hooks/persistent-mode/index.js";
 import { provisionStandaloneStateLockBridge } from "../installer/index.js";
 import { copyHookLibDir } from "./helpers/hook-lib.js";
@@ -308,6 +310,45 @@ describe("estimateContextPercent has one definition in scripts", () => {
         .map((name) => path.join(dir, name)),
     );
     expect(definitions.map((file) => path.relative(WORKTREE, file))).toEqual([path.join("scripts", "lib", "context-usage.mjs")]);
+  });
+});
+
+describe("estimateContextPercent: the template copy reads transcripts as scripts/lib/context-usage.mjs does", () => {
+  // The template keeps its own copy of the function, because the installer does not copy context-usage.mjs into hooks/lib. The copy is
+  // taken from the template file and run on the same transcripts as the script's function; the two readings must be equal.
+  const TRANSCRIPTS = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), "omc-context-parity-")));
+  const row = (window: number, input: number) => `${JSON.stringify({ context_window: window, input_tokens: input })}\n`;
+
+  afterAll(() => {
+    fs.rmSync(TRANSCRIPTS, { recursive: true, force: true });
+  });
+
+  function loadTemplateEstimate(): (transcriptPath: string) => number {
+    const source = fs.readFileSync(path.join(WORKTREE, "templates", "hooks", "persistent-mode.mjs"), "utf8");
+    const start = source.indexOf("function estimateContextPercent(");
+    const end = source.indexOf("\n}\n", start);
+    expect(start).toBeGreaterThanOrEqual(0);
+    return new Function(
+      "existsSync", "statSync", "openSync", "readSync", "closeSync", "Buffer",
+      `${source.slice(start, end + 2)}\nreturn estimateContextPercent;`,
+    )(fs.existsSync, fs.statSync, fs.openSync, fs.readSync, fs.closeSync, Buffer) as (transcriptPath: string) => number;
+  }
+
+  const cases: Array<[string, string | undefined, number]> = [
+    ["a missing transcript", undefined, 0],
+    ["an empty transcript", "", 0],
+    ["one row", row(200000, 150000), 75],
+    ["the last row decides", row(100, 10) + row(100, 60), 60],
+    ["a last row past the first 4 KB", `${"x".repeat(8192)}\n${row(100, 50)}`, 50],
+    ["no token count", `${JSON.stringify({ type: "user" })}\n`, 0],
+    ["a zero window", row(0, 10), 0],
+  ];
+
+  it.each(cases)("%s", (name, content, expected) => {
+    const file = path.join(TRANSCRIPTS, `${name.replace(/\W+/g, "-")}.jsonl`);
+    if (content !== undefined) fs.writeFileSync(file, content);
+    expect(estimateContextPercent(file)).toBe(expected);
+    expect(loadTemplateEstimate()(file)).toBe(expected);
   });
 });
 

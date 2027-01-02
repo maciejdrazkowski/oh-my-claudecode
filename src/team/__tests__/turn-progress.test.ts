@@ -52,9 +52,9 @@ describe('computeTurnProgress', () => {
       { turnsWithoutProgress: 6, turnCount: 6, baseline: { task_id: A, turn_count: 0 } },
     ],
     [
-      'same task, count up: baseline is the previous count',
-      { trackedTaskId: A, turnCount: 9, previousTurnCount: 6, previousBaseline: { task_id: A, turn_count: 0 } },
-      { turnsWithoutProgress: 3, turnCount: 9, baseline: { task_id: A, turn_count: 6 } },
+      'same task, count up: baseline is kept and the turns add up',
+      { trackedTaskId: A, turnCount: 9, previousTurnCount: 6, previousBaseline: { task_id: A, turn_count: 2 } },
+      { turnsWithoutProgress: 7, turnCount: 9, baseline: { task_id: A, turn_count: 2 } },
     ],
     [
       'same task, count down (worker started again): baseline is 0',
@@ -65,8 +65,8 @@ describe('computeTurnProgress', () => {
     expect(computeTurnProgress(input)).toEqual(expected);
   });
 
-  it('counts a burst, keeps the baseline through silence, and counts only the next burst', () => {
-    const polls: Array<[number, number]> = [[0, 0], [6, 6], [6, 6], [7, 1], [7, 1]];
+  it('adds up the turns of a task across a burst, silence and the next turn', () => {
+    const polls: Array<[number, number]> = [[0, 0], [6, 6], [6, 6], [7, 7], [7, 7]];
     let previousTurnCount: number | undefined;
     let previousBaseline: TurnProgressBaseline | undefined;
     const observed = polls.map(([turnCount]) => {

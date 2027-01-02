@@ -620,6 +620,13 @@ describe('worker-bootstrap', () => {
       const LIMIT = 'Poll at most 60 times (30 minutes).';
       const count = (text: string, part: string): number => text.split(part).length - 1;
 
+      it('renews the task claim while a prompt-mode worker polls, before the poll limit is reached', () => {
+        const protocol = renderWorkerMessageProtocol({ teamName: 'test-team', workerName: 'worker-1', agentType: 'gemini' });
+        const renew = protocol.indexOf('renew-task-claim');
+        expect(renew).toBeGreaterThan(protocol.indexOf('Then run this command every 30 seconds'));
+        expect(renew).toBeLessThan(protocol.indexOf(LIMIT));
+      });
+
       it.each([
         ['claude', false],
         ['codex', false],

@@ -191,6 +191,23 @@ export function missingExcludedPaths(env: NodeJS.ProcessEnv = process.env): stri
 }
 
 /**
+ * The full-path entries of `OMC_MEMORY_PUBLISH_EXCLUDE` that are there but cannot be read, such as a permission error or a symlink loop.
+ * publishExcludedBy counts such an entry as a match for every project, so every project is held back; a drain names the entry in its log.
+ */
+export function unreadableExcludedPaths(env: NodeJS.ProcessEnv = process.env): string[] {
+  return excludeEntries(env).filter(entry => {
+    const path = excludePath(entry, env);
+    if (!isAbsolute(path)) return false;
+    try {
+      statIfAny(statSync, path);
+      return false;
+    } catch {
+      return true;
+    }
+  });
+}
+
+/**
  * The value of OMC_MEMORY that a manual drain takes from the `env` of the user's settings.json. It gives nothing when the shell sets the variable
  * (also to an empty value) or when settings.json has no such value. The switch is internal, so it is not loaded at start; without it a drain
  * reads the unswitched queue, not the one the hooks fill.

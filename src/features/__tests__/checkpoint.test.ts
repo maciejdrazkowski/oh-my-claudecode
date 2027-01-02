@@ -28,12 +28,15 @@ import {
 
 /** Simulated git failures of the restore path: an intent-to-add `add -N`, and `restore`. Off except inside the test that turns them on. */
 const gitFailures = vi.hoisted(() => ({ intentToAdd: false, restore: false }));
+/** The git calls a test records while `on` is set: their arguments and whether they are detached from the terminal's process group. */
+const gitCalls = vi.hoisted(() => ({ on: false, calls: [] as Array<{ args: string[]; detached: boolean | undefined }> }));
 
 vi.mock("child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("child_process")>();
   return {
     ...actual,
-    spawnSync: (command: string, args: string[], options: SpawnSyncOptions) => {
+    spawnSync: (command: string, args: string[], options: SpawnSyncOptions & { detached?: boolean }) => {
+      if (command === "git" && gitCalls.on) gitCalls.calls.push({ args, detached: options.detached });
       const failing = command === "git" && ((gitFailures.intentToAdd && args.includes("-N")) || (gitFailures.restore && args.includes("restore")));
       if (failing) return { pid: 0, output: [], stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), status: 1, signal: null };
       return actual.spawnSync(command, args, options);
@@ -2001,5 +2004,21 @@ describe("background warm-up of the snapshot index", () => {
     git(dir, ["config", "filter.x.clean", "cat"]);
 
     expect(warmSnapshotIndex(dir)).toBe("skipped");
+  });
+
+  it("runs the snapshot's index writes in the terminal's process group, so Ctrl+C reaches them", () => {
+    const dir = makeRepo();
+    writeFileSync(join(dir, "new.txt"), "new\n");
+    gitCalls.calls = [];
+    gitCalls.on = true;
+    try {
+      createCheckpoint(dir, "with a new file");
+    } finally {
+      gitCalls.on = false;
+    }
+
+    const writes = gitCalls.calls.filter((call) => call.args.includes("update-index") || call.args.includes("write-tree"));
+    expect(writes.some((call) => call.args.includes("write-tree"))).toBe(true);
+    expect(writes.map((call) => call.detached)).toEqual(writes.map(() => false));
   });
 });

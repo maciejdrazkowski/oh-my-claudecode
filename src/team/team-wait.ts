@@ -436,8 +436,9 @@ function nextStep(
   sleepPhase: TeamSleepState['phase'] | undefined,
   questions: TeamWaitQuestion[],
   workers: TeamWaitWorker[],
+  deadOnRemote = false,
 ): string {
-  const step = reasonStep(reason, team, blockedIds, sleepPhase);
+  const step = reasonStep(reason, team, blockedIds, sleepPhase, deadOnRemote);
   if (reason === 'question') {
     const askers = new Set(questions.map((question) => question.worker));
     return workers.some((entry) => !askers.has(entry.worker))
@@ -451,7 +452,13 @@ function nextStep(
 }
 
 /** The step for one reason, without the note about open questions. */
-function reasonStep(reason: TeamWaitReason, team: string, blockedIds: string[], sleepPhase?: TeamSleepState['phase']): string {
+function reasonStep(
+  reason: TeamWaitReason,
+  team: string,
+  blockedIds: string[],
+  sleepPhase?: TeamSleepState['phase'],
+  deadOnRemote = false,
+): string {
   const waitAgain = (): string => `${formatOmcCliInvocation(`team wait ${team}`)} again in the background`;
   const status = formatOmcCliInvocation(`team status ${team}`);
   switch (reason) {
@@ -474,8 +481,13 @@ function reasonStep(reason: TeamWaitReason, team: string, blockedIds: string[], 
       return `Review the results and any failed tasks, then run: ${formatOmcCliInvocation(`team shutdown ${team}`)}`;
     case 'task_blocked_after_failures':
       return `Decide on ${blockedIds.length > 1 ? 'tasks' : 'task'} ${blockedIds.join(', ')}: read ${status}, then retry ${blockedIds.length > 1 ? 'them' : 'it'} with --override or drop ${blockedIds.length > 1 ? 'them' : 'it'}.`;
-    case 'worker_dead':
-      return `Recover the worker with ${formatOmcCliInvocation('team api recover-worker')} or finish its tasks yourself, then run ${waitAgain()}.`;
+    case 'worker_dead': {
+      const recover = `Recover the worker with ${formatOmcCliInvocation('team api recover-worker')}`;
+      // A remote worker's agent runs on its host, so the leader recovers it rather than doing its tasks.
+      return deadOnRemote
+        ? `${recover}, then run ${waitAgain()}.`
+        : `${recover} or finish its tasks yourself, then run ${waitAgain()}.`;
+    }
     case 'worker_provider_error':
       return `Open the worker pane and check its provider limit or login, then run ${waitAgain()}.`;
     case 'question':
@@ -545,6 +557,7 @@ export async function waitForTeam(
     questions: TeamWaitQuestion[],
     blockedIds: string[] = [],
     sleepPhase?: TeamSleepState['phase'],
+    deadOnRemote = false,
   ): TeamWaitResult => ({
     ok: true,
     team,
@@ -555,7 +568,7 @@ export async function waitForTeam(
     tasks,
     workers,
     questions,
-    next: nextStep(reason, team, blockedIds, sleepPhase, questions, workers),
+    next: nextStep(reason, team, blockedIds, sleepPhase, questions, workers, deadOnRemote),
   });
 
   // The reported map of the last round; kept when this wait drops its waiter.
@@ -595,7 +608,8 @@ export async function waitForTeam(
     if (current.waiter && current.waiter.token !== token) {
       // Superseded once this wait held the file. Until then, a stopped waiter is taken over, and so is the live waiter
       // seen at startup when the startup write failed and left it in place.
-      if (holding) return done('superseded', now(), null, [], []);
+      // A dead waiter that replaced this one holds nothing: it is taken over below, as a stopped waiter is.
+      if (holding && isWaiterRunning(current.waiter)) return done('superseded', now(), null, [], []);
       if (!isWaiterRunning(current.waiter) || current.waiter.token === startupWaiter) {
         holding = await saveWaitState(cwd, team, instanceId, token, {
           kind: 'takeover',
@@ -677,6 +691,10 @@ export async function waitForTeam(
     const deadKeys = new Set(attention.filter((entry) => entry.kind === 'dead').map((entry) => entry.key));
     // A dead entry counts only when the same key was also seen in the previous successful round.
     const visible = attention.filter((entry) => entry.kind !== 'dead' || previousDeadKeys.has(entry.key));
+    // Every dead entry is a remote worker: the advice for a dead worker then leaves out doing its tasks locally.
+    const remoteWorkers = new Set(snap.workers.filter((worker) => worker.remoteLink !== undefined).map((worker) => worker.name));
+    const deadEntries = visible.filter((entry) => entry.kind === 'dead');
+    const deadOnRemote = deadEntries.length > 0 && deadEntries.every((entry) => remoteWorkers.has(entry.worker));
 
     const tasks = countTasks(snap.tasks);
     // A failed task at the failure limit is not handed out again. A limit of 0 turns this off.
@@ -745,7 +763,7 @@ export async function waitForTeam(
         if (isNew(key)) reported[key] = new Date(at).toISOString();
       }
       await release();
-      return done(reason, at, tasks, workers, openQuestions, blockedIds, cfg.sleep?.phase);
+      return done(reason, at, tasks, workers, openQuestions, blockedIds, cfg.sleep?.phase, deadOnRemote);
     };
 
     if (cfg.sleep?.phase === 'asleep' || cfg.sleep?.phase === 'partial') return finish('team_asleep');

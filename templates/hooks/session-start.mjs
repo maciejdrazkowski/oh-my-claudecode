@@ -541,20 +541,6 @@ async function purgeLegacyToolFailureState(omcRoot, waitMs = postToolFailureLock
   return cleanupPending;
 }
 
-function writeJsonFile(path, data) {
-  try {
-    const dir = join(path, '..');
-    if (!existsSync(dir)) {
-      mkdirSync(dir, { recursive: true });
-    }
-    writeFileSync(path, JSON.stringify(data, null, 2), 'utf-8');
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-
 const SESSION_ID_ALLOWLIST = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,255}$/;
 const WORKFLOW_SLOT_TOMBSTONE_TTL_MS = 24 * 60 * 60 * 1000;
 

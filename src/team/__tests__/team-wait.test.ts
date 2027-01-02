@@ -226,6 +226,30 @@ describe('team wait: dead workers', () => {
     });
   });
 
+  it('tells the leader to recover a dead remote worker, not to finish its tasks itself', async () => {
+    const items = [task('1', 'in_progress', 'worker-1'), task('2', 'in_progress', 'worker-2')];
+    const busy = snapshotOf([worker('worker-1'), worker('worker-2')], items);
+    const remote = { host: 'host-1', state: 'connected' as const, since: iso(T0), launch_attempt_id: 'attempt-1', fetched_head: null, last_error: null };
+    const gone = snapshotOf([worker('worker-1'), dead('worker-2', { remoteLink: remote })], items);
+
+    const result = await runWait(cwd, { snapshot: (at) => (at === T0 ? busy : gone) });
+
+    expect(result).toMatchObject({ ok: true, reason: 'worker_dead' });
+    expect(result.ok ? result.next : '').toContain('recover-worker');
+    expect(result.ok ? result.next : '').not.toContain('finish its tasks yourself');
+  });
+
+  it('keeps the advice to finish the tasks yourself for a dead local worker', async () => {
+    const items = [task('1', 'in_progress', 'worker-1'), task('2', 'in_progress', 'worker-2')];
+    const busy = snapshotOf([worker('worker-1'), worker('worker-2')], items);
+    const gone = snapshotOf([worker('worker-1'), dead('worker-2')], items);
+
+    const result = await runWait(cwd, { snapshot: (at) => (at === T0 ? busy : gone) });
+
+    expect(result).toMatchObject({ ok: true, reason: 'worker_dead' });
+    expect(result.ok ? result.next : '').toContain('finish its tasks yourself');
+  });
+
   it('does not end on a dead worker whose task is completed in the next round', async () => {
     const first = snapshotOf([worker('worker-1'), dead('worker-2')], [
       task('2', 'in_progress', 'worker-2'),
@@ -654,16 +678,33 @@ describe('team wait: recovery, silence and closing', () => {
     expect(muted).toMatchObject({ ok: true, reason: 'timeout' });
   });
 
-  it('ends a wait that a newer wait superseded', async () => {
+  // A waiter needs a live identity to supersede this wait; null reads as a dead waiter.
+  it.skipIf(currentProcessStartIdentity(process.pid) === null)('ends a wait that a newer wait superseded', async () => {
+    const busy = snapshotOf([worker('worker-1')], [task('1', 'in_progress', 'worker-1')]);
+    const identity = currentProcessStartIdentity(process.pid);
+
+    const result = await runWait(cwd, {
+      snapshot: () => busy,
+      workers: ['worker-1'],
+      onSleep: () => seedWaitState({ waiter: { token: 'newer-wait', pid: process.pid, process_started_at: identity } }),
+    });
+
+    expect(result).toMatchObject({ ok: true, reason: 'superseded', waited_ms: TEAM_WAIT_POLL_MS });
+  });
+
+  it('takes over a dead waiter that replaced this wait in the file, instead of ending superseded', async () => {
     const busy = snapshotOf([worker('worker-1')], [task('1', 'in_progress', 'worker-1')]);
 
     const result = await runWait(cwd, {
       snapshot: () => busy,
       workers: ['worker-1'],
-      onSleep: () => seedWaitState({ waiter: { token: 'newer-wait', pid: process.pid, process_started_at: null } }),
+      timeoutMinutes: 1,
+      onSleep: (at) => {
+        if (at === T0 + TEAM_WAIT_POLL_MS) seedWaitState({ waiter: { token: 'dead-wait', pid: 999_999, process_started_at: null } });
+      },
     });
 
-    expect(result).toMatchObject({ ok: true, reason: 'superseded', waited_ms: TEAM_WAIT_POLL_MS });
+    expect(result).toMatchObject({ ok: true, reason: 'timeout', waited_ms: MINUTE });
   });
 
   it('ends with team_closed when the config says the team is shutting down', async () => {

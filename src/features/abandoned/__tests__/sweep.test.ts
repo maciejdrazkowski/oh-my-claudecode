@@ -320,23 +320,23 @@ describe('runAbandonedCycle', () => {
     expect(sleep).toHaveBeenCalledOnce();
   });
 
-  it('retries a partial sleep at most three times, then refuses it', async () => {
+  it('keeps a partly stopped team waiting with its count of partial sleeps, and sleeps it again on the next cycle', async () => {
     const w = worldOf(root);
-    w.sleepResults = [PARTIAL, PARTIAL, PARTIAL, PARTIAL];
+    w.sleepResults = [PARTIAL, PARTIAL, PARTIAL, PARTIAL, ASLEEP];
     const { deps, sleep } = depsOf(w, root);
     await runAbandonedCycle(STOP, deps);
 
     let items: AbandonedItem[] = [];
-    for (const minutes of [30, 35, 40, 45, 50]) {
+    for (const minutes of [30, 35, 40, 45]) {
       w.now = START + minutes * MINUTE;
       items = await runAbandonedCycle(STOP, deps);
     }
     expect(sleep).toHaveBeenCalledTimes(4);
-    expect(items).toEqual([expect.objectContaining({ state: 'refused', evidence: 'partial' })]);
+    expect(items).toEqual([expect.objectContaining({ state: 'waiting', evidence: 'partial:4' })]);
 
-    w.now = START + 55 * MINUTE;
-    expect(await runAbandonedCycle(STOP, deps)).toEqual([expect.objectContaining({ state: 'refused', evidence: 'partial' })]);
-    expect(sleep).toHaveBeenCalledTimes(4);
+    w.now = START + 50 * MINUTE;
+    expect(await runAbandonedCycle(STOP, deps)).toEqual([expect.objectContaining({ state: 'stopped', evidence: 'asleep' })]);
+    expect(sleep).toHaveBeenCalledTimes(5);
   });
 
   it('report mode never puts a team to sleep and keeps its entry', async () => {

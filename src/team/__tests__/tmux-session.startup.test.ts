@@ -306,6 +306,7 @@ import {
   type StartupScreen,
   type WorkerPaneOwnership,
 } from '../tmux-session.js';
+import { withPaneInputLock } from '../pane-input-lock.js';
 import { observePane } from '../pane-readiness.js';
 import {
   awaitWorkerLaunchAcknowledgement,
@@ -2348,6 +2349,47 @@ describe('Claude resume offer in the startup wait', () => {
       .resolves.toEqual({ ok: true });
     expect(sentKeys()).toEqual([]);
   });
+});
+
+describe('resume choice reaches the worker start', () => {
+  it('runtime-v2 forwards resumeChoice to the startup wait, the prompt and the retry', () => {
+    // Source-level check, as the other runtime-v2 wiring tests: each of the three startup calls passes the choice on.
+    const runtimeSource = readFileSync(new URL('../runtime-v2.ts', import.meta.url), 'utf8').replace(/\s+/g, ' ');
+    const forwarded = '...(resumeChoice ? { resumeChoice: true } : {})';
+    expect(runtimeSource.split(forwarded).length - 1).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe('worker start under the pane input lock', () => {
+  strictTmuxIt('types no start command while another OMC write holds the pane input lock', async () => {
+    cwd = await createFixture('startup-pane-lock-');
+    const identity = strictTmuxIdentity();
+    let markHeld!: () => void;
+    const held = new Promise<void>(resolve => { markHeld = resolve; });
+    let release!: () => void;
+    const holder = withPaneInputLock(identity.socket_path, '%2', 5_000, () => {
+      markHeld();
+      return new Promise<void>(resolve => { release = resolve; });
+    });
+    await held;
+
+    try {
+      await expect(spawnWorkerInPane('startup:0', '%2', {
+        teamName: 'startup-team',
+        workerName: 'worker-1',
+        tmuxServerIdentity: identity,
+        envVars: { OMC_TEAM_WORKER: 'startup-team/worker-1' },
+        launchBinary: '/usr/bin/codex',
+        launchArgs: ['--full-auto'],
+        cwd,
+        provider: 'codex',
+      })).rejects.toThrow(/worker_start_pane_input_busy:worker-1:%2:/);
+      expect(tmuxState.args.some(args => args.some(arg => arg.includes('send-keys')))).toBe(false);
+    } finally {
+      release();
+      await holder;
+    }
+  }, 20_000);
 });
 
 describe('startup screen seam', () => {

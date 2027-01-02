@@ -259,10 +259,13 @@ export function renderWorkerMessageProtocol(params: { teamName: string; workerNa
     field: 'error',
     text: '<question>',
   }, formatOmcCliInvocation(`team api transition-task-status --input "{\\"team_name\\":\\"${teamName}\\",\\"task_id\\":\\"<id>\\",\\"from\\":\\"in_progress\\",\\"to\\":\\"failed\\",\\"claim_token\\":\\"<claim_token>\\",\\"error\\":\\"<question>\\"}" --json`));
+  const renewClaimCommand = formatOmcCliInvocation(`team api renew-task-claim --input "{\\"team_name\\":\\"${teamName}\\",\\"task_id\\":\\"<id>\\",\\"claim_token\\":\\"<claim_token>\\",\\"worker\\":\\"${workerName}\\"}" --json`);
   const answerLines = usesPromptMode(agentType, transport)
     ? [
       'Then run this command every 30 seconds until the answer arrives, and do not exit while you wait:',
       bashBlock(answerPollCommand),
+      'While you poll, renew your task claim with this command at least every 10 minutes, or dead-worker recovery may requeue the task:',
+      bashBlock(renewClaimCommand),
       'Poll at most 60 times (30 minutes). If no answer has arrived by then, stop polling, send the leader a report with the report command above that the question is still unanswered, then fail your task with the question as its error, using this command, and end your turn:',
       bashBlock(failCommand),
     ]

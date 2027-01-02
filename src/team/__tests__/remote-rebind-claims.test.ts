@@ -272,7 +272,7 @@ describe('teamRebindRemoteClaims', () => {
     const claimed = await claimTask(cwd, 'worker-1', OLD_ATTEMPT);
     const before = await readFile(taskPath(cwd, claimed.id), 'utf8');
 
-    await expect(teamRebindRemoteClaims(teamName, 'worker-1', '  ', cwd, OLD_ATTEMPT)).rejects.toThrow('invalid_launch_attempt_id');
+    await expect(teamRebindRemoteClaims(teamName, 'worker-1', '  ', cwd, OLD_ATTEMPT)).rejects.toThrow(`invalid_launch_attempt_id: previous attempt ${OLD_ATTEMPT}`);
     expect(await readFile(taskPath(cwd, claimed.id), 'utf8')).toBe(before);
   });
 });

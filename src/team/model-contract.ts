@@ -1318,7 +1318,7 @@ function withAcpLaunchSettings(
 ): WorkerLaunchDescriptor {
   const { provider } = descriptor;
   if (settings.reasoningEffort !== undefined) {
-    throw new LaunchSettingsError('effort_unsupported', settings.reasoningEffort, provider, 'reasoning effort cannot be changed on a retry over ACP');
+    throw new LaunchSettingsError('effort_unsupported', settings.reasoningEffort, provider, 'Reasoning effort cannot be changed on a retry over ACP. Retry without an effort');
   }
   if (settings.model === undefined) return descriptor;
   assertValidLaunchModel(provider, settings.model);

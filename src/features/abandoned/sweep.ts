@@ -40,8 +40,6 @@ const MINUTE_MS = 60_000;
 const CYCLE_MS = 5 * MINUTE_MS;
 /** A sweep ends this long after it started, whatever is still pending. */
 const LIFETIME_MS = 24 * 60 * MINUTE_MS;
-/** Retries of a team sleep that stopped only some of its workers. The attempt after the last retry is refused. */
-const PARTIAL_RETRIES = 3;
 /** Refusals after which the leader or the team has moved on, so the entry is dropped without a message. */
 const DROPPING_REFUSALS = new Set([
   'leader_changed', 'leader_alive', 'already_asleep', 'team_not_active', 'instance_mismatch', 'earlier_boot',
@@ -305,10 +303,9 @@ async function sleepEntry(c: TeamCandidate, old: AbandonedItem | undefined, now:
   }
   if (result.outcome === 'asleep') return entry(c, now, 'stopped', 'asleep');
   if (result.outcome === 'partial') {
-    // The attempt after the last retry is refused, and a refused entry is final: it is kept until the state drops it, and no
-    // later cycle sleeps the team again. Kept on purpose; a waiting entry here would retry without limit.
-    const count = partialCount(old, c.cause) + 1;
-    return count > PARTIAL_RETRIES ? entry(c, now, 'refused', 'partial') : entry(c, now, 'waiting', `partial:${count}`);
+    // A partial stop is not final: the entry waits, and the next cycle sleeps the team again for the workers still running.
+    // The count stays in the evidence, which partialCount reads back on the next cycle.
+    return entry(c, now, 'waiting', `partial:${partialCount(old, c.cause) + 1}`);
   }
   const reason = result.reason ?? 'refused';
   if (DROPPING_REFUSALS.has(reason)) return null;

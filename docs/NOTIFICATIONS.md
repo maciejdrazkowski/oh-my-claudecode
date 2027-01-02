@@ -609,7 +609,7 @@ Switch: `OMC_TEAMS=1`.
 
 - Login: `OMC_TEAMS_APP_ID`, `OMC_TEAMS_APP_PASSWORD` and `OMC_TEAMS_TENANT_ID`. The adapter requests a Bot Framework token from `login.microsoftonline.com` for the tenant (client credentials, scope `https://api.botframework.com/.default`).
 - Sending needs those three and `OMC_TEAMS_HOME_CHANNEL` (a conversation id). The text is posted as an activity to the conversation's service URL. The service URL comes from a stored conversation reference, which exists only after a message from that conversation has reached the listener; until then a send fails with "a message from the conversation is needed first". An approval request is sent as an Adaptive Card.
-- Listening needs the three login variables and the conditions in [Replies](#replies). Bot Framework posts activities to `/api/messages` on `OMC_TEAMS_HOST`:`OMC_TEAMS_PORT` (default 127.0.0.1:8650). An activity is accepted only with a token for `OMC_TEAMS_APP_ID` whose service URL claim matches the activity. `GET /health` answers `ok`.
+- Listening needs the three login variables and the conditions in [Replies](#replies), which include reply listening: it is off by default, and `OMC_REPLY_ENABLED=true` or `notifications.reply.enabled: true` turns it on. Bot Framework posts activities to `/api/messages` on `OMC_TEAMS_HOST`:`OMC_TEAMS_PORT` (default 127.0.0.1:8650). An activity is accepted only with a token for `OMC_TEAMS_APP_ID` whose service URL claim matches the activity. `GET /health` answers `ok`.
 - `OMC_TEAMS_REQUIRE_MENTION` (default 1; `0` or `false` turns it off): in a group a message counts only when it mentions the bot.
 - Pairing: the code for an unknown sender goes to `OMC_TEAMS_HOME_CHANNEL`, not to the sender; without that variable no code is sent. The code can reach that conversation only after a message from it has passed the sender gate, from an allowed sender or not, because the listener stores the conversation's reference then. In a group chat or channel the message must mention the bot unless `OMC_TEAMS_REQUIRE_MENTION` is off; a message without a mention never reaches the gate. Until the reference exists the send fails and the log says so, and the sender's next message can start pairing again.
 
@@ -727,7 +727,7 @@ Behaviour:
   Later starts log in from that file without a scan. Sending is refused until the file exists.
 - Inbound: text messages from user and group threads go to the listener. Messages sent by the account itself and
   non-text content are dropped.
-- Listening needs the conditions in [Replies](#replies).
+- Listening needs the conditions in [Replies](#replies), which include reply listening: it is off by default, and `OMC_REPLY_ENABLED=true` or `notifications.reply.enabled: true` turns it on.
 - Outbound: text to `OMC_ZALO_PERSONAL_HOME_CHANNEL`, in the thread type set by `OMC_ZALO_PERSONAL_HOME_TYPE`.
 
 Who can answer:

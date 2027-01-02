@@ -740,7 +740,7 @@ describe('retryTeamTask', () => {
     expect(result).toMatchObject({ ok: false, error: 'effort_unsupported', context: { worker: WORKER, provider: 'codex' } });
     if (result.ok) throw new Error('expected a refusal');
     expect(teamCommandErrorText(result.error, result.context)).toBe(
-      'reasoning effort cannot be changed on a retry over ACP.',
+      'Reasoning effort cannot be changed on a retry over ACP. Retry without an effort.',
     );
     expect(steps).toEqual([]);
     expect(readStatus('2')).toBe('failed');

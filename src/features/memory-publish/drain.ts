@@ -11,6 +11,7 @@ import {
   publishQueueDir,
   publishExcludedBy,
   readPublishEntry,
+  unreadableExcludedPaths,
   type PublishEntry,
   type PublishSinkName,
 } from './queue.js';
@@ -106,6 +107,9 @@ export async function drainPublishQueue(project: string, sinks: PublishSink[], o
   const log = options.log ?? (line => console.error(line));
   const maxRetries = options.maxRetries ?? PUBLISH_MAX_RETRIES;
   const dir = publishQueueDir(project, options.env);
+  for (const path of unreadableExcludedPaths(options.env ?? process.env)) {
+    log(`[memory-publish] OMC_MEMORY_PUBLISH_EXCLUDE names ${path}, which cannot be read: every project is held back until it can be read`);
+  }
   const names = listPublishQueue(project, options.env);
   const entries = new Map<string, PublishEntry>();
   for (const name of names) {

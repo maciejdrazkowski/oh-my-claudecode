@@ -195,8 +195,10 @@ describe('event-watch config', () => {
 
   it('rejects a file or an eventWatch value that is not an object', () => {
     const file = join(dir, 'shape.json');
-    writeFileSync(file, '[]');
-    expect(() => readEventWatchConfig(file)).toThrow(/must hold a JSON object/);
+    for (const root of ['[]', '42', 'null']) {
+      writeFileSync(file, root);
+      expect(() => readEventWatchConfig(file)).toThrow(/must hold a JSON object/);
+    }
     for (const eventWatch of [[], 42, null]) {
       writeFileSync(file, JSON.stringify({ eventWatch }));
       expect(() => readEventWatchConfig(file)).toThrow(/eventWatch must be an object/);

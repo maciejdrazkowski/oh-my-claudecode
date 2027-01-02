@@ -152,7 +152,7 @@ interface GitOptions {
   env?: NodeJS.ProcessEnv;
   /** An exit status that means "none matched" (`git check-ignore` exits 1 when nothing is ignored), read as empty output. */
   readonly noMatchStatus?: number;
-  /** False keeps git in the caller's process group, so Ctrl+C reaches it. Used by rollback, which must not outlive an interrupt. */
+  /** False keeps git in the caller's process group, so Ctrl+C reaches it. Used by rollback and by the snapshot's index writes, which must not outlive an interrupt. */
   readonly detached?: boolean;
 }
 
@@ -328,6 +328,7 @@ function restoreSkippedEntries(repo: Repo, indexEnv: NodeJS.ProcessEnv, scope: r
   gitBytes(repo, ["update-index", "-z", "--index-info"], {
     env: indexEnv,
     input: Buffer.concat(entries.map((record) => Buffer.concat([record, Buffer.from([0])]))),
+    detached: false,
   });
 }
 
@@ -487,6 +488,7 @@ function syncSnapshotIndex(repo: Repo, indexEnv: NodeJS.ProcessEnv, scope: reado
   gitBytes(repo, ["update-index", "-z", "--index-info"], {
     env: indexEnv,
     input: Buffer.concat(changes.flatMap((line) => [line, Buffer.from([0])])),
+    detached: false,
   });
 }
 
@@ -539,7 +541,9 @@ function snapshotTreeOn(
   // The index a snapshot starts from may hold OMC state entries (a sandbox snapshot keeps them). The scope never lists them, so they are dropped here.
   if (!includeOmcState) {
     const omcEntries = gitBytes(repo, ["ls-files", "-z", "--", ":(glob)**/.omc/**"], { env: indexEnv });
-    if (omcEntries.length > 0) gitBytes(repo, ["update-index", "--force-remove", "-z", "--stdin"], { env: indexEnv, input: omcEntries });
+    if (omcEntries.length > 0) {
+      gitBytes(repo, ["update-index", "--force-remove", "-z", "--stdin"], { env: indexEnv, input: omcEntries, detached: false });
+    }
   }
   // A sparse checkout's cone refuses a path outside it, and the sandbox's own files sit outside the cone whenever `.omc/` is not part
   // of it. Staging with `--sparse` allows them, and the exclusions are applied while staging so an excluded path is never visited at
@@ -568,10 +572,10 @@ function snapshotTreeOn(
   if (excluded.length > 0) {
     const listed = gitBytes(repo, ["ls-files", "-z", "--", ...excluded.map((path) => `:(literal)${path}`)], { env: indexEnv });
     if (listed.length > 0) {
-      gitBytes(repo, ["update-index", "--force-remove", "-z", "--stdin"], { env: indexEnv, input: listed });
+      gitBytes(repo, ["update-index", "--force-remove", "-z", "--stdin"], { env: indexEnv, input: listed, detached: false });
     }
   }
-  return git(repo, ["write-tree"], { env: indexEnv });
+  return git(repo, ["write-tree"], { env: indexEnv, detached: false });
 }
 
 /**
