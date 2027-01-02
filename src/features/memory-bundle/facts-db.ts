@@ -758,7 +758,7 @@ function accessedAtOf(table: string, id: string, value: unknown, notes: FactsDbN
   return null;
 }
 
-/** Tags are a JSON array of strings; NULL, an empty text and JSON null read as no tags, as in the facts database. */
+/** Tags are a JSON array of strings; NULL, an empty text and JSON null read as no tags, as the program that uses this database reads them. */
 function tagsOf(value: unknown): string[] {
   if (value === null || value === undefined) return [];
   if (typeof value !== 'string') throw new RowSkip('tags is not text');

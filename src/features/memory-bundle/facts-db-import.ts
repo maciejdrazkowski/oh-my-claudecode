@@ -225,7 +225,7 @@ export interface FactsDbLinkReport {
   linked: number;
   /** Links written by this run. */
   created: number;
-  /** FactsDb relations of this run's pages that the database no longer names; removed by this run. */
+  /** Relations from the facts database on this run's pages that the database no longer names; removed by this run. */
   removed: number;
   notLinked: {
     /** One end is not an entry of the database's import: it is missing, excluded by a tag, or left out by the mapping. */
@@ -1339,7 +1339,7 @@ function inSync(item: PlanItem | undefined): item is PlanItem & { file: string }
 /** The links one page of this run should hold from the database, by relation key, and the relations from the facts database that it keeps for other reasons. */
 interface LinkWish {
   wanted: Map<string, WikiRelation>;
-  /** FactsDb relations the page keeps although their link is not written this run: an end is not in sync, so the link is not judged. */
+  /** Relations from the facts database that the page keeps although their link is not written this run: an end is not in sync, so the link is not judged. */
   retained: Set<string>;
 }
 

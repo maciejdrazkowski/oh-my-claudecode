@@ -544,7 +544,7 @@ for (const mode of NODE_MODES) {
       const thrown = errorOf(() => readFactsDb(path));
       expect(thrown).toBeInstanceOf(FactsDbError);
       expect((thrown as FactsDbError).code).toBe('unknown-schema');
-      expect((thrown as FactsDbError).message).toMatch(/facts/);
+      expect((thrown as FactsDbError).message).toMatch(/table facts is needed/);
     });
 
     it('refuses a database whose facts table lacks a column the import reads', () => {

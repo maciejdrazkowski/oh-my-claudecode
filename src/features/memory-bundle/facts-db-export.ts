@@ -230,7 +230,7 @@ export function exportFactsDbCopy(options: FactsDbExportOptions): FactsDbExportR
   const scopes: Scope[] = [library, ...projects.scopes];
   const journal = journalOrRefuse();
   if (!existsSync(library.dir) && hasEntries(journal)) {
-    throw new FactsDbExportError('refused', `the library folder does not exist, but the import from the facts database journal has entries; no copy was written: ${library.dir}`);
+    throw new FactsDbExportError('refused', `the library folder does not exist, but the facts database import journal has entries; no copy was written: ${library.dir}`);
   }
   const present = new Set(scopes.flatMap((scope) => scope.pages.flatMap((page) => {
     const key = identityOf(page);
@@ -540,7 +540,7 @@ function inWindow(frontmatter: WikiPageFrontmatter, since: Date | null): boolean
   return times.length === 0 || Math.max(...times) >= since.getTime();
 }
 
-/** The facts database source of a page imported from the facts database, or undefined for a page the user wrote. */
+/** The `imported_from` of a page imported from the facts database, or undefined for a page the user wrote. */
 function importedOf(page: WikiPage): WikiImportedFrom | undefined {
   const from = page.frontmatter.imported_from;
   return from?.system === FACTS_DB ? from : undefined;
