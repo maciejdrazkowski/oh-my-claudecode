@@ -782,6 +782,53 @@ describe('omc memory subcommands', () => {
     }
   });
 
+  it('index --force run from a second project rebuilds the library and leaves the first project and the library answering', async () => {
+    const omcHome = realpathSync.native(mkdtempSync(join(tmpdir(), 'memory-cli-omc-')));
+    const otherRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'memory-cli-other-')));
+    process.env.OMC_HOME = omcHome;
+    try {
+      addLibraryPage(omcHome);
+      page('a-page.md', ['s1']);
+      execFileSync('git', ['init', '-q'], { cwd: otherRoot });
+      writePage(otherRoot, {
+        filename: 'b-page.md',
+        frontmatter: {
+          title: 'b-page', tags: [], created: new Date().toISOString(),
+          updated: new Date().toISOString(), sources: ['s2'], links: [], category: 'reference', confidence: 'medium',
+          schemaVersion: WIKI_SCHEMA_VERSION,
+        },
+        content: '\nBody of b-page.md.\n',
+      });
+      // Both indexes exist before the second project forces a rebuild.
+      expect(await memoryIndexCommand(root, {}, capture().logger)).toBe(0);
+      expect((await searchGlobalLibrary('gateway', { limit: 5 }))?.matches.map(match => match.doc.title)).toContain('Shared runbook');
+
+      process.chdir(otherRoot);
+      clearWorktreeCache();
+      try {
+        const out = capture();
+        expect(await memoryIndexCommand(otherRoot, { force: true }, out.logger)).toBe(0);
+        expect(out.errors).toEqual([]);
+        expect(out.lines.some(line => line.startsWith('library index: indexed '))).toBe(true);
+      } finally {
+        process.chdir(root);
+        clearWorktreeCache();
+      }
+
+      expect(existsSync(indexPath())).toBe(true);
+      const first = capture();
+      expect(await memorySearchCommand(root, 'Body', { json: true }, first.logger)).toBe(0);
+      expect(JSON.parse(first.lines.join('\n')).hits.map((hit: { title: string }) => hit.title)).toEqual(['a-page']);
+      const second = capture();
+      expect(await memorySearchCommand(otherRoot, 'Body', { json: true }, second.logger)).toBe(0);
+      expect(JSON.parse(second.lines.join('\n')).hits.map((hit: { title: string }) => hit.title)).toEqual(['b-page']);
+      expect((await searchGlobalLibrary('gateway', { limit: 5 }))?.matches.map(match => match.doc.title)).toContain('Shared runbook');
+    } finally {
+      rmSync(otherRoot, { recursive: true, force: true });
+      rmSync(omcHome, { recursive: true, force: true });
+    }
+  });
+
   it('search says the global library was not searched, as text and in --json, when its index cannot be opened', async () => {
     const omcHome = realpathSync.native(mkdtempSync(join(tmpdir(), 'memory-cli-omc-')));
     process.env.OMC_HOME = omcHome;

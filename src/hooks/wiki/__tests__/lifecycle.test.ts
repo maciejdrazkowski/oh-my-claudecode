@@ -281,6 +281,22 @@ describe('wiki lifecycle operations (OMC_WIKI_HISTORY=1)', () => {
     expect(readPage(tempDir, 'auth.md')?.frontmatter.superseded_by).toBeUndefined();
   });
 
+  it('a repeated undo returns the stored receipt after the page changed by hand, and another undo of the same target is refused', () => {
+    seed('auth.md', 'Auth', 'old text');
+    runWikiLifecycle(tempDir, {
+      action: 'correct', page: 'auth.md', title: 'Auth v2', content: 'new text', expectedRevision: 1, requestId: 'req-correct-repeat', reason: 'fixed the flow',
+    });
+    const undo = { action: 'undo' as const, target: 'req-correct-repeat', requestId: 'req-undo-repeat', reason: 'by mistake' };
+    const first = runWikiLifecycle(tempDir, undo);
+    expect(readPage(tempDir, 'auth.md')?.frontmatter.lifecycle).toBeUndefined();
+
+    seed('auth.md', 'Auth', 'changed by hand after the undo');
+    expect(runWikiLifecycle(tempDir, undo)).toEqual(first);
+    expect(readPage(tempDir, 'auth.md')?.content).toContain('changed by hand after the undo');
+    expect(() => runWikiLifecycle(tempDir, { ...undo, requestId: 'req-undo-second' }))
+      .toThrow('req-correct-repeat was already undone by req-undo-repeat');
+  });
+
   it('finishes an undo that an interruption stopped after it wrote the original back', () => {
     seed('auth.md', 'Auth', 'old text');
     runWikiLifecycle(tempDir, {
@@ -1673,6 +1689,51 @@ describe('wiki lifecycle operations (OMC_WIKI_HISTORY=1)', () => {
     expect(rewritten?.about).toBeUndefined();
   });
 
+  it('a correct under another title keeps the tags, aliases, category, confidence and sources it leaves out, and undo gives them back', () => {
+    seed('auth.md', 'Auth', 'old text', {
+      tags: ['ops'], category: 'decision', aliases: ['Login'], sources: ['session-1'], confidence: 'high',
+    });
+    const kept = { tags: ['ops'], category: 'decision', aliases: ['Login'], sources: ['session-1'], confidence: 'high' };
+    runWikiLifecycle(tempDir, {
+      action: 'correct', page: 'auth.md', title: 'Auth v2', content: 'new text', expectedRevision: 1, requestId: 'req-correct-fields', reason: 'fixed the flow',
+    });
+    expect(readPage(tempDir, 'auth-v2.md')?.frontmatter).toMatchObject(kept);
+
+    runWikiLifecycle(tempDir, { action: 'undo', target: 'req-correct-fields', requestId: 'req-undo-fields', reason: 'wrong text' });
+    expect(readPage(tempDir, 'auth.md')?.frontmatter).toMatchObject(kept);
+    expect(readPage(tempDir, 'auth.md')?.frontmatter.lifecycle).toBeUndefined();
+  });
+
+  it('a correct under another title with an empty tag and alias list clears them and keeps the other fields', () => {
+    seed('auth.md', 'Auth', 'old text', { tags: ['ops'], category: 'decision', aliases: ['Login'], confidence: 'high' });
+    runWikiLifecycle(tempDir, {
+      action: 'correct', page: 'auth.md', title: 'Auth v2', content: 'new text', tags: [], aliases: [], expectedRevision: 1, requestId: 'req-correct-cleared', reason: 'fixed the flow',
+    });
+
+    const replacement = readPage(tempDir, 'auth-v2.md')?.frontmatter;
+    expect(replacement?.tags).toEqual([]);
+    expect(replacement?.aliases).toBeUndefined();
+    expect(replacement).toMatchObject({ category: 'decision', confidence: 'high' });
+  });
+
+  it('a page whose lifecycle this version does not know is not active: a correct and an edit of it are refused, and nothing is written', () => {
+    seed('auth.md', 'Auth', 'old text');
+    const file = wikiPath('auth.md');
+    fs.writeFileSync(file, fs.readFileSync(file, 'utf-8').replace('\n---\n', '\nlifecycle: parked\n---\n'));
+    const before = sha256Hex(fs.readFileSync(file));
+
+    expect(() => runWikiLifecycle(tempDir, {
+      action: 'correct', page: 'auth.md', title: 'Auth v2', content: 'new text', expectedRevision: 1, requestId: 'req-correct-parked', reason: 'fixed',
+    })).toThrow(/not active/);
+    expect(() => runWikiLifecycle(tempDir, {
+      action: 'edit', page: 'auth.md', content: 'edited text', expectedRevision: 1, requestId: 'req-edit-parked', reason: 'typo',
+    })).toThrow(/not active/);
+
+    expect(sha256Hex(fs.readFileSync(file))).toBe(before);
+    expect(fs.existsSync(wikiPath('auth-v2.md'))).toBe(false);
+    expect(fs.existsSync(wikiPath('.receipts/req-correct-parked.json'))).toBe(false);
+  });
+
   it('correct keeps a scalar about as the raw line it was written as', () => {
     seed('auth.md', 'Auth', 'old text');
     const text = fs.readFileSync(wikiPath('auth.md'), 'utf-8');
@@ -2413,6 +2474,26 @@ describe('wiki lifecycle operations (OMC_WIKI_HISTORY=1)', () => {
       });
     });
 
+    it('an edit that gives only content keeps the tags, category, aliases, sources and confidence it leaves out, and an empty list clears tags and aliases', () => {
+      seed('decision.md', 'Cache TTL', 'Use 30 seconds.', {
+        tags: ['ops'], category: 'decision', aliases: ['TTL'], sources: ['session-1'], confidence: 'high',
+      });
+      const kept = { tags: ['ops'], category: 'decision', aliases: ['TTL'], sources: ['session-1'], confidence: 'high' };
+      runWikiLifecycle(tempDir, {
+        action: 'edit', page: 'decision.md', content: 'Use 60 seconds.', expectedRevision: 1, requestId: 'req-edit-keeps', reason: 'typo',
+      });
+      expect(readPage(tempDir, 'decision.md')?.frontmatter).toMatchObject(kept);
+
+      runWikiLifecycle(tempDir, {
+        action: 'edit', page: 'decision.md', content: 'Use 90 seconds.', tags: [], aliases: [], expectedRevision: 2, requestId: 'req-edit-clears', reason: 'new list',
+      });
+      expect(readPage(tempDir, 'decision.md')?.frontmatter).toMatchObject({ tags: [], category: 'decision', sources: ['session-1'], confidence: 'high' });
+      expect(readPage(tempDir, 'decision.md')?.frontmatter.aliases).toBeUndefined();
+
+      runWikiLifecycle(tempDir, { action: 'undo', target: 'req-edit-clears', requestId: 'req-undo-clears', reason: 'cleared by mistake' });
+      expect(readPage(tempDir, 'decision.md')?.frontmatter).toMatchObject(kept);
+    });
+
     it('an edit given tags, category, aliases, about, sources and confidence writes them', () => {
       seed('decision.md', 'Cache TTL', 'Use 30 seconds.', { category: 'decision', aliases: ['TTL'], about: ['cache'] });
 
@@ -2619,6 +2700,34 @@ describe('wiki lifecycle operations (OMC_WIKI_HISTORY=1)', () => {
         runWikiLifecycle(tempDir, { action: 'merge', page: 'c.md', other: 'b.md', requestId: 'req-merge-bc', reason: 'duplicate' });
 
         expect(readPage(tempDir, 'c.md')?.frontmatter.merged_from).toEqual(['a.md', 'b.md']);
+      } finally {
+        if (previousMemory === undefined) delete process.env.OMC_MEMORY;
+        else process.env.OMC_MEMORY = previousMemory;
+      }
+    });
+
+    it('under OMC_MEMORY=1 each merge of a chain keeps the merged_from of the page it takes in, and undo of the last merge gives back the level below', () => {
+      const home = path.join(tempDir, 'home');
+      fs.mkdirSync(home);
+      process.env.HOME = home;
+      process.env.USERPROFILE = home;
+      const previousMemory = process.env.OMC_MEMORY;
+      process.env.OMC_MEMORY = '1';
+      try {
+        seed('a.md', 'Alpha', 'One.');
+        seed('b.md', 'Beta', 'Two.');
+        seed('c.md', 'Gamma', 'Three.');
+        runWikiLifecycle(tempDir, { action: 'merge', page: 'b.md', other: 'a.md', requestId: 'req-merge-ab-chain', reason: 'duplicate' });
+        expect(readPage(tempDir, 'b.md')?.frontmatter.merged_from).toEqual(['a.md']);
+
+        runWikiLifecycle(tempDir, { action: 'merge', page: 'c.md', other: 'b.md', requestId: 'req-merge-bc-chain', reason: 'duplicate' });
+        expect(readPage(tempDir, 'c.md')?.frontmatter.merged_from).toEqual(['a.md', 'b.md']);
+        expect(fs.existsSync(wikiPath('b.md'))).toBe(false);
+
+        runWikiLifecycle(tempDir, { action: 'undo', target: 'req-merge-bc-chain', requestId: 'req-undo-bc-chain', reason: 'merged by mistake' });
+        expect(readPage(tempDir, 'c.md')?.frontmatter.merged_from).toBeUndefined();
+        expect(readPage(tempDir, 'b.md')?.frontmatter.merged_from).toEqual(['a.md']);
+        expect(fs.existsSync(wikiPath('b.md'))).toBe(true);
       } finally {
         if (previousMemory === undefined) delete process.env.OMC_MEMORY;
         else process.env.OMC_MEMORY = previousMemory;

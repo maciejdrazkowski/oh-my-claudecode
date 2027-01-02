@@ -16,6 +16,7 @@ import { type Claim, readClaim, writeClaimUnsafe } from '../../../hooks/wiki/cla
 import { getOmcRoot } from '../../../lib/worktree-paths.js';
 import { elementsOf, KIND_DIR, parseDocument, refreshBundleIndex, renderConcept, rootIndexData, sha256, writeBundleDir } from '../bundle.js';
 import { importMemoryBundle } from '../import.js';
+import { MEMORY_STORES, type MemoryStore } from '../../memory/stores.js';
 import { lintBundle } from '../lint.js';
 import { readBundleDir } from '../index.js';
 import { note, tempDir, writeProjectMemory, writeText } from './test-helpers.js';
@@ -1847,5 +1848,81 @@ describe('omc memory bundle root index with team keys', () => {
     expect(rootIndexData(files)?.bundle_id).toBe('bundle-keys');
     expect(rootIndexData(files)).not.toHaveProperty('team_keys');
     expect(files.get('index.md')).not.toContain(KEY);
+  });
+});
+
+describe('the sync scope of the memory bundle and the register of stores', () => {
+  /** The register store that each kind of project bundle element is read from. */
+  const STORES_OF_KIND: Record<string, readonly string[]> = {
+    note: ['project-memory'],
+    directive: ['project-memory'],
+    wiki: ['wiki'],
+    claim: ['wiki-claims'],
+    skill: ['skills'],
+    notepad: ['notepad'],
+    observation: ['observations', 'events-session-summaries'],
+    summary: ['events-session-summaries'],
+  };
+  /** The global library travels in its own bundle, under its own consent, so it is not a kind of the project bundle. */
+  const GLOBAL_LIBRARY = 'global-library';
+  const SYNCED_STORES: ReadonlySet<string> = new Set([...Object.values(STORES_OF_KIND).flat(), GLOBAL_LIBRARY]);
+
+  /** What the check finds wrong: a store without a sync answer, a sync answer that the bundle does not match, or a synced store missing. */
+  function syncProblemsOf(stores: readonly MemoryStore[]): string[] {
+    const problems: string[] = [];
+    for (const store of stores) {
+      if (store.sync === undefined) {
+        problems.push(`${store.id}: no sync answer`);
+      } else if ((store.sync.kind === 'yes' || store.sync.kind === 'ask') !== SYNCED_STORES.has(store.id)) {
+        problems.push(`${store.id}: sync answer ${store.sync.kind} does not match the bundle`);
+      }
+    }
+    for (const id of SYNCED_STORES) {
+      if (!stores.some((store) => store.id === id)) problems.push(`${id}: missing from the register`);
+    }
+    return problems;
+  }
+
+  /** A copy of the notepad entry of the register under another id and sync answer. */
+  function addedStore(id: string, sync: MemoryStore['sync'] | undefined): MemoryStore {
+    const template = MEMORY_STORES.find((store) => store.id === 'notepad');
+    if (template === undefined) throw new Error('no notepad store in the register');
+    return { ...template, id, sync } as MemoryStore;
+  }
+
+  it('gives every store of the register a sync answer that matches what the bundle carries', () => {
+    expect(syncProblemsOf(MEMORY_STORES)).toEqual([]);
+  });
+
+  it('stops the check when a store is added to the register without a sync answer', () => {
+    expect(syncProblemsOf([...MEMORY_STORES, addedStore('new-store', undefined)])).toEqual(['new-store: no sync answer']);
+  });
+
+  it('stops the check when a store is added with a sync answer the bundle does not carry', () => {
+    expect(syncProblemsOf([...MEMORY_STORES, addedStore('new-store', { kind: 'yes' })])).toEqual([
+      'new-store: sync answer yes does not match the bundle',
+    ]);
+  });
+
+  it('stops the check when a synced store leaves the register', () => {
+    expect(syncProblemsOf(MEMORY_STORES.filter((store) => store.id !== 'skills'))).toEqual(['skills: missing from the register']);
+  });
+
+  it('carries elements of the kinds whose register stores are synced, and every kind a project holds', async () => {
+    const src = realpathSync.native(tempDir('omc-bundle-register-'));
+    await fixtureProject(src);
+    writeText(join(src, '.omc', 'notepad.md'), 'notes for the session\n');
+
+    const files = await buildMemoryBundle({ projectRoot: src, bundleId: 'register' });
+    const kinds = [...new Set(elementsOf(files).map((element) => element.kind))].sort();
+    expect(kinds).toEqual(['directive', 'note', 'notepad', 'skill', 'wiki']);
+
+    for (const kind of kinds) {
+      const ids = STORES_OF_KIND[kind];
+      expect(ids, kind).toBeDefined();
+      for (const id of ids ?? []) {
+        expect(MEMORY_STORES.find((store) => store.id === id)?.sync.kind, `${kind} -> ${id}`).toMatch(/^(yes|ask)$/);
+      }
+    }
   });
 });

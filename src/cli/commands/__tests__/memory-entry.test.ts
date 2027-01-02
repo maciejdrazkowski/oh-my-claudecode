@@ -1039,6 +1039,19 @@ describe('library entries from the home directory', () => {
     expect(existsSync(join(home, '.omc'))).toBe(false);
   });
 
+  it('approve --global from the home directory shows the text, and approves nothing outside a terminal without --yes', async () => {
+    const home = join(base, 'home');
+    mkdirSync(home, { recursive: true });
+    const id = createEntry(globalWikiOf(home), { title: 'Port rule', body: 'Home keeps port 7070.' }).id;
+
+    expect(await memoryEntryApproveCommand(id, { global: true, project: home }, outsideTerminal)).toBe(2);
+
+    expect(logs.join('\n')).toContain('Home keeps port 7070.');
+    expect(errors.join('\n')).toContain('run again with --yes');
+    expect(isGlobalApproved(id, readEntry(globalWikiOf(home), id)?.sha256 ?? '')).toBe(false);
+    expect(existsSync(join(home, '.omc'))).toBe(false);
+  });
+
   it('project commands still refuse the home directory, and create no .omc there', async () => {
     const home = join(base, 'home');
     mkdirSync(home, { recursive: true });

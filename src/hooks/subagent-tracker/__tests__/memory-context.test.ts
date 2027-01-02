@@ -10,7 +10,7 @@ import { saveProjectMemory } from '../../project-memory/storage.js';
 import { writePage } from '../../wiki/storage.js';
 import type { WikiPage, WikiPageFrontmatter } from '../../wiki/types.js';
 import { startReadingOf } from '../../memory-recall/candidates.js';
-import { flushPendingWrites, handleSubagentStart, type SubagentStartInput } from '../index.js';
+import { flushPendingWrites, handleSubagentStart, readDiskState, type SubagentStartInput } from '../index.js';
 // The memory module loads on the first start; importing it here keeps that load out of the start's time budget.
 import { taskDecisionsText, taskMemoryText, TASK_MEMORY_BUDGET_MS } from '../../memory-context/index.js';
 
@@ -99,12 +99,17 @@ async function saveRule(dir: string, directive: string): Promise<void> {
   } as never);
 }
 
+/** Writes a page with the given title and summary in `dir`, and approves it as memory_save does. */
+function approvedPageIn(dir: string, filename: string, title: string, summary: string): void {
+  writePage(dir, pageOf(filename, title, `${title} notes in full.`, { recall_summary: summary }));
+  const entry = readEntry(dir, filename);
+  if (entry === null) throw new Error(`no entry ${filename}`);
+  approveEntry(dir, filename, entry.sha256);
+}
+
 /** Writes a page about deploys with the given summary in `dir`, and approves it as memory_save does. */
 function approvedDeployIn(dir: string, summary: string): void {
-  writePage(dir, pageOf('deploy.md', 'Deploy', 'Deploy notes in full.', { recall_summary: summary }));
-  const entry = readEntry(dir, 'deploy.md');
-  if (entry === null) throw new Error('no entry deploy.md');
-  approveEntry(dir, 'deploy.md', entry.sha256);
+  approvedPageIn(dir, 'deploy.md', 'Deploy', summary);
 }
 
 function startOf(agentId: string, prompt?: string): SubagentStartInput {
@@ -279,5 +284,31 @@ describe('two subagents that start at the same time', () => {
     } finally {
       await fsp.rm(other, { recursive: true, force: true });
     }
+  });
+
+  it('three subagents of one project, started together, each get the rules, are all recorded, and each task gets its own decisions', async () => {
+    await saveRule(root, 'Use tabs');
+    approvedDeployIn(root, 'Deploy only on Thursday');
+    approvedPageIn(root, 'release.md', 'Release', 'Changelog entries are written by hand');
+    const ids = ['agent-deploy', 'agent-changelog', 'agent-lint'];
+    const tasks = ['Plan the deploy for Friday', 'Write the changelog entry', 'Fix the lint warnings'];
+
+    const outputs = await Promise.all(ids.map((id, index) => handleSubagentStart(startOf(id, tasks[index]))));
+    outputs.forEach((output, index) => {
+      const context = output.hookSpecificOutput?.additionalContext ?? '';
+      expect(context).toContain('Use tabs');
+      expect(context).toContain(ids[index]);
+      for (const other of ids.filter(id => id !== ids[index])) expect(context).not.toContain(other);
+    });
+
+    flushPendingWrites();
+    expect(readDiskState(root, 'session-subagent-memory').agents.map(agent => agent.agent_id).sort()).toEqual([...ids].sort());
+
+    const [deploy, changelog, lint] = await Promise.all(tasks.map(task => taskDecisionsText({ cwd: root, task })));
+    expect(deploy).toContain('Deploy only on Thursday');
+    expect(deploy).not.toContain('Changelog');
+    expect(changelog).toContain('Changelog entries are written by hand');
+    expect(changelog).not.toContain('Thursday');
+    expect(lint).toBeNull();
   });
 });

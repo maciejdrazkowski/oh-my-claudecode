@@ -699,6 +699,56 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(context).not.toContain("[MEMORY CONTEXT]");
   });
 
+  it("gives the same start text with the switch unset, whether or not the project holds approved and waiting pages", () => {
+    mkdirSync(join(project, ".omc"), { recursive: true });
+    writeFileSync(join(project, ".omc", "notepad.md"), "## Priority Context\n\n- UNSET-PRIORITY-MARK\n\n## Working Memory\n");
+    // A warm-up start comes first, so the per-session state of the first start is not part of the comparison.
+    runHook(PLUGIN_SCRIPT, project, home, {});
+    const before = runHook(PLUGIN_SCRIPT, project, home, {});
+    writeApprovedPage("deploy.md", "Deploy", "UNSET-PAGE-MARK Deploy ships on Thursday");
+    writeWaitingPage("UNSET-WAITING-TITLE-MARK");
+    const after = runHook(PLUGIN_SCRIPT, project, home, {});
+    expect(after).toBe(before);
+    expect(after).toContain("UNSET-PRIORITY-MARK");
+    expect(after).not.toContain("UNSET-PAGE-MARK");
+    expect(after).not.toContain("UNSET-WAITING-TITLE-MARK");
+    expect(after).not.toContain("[MEMORY CONTEXT]");
+  }, 30_000);
+
+  it("shows the plan, the notepad, the rules, an approved page and the waiting count in one start", async () => {
+    writeMemoryNotepad("- keep ALL-PRIORITY-MARK");
+    writeBranchPlan();
+    await seedDirective("ALL-RULE-MARK");
+    writeApprovedPage("deploy.md", "Deploy", "ALL-PAGE-MARK Deploy ships on Thursday");
+    writeWaitingPage("ALL-WAITING-TITLE-MARK");
+    const context = runHook(PLUGIN_SCRIPT, project, home, { OMC_MEMORY: "1" });
+    expect(context).toContain("[NOTEPAD - Priority Context]");
+    expect(context).toContain("ALL-PRIORITY-MARK");
+    expect(context).toContain("PLAN-TAIL-MARK");
+    expect(context).toContain("[MEMORY RULES]");
+    expect(context).toContain("ALL-RULE-MARK");
+    expect(context).toContain("(wiki:deploy)");
+    expect(context).toContain("ALL-PAGE-MARK");
+    expect(context).toContain("1 item waits for approval");
+    expect(context).not.toContain("ALL-WAITING-TITLE-MARK");
+  }, 30_000);
+
+  it("keeps the checkpoint restore and the notepad beside the rules, an approved page and the waiting count after a compaction", async () => {
+    writeMemoryNotepad("- keep COMPACT-PRIORITY-MARK");
+    writeCheckpoint("checkpoint-all-add-ons", SESSION_ID);
+    await seedDirective("COMPACT-RULE-MARK");
+    writeApprovedPage("deploy.md", "Deploy", "COMPACT-PAGE-MARK Deploy ships on Thursday");
+    writeWaitingPage("COMPACT-WAITING-TITLE-MARK");
+    const context = runHook(PLUGIN_SCRIPT, project, home, { OMC_MEMORY: "1" }, "compact");
+    expect(context).toContain("[PRECOMPACT CHECKPOINT RESTORED]");
+    expect(context).toContain("[NOTEPAD - Priority Context]");
+    expect(context).toContain("COMPACT-PRIORITY-MARK");
+    expect(context).toContain("COMPACT-RULE-MARK");
+    expect(context).toContain("COMPACT-PAGE-MARK");
+    expect(context).toContain("1 item waits for approval");
+    expect(context).not.toContain("COMPACT-WAITING-TITLE-MARK");
+  }, 30_000);
+
   it("counts a page as shown only when the output carries its line", () => {
     writeApprovedPage("deploy.md", "Deploy", "Deploy ships on Thursday");
     const memoryRoot = resolvedMemoryRoot();

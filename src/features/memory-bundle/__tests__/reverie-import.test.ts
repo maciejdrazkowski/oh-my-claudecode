@@ -1760,6 +1760,62 @@ describe('links of the database', () => {
     expect(holds + Object.values(notLinked).reduce((sum, count) => sum + count, 0)).toBe(report.links.source);
   });
 
+  it('a fact links to its episode by a legacy link and an entry to its entity by an edge, and a repeat writes no second link', async () => {
+    const episode: ReverieEpisode = {
+      id: 'e1',
+      key: stableKey('episode', 'e1', CREATED_A1),
+      situation: 'Deploy failed',
+      action: 'Rolled back',
+      outcome: null,
+      preemptive: null,
+      contentHash: 'hash-e1',
+      createdAt: CREATED_A1,
+      accessedAt: null,
+      tags: [],
+    };
+    const entity: ReverieEntity = { id: 'n1', name: 'Wojtek', entityType: 'person', createdAt: CREATED_A1 };
+    const source: ReverieSnapshot = {
+      ...snapshot([a1(), a2()]),
+      episodes: [episode],
+      entities: [entity],
+      edges: [edge('a1', 'n1', 'refers_to')],
+      legacyLinks: [{ factId: 'a2', episodeId: 'e1', linkType: 'evidence' }],
+    };
+
+    const report = await run(source, { apply: true, verify: true });
+
+    expect(relationsOf('a1')).toEqual([{ rel: 'REFERS_TO', to: pageById('n1').filename, source: 'reverie', evidence: '' }]);
+    expect(relationsOf('a2')).toEqual([{ rel: 'EVIDENCE', to: pageById('e1').filename, source: 'reverie', evidence: '' }]);
+    expect(relationsOf('e1')).toEqual([]);
+    expect(relationsOf('n1')).toEqual([]);
+    expect(report.links).toEqual({
+      source: 2,
+      linked: 2,
+      created: 2,
+      removed: 0,
+      notLinked: { missingEnd: 0, selfLink: 0, unknownKind: 0, notSynced: 0, duplicate: 0, failed: 0 },
+    });
+    expect(report.verifyDiffs).toEqual([]);
+    await expectRepeatChangesNothing(source);
+  });
+
+  it('a link to an entity that has no creation time is counted as a missing end, and no page is written for the entity', async () => {
+    const entity: ReverieEntity = { id: 'n2', name: 'Nobody', entityType: 'person', createdAt: null };
+    const source: ReverieSnapshot = {
+      ...snapshot([a1()]),
+      entities: [entity],
+      edges: [edge('a1', 'n2', 'refers_to')],
+    };
+
+    const report = await run(source, { apply: true });
+
+    expect(report.written).toBe(1);
+    expect(readAllPages(libraryRoot()).map((page) => page.frontmatter.imported_from?.id)).toEqual(['a1']);
+    expect(relationsOf('a1')).toEqual([]);
+    expect(report.failures).toEqual([]);
+    expect(report.links).toMatchObject({ source: 1, linked: 0, notLinked: { missingEnd: 1 } });
+  });
+
   it('a link whose end was changed by hand is not written, and is counted as not in sync', async () => {
     await run(linked([]), { apply: true });
     const path = join(getWikiDir(libraryRoot()), pageById('a2').filename);

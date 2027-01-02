@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import { secretsDir, setSecret } from '../../../../scripts/lib/secret-store.mjs';
+import { isOffRecordEgress, setOffRecord } from '../../../../scripts/lib/off-record-gate.mjs';
 import { deletePage, getWikiDir, serializePage, writePage } from '../../wiki/storage.js';
 import { getOmcRoot } from '../../../lib/worktree-paths.js';
 import { findMemoryDoc, globalWikiDir, refreshIndex, searchMemoryWiki } from '../../wiki/memory-index.js';
@@ -1082,6 +1083,17 @@ describe('a page whose mirrored file is missing under OMC_MEMORY=1', () => {
     expect(vi.mocked(mirrorPresence)).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the page in the prompt recall when the state of its mirrored file is unknown', async () => {
+    mirroredPage('rule');
+    vi.mocked(mirrorPresence).mockImplementationOnce(() => ({ state: 'unknown', reason: 'cannot read the file (EACCES)' }));
+
+    const result = await runRecall({
+      root, cwd: root, utilityRoot: root, sessionId: SESSION, prompt: TASK, env: { OMC_MEMORY: '1' }, now: Date.now(),
+    });
+    expect(result.context).toContain('wiki:rule');
+    expect(result.context).toContain(SUMMARY);
+  });
+
   it('reads no file for a page that mirrors none, on the prompt recall or on a session start', async () => {
     writePage(root, wikiPage('plain.md', 'Refund plain', 'Refund notes in full.', { recall: true, recall_summary: SUMMARY, created: OLD }));
     approveAsSaved('plain.md');
@@ -1192,6 +1204,30 @@ describe('prompt hook in a directory in no project', () => {
     approveGlobalEntry('rule.md', libraryDigest('rule.md'));
     expect(await homePrompt(`${SESSION}-plain`)).toContain(APPROVED);
     expect(await homePrompt(`${SESSION}-off-record`, `omc: no-recall\n${RULE_PROMPT}`)).toBeNull();
+  });
+
+  it('marks a home prompt of an off-record session for the egress gate, and clears the mark on record again', async () => {
+    writeLibrary('rule.md', 'Schedule rule', APPROVED);
+    approveGlobalEntry('rule.md', libraryDigest('rule.md'));
+    const env = { OMC_OFF_RECORD: '1', OMC_JEV_LOG_DIR: path.join(home, 'jev') };
+    expect(await homePrompt(`${SESSION}-on-record`)).toContain(APPROVED);
+
+    setOffRecord({ sessionId: SESSION, offRecord: true }, env);
+    expect(isOffRecordEgress({ sessionId: SESSION, prompt: RULE_PROMPT }, env)).toBe(true);
+
+    setOffRecord({ sessionId: SESSION, offRecord: false }, env);
+    expect(isOffRecordEgress({ sessionId: SESSION, prompt: RULE_PROMPT }, env)).toBe(false);
+  });
+
+  it('injects nothing into a home prompt that runs past its deadline, and injects the entry on the next prompt', async () => {
+    writeLibrary('rule.md', 'Schedule rule', APPROVED);
+    approveGlobalEntry('rule.md', libraryDigest('rule.md'));
+
+    const late = await runRecall({
+      root: null, cwd: home, utilityRoot: null, sessionId: SESSION, prompt: RULE_PROMPT, now: Date.now(), deadline: Date.now() - 1,
+    });
+    expect(late.context).toBeNull();
+    expect(await homePrompt(SESSION)).toContain(APPROVED);
   });
 
   it('keeps a project prompt as it was, and writes no library state for it', async () => {

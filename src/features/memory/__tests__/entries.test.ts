@@ -61,7 +61,7 @@ let savedHistory: string | undefined;
 let savedGuard: string | undefined;
 
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), 'entries-')));
+  base = realpathSync.native(mkdtempSync(join(tmpdir(), 'entries-')));
   savedHome = process.env.HOME;
   savedUserProfile = process.env.USERPROFILE;
   savedStateDir = process.env.OMC_STATE_DIR;
@@ -427,6 +427,64 @@ describe('memory entries', () => {
     expect(text).toContain('Second text.');
     expect(text).not.toContain('about:');
     expect(text).toContain('custom:\n  - name: Alias');
+  });
+
+  it('a replacement under another title keeps the tags, aliases, category, confidence and sources it leaves out, and undo gives them back', () => {
+    const dir = project('other-title-fields');
+    const old = createEntry(dir, {
+      title: 'Keep all',
+      body: 'first',
+      tags: ['ops'],
+      category: 'reference',
+      aliases: ['Kept name'],
+      sources: ['session-1'],
+      confidence: 'high',
+      decidedOn: '2026-06-01',
+    });
+    expect(readEntry(dir, old.id)).toMatchObject({
+      tags: ['ops'], category: 'reference', aliases: ['Kept name'], sources: ['session-1'], confidence: 'high',
+    });
+
+    const next = replaceEntry(dir, old.id, { title: 'Keep all v2', body: 'second', decidedOn: '2027-01-10' },
+      optionsFor(readEntry(dir, old.id)!, 'req-other-fields'));
+    expect(readEntry(dir, next.id)).toMatchObject({
+      content: expect.stringContaining('second'),
+      tags: ['ops'],
+      category: 'reference',
+      aliases: ['Kept name'],
+      sources: ['session-1'],
+      confidence: 'high',
+    });
+
+    runWikiLifecycle(dir, { action: 'undo', target: 'req-other-fields', requestId: 'req-undo-other-fields', reason: 'wrong text' });
+    expect(readEntry(dir, old.id)).toMatchObject({
+      lifecycle: 'active',
+      tags: ['ops'],
+      category: 'reference',
+      aliases: ['Kept name'],
+      sources: ['session-1'],
+      confidence: 'high',
+    });
+  });
+
+  it('a replacement under the same title keeps the aliases, sources and confidence it leaves out, and an empty aliases list clears the aliases', () => {
+    const dir = project('same-title-other-fields');
+    const old = createEntry(dir, {
+      title: 'Keep more', body: 'first', aliases: ['More name'], sources: ['session-1'], confidence: 'high', decidedOn: '2026-06-01',
+    });
+    const kept = replaceEntry(dir, old.id, { title: 'Keep more', body: 'second', decidedOn: '2027-01-10' },
+      optionsFor(readEntry(dir, old.id)!, 'req-same-other'));
+    expect(kept.id).toBe(old.id);
+    expect(readEntry(dir, kept.id)).toMatchObject({
+      content: expect.stringContaining('second'), aliases: ['More name'], sources: ['session-1'], confidence: 'high',
+    });
+
+    replaceEntry(dir, kept.id, { title: 'Keep more', body: 'third', aliases: [], decidedOn: '2027-01-11' },
+      optionsFor(readEntry(dir, kept.id)!, 'req-same-clear'));
+    expect(readEntry(dir, kept.id)).toMatchObject({ aliases: [], sources: ['session-1'], confidence: 'high' });
+
+    runWikiLifecycle(dir, { action: 'undo', target: 'req-same-clear', requestId: 'req-undo-same-clear', reason: 'cleared by mistake' });
+    expect(readEntry(dir, kept.id)).toMatchObject({ aliases: ['More name'], content: expect.stringContaining('second') });
   });
 
   it('undo reverts both entries of a replacement', () => {
