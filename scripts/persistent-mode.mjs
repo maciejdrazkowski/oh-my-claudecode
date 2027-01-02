@@ -1293,16 +1293,19 @@ function refreshTeamWaitHeartbeats(directory, omcRoot, stateDir, globalStateDir,
   try {
     const autopilot = readStateFileWithSession(stateDir, globalStateDir, "autopilot-state.json", sessionId);
     if (isSessionCancelInProgress(stateDir, sessionId, autopilot.path, { directory, isGlobal: autopilot.isGlobal, hasValidSessionId }).active) return;
+    // Each entry: the workflow ledger slot of the mode, and whether a state of that file is live. A paused autopilot is not live.
     const liveChecks = {
-      "ralph-state.json": () => true,
-      "autopilot-state.json": () => true,
-      "ultragoal-state.json": (state) => !isUltragoalTerminalState(state, omcRoot),
-      "team-state.json": (state) => normalizeTeamPhase(state) !== null,
-      "omc-teams-state.json": (state) => normalizeTeamPhase(state) !== null,
+      "ralph-state.json": ["ralph", () => true],
+      "autopilot-state.json": ["autopilot", (state) => !isAutopilotPaused(state)],
+      "ultragoal-state.json": ["ultragoal", (state) => !isUltragoalTerminalState(state, omcRoot)],
+      "team-state.json": ["team", (state) => normalizeTeamPhase(state) !== null],
+      "omc-teams-state.json": ["omc-teams", (state) => normalizeTeamPhase(state) !== null],
     };
-    for (const [file, isLive] of Object.entries(liveChecks)) {
+    for (const [file, [mode, isLive]] of Object.entries(liveChecks)) {
       const { state, path, isGlobal } = readStateFileWithSession(stateDir, globalStateDir, file, sessionId);
       if (state?.active !== true || isStaleState(state) || !isLive(state)) continue;
+      // A tombstoned slot is a finished mode whose state file is left behind; it is not kept alive.
+      if (isWorkflowSlotTombstonedForMode(stateDir, mode, sessionId)) continue;
       if (!isStateForCurrentProject(state, directory, isGlobal)) continue;
       const sessionMatches = hasValidSessionId ? state.session_id === sessionId : !state.session_id || state.session_id === sessionId;
       if (sessionMatches) stampAutoresearchHeartbeat(path, state);
@@ -1496,6 +1499,7 @@ function isRalphReleasedWithPausedAutopilot(stateDir, sessionId, autopilotState,
     : join(stateDir, "skill-active-state.json");
   const slot = readJsonFile(ledgerPath)?.active_skills?.ralph;
   if (!slot || typeof slot !== "object" || slot.completed_at) return false;
+  // A live Ralph slot is a child of the autopilot unless the ledger names another parent.
   const parent = typeof slot.parent_skill === "string"
     ? slot.parent_skill.toLowerCase().replace(/^oh-my-claudecode:/, "")
     : "autopilot";
@@ -2522,13 +2526,22 @@ async function main() {
     // CRITICAL: Never block context-limit stops.
     // Blocking these causes a deadlock where Claude Code cannot compact.
     // See: https://github.com/Yeachan-Heo/oh-my-claudecode/issues/213
+    // A context-limit or critical-context release returns before the owned-work branch below, so it refreshes the live waits'
+    // heartbeats first, on the same condition as that branch.
+    const refreshBeforeContextRelease = async () => {
+      if (!hasPendingOwnedAsyncWork(stateDir, sessionId, subagentTrackingPath, data) && !waitsOnTeam(data)) return;
+      await refreshAutoresearchHeartbeat(directory, stateSessionId);
+      if (waitsOnTeam(data)) refreshTeamWaitHeartbeats(directory, omcRoot, stateDir, globalStateDir, sessionId, hasValidSessionId);
+    };
     if (isContextLimitStop(data)) {
+      await refreshBeforeContextRelease();
       emit({ continue: true, suppressOutput: true });
       return;
     }
 
     const criticalTranscriptPath = data.transcript_path || data.transcriptPath || "";
     if (estimateContextPercent(criticalTranscriptPath) >= CRITICAL_CONTEXT_STOP_PERCENT) {
+      await refreshBeforeContextRelease();
       emit({ continue: true, suppressOutput: true });
       return;
     }

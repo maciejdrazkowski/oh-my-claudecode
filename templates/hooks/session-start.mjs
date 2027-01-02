@@ -10,7 +10,7 @@ import { atomicWriteFileSync } from './lib/atomic-write.mjs';
 import { stripJsoncComments } from './lib/agent-model-config.mjs';
 import { ensureGithubAccountEnv } from './lib/github-account.mjs';
 
-import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, renameSync, unlinkSync, rmSync, statSync, lstatSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync, unlinkSync, rmSync, statSync, lstatSync } from 'fs';
 import { join, dirname, normalize, relative, resolve, sep } from 'path';
 import { homedir } from 'os';
 import { createRequire } from 'node:module';
@@ -605,9 +605,11 @@ function readUpdateCheckCache() {
 // Merge into the existing cache so unrelated fields (e.g. the Claude Code
 // version tracked below) survive an OMC-only refresh. Refresh children from
 // concurrent sessions share this file, so serialize the read/modify/write and
-// publish a complete JSON document with a same-directory rename.
+// publish a complete JSON document with atomicWriteFileSync.
 function mergeUpdateCheckCache(fields) {
   const cachePath = getUpdateCheckCachePath();
+  // A link on the way to the cache is never written through: the refresh is skipped.
+  if (pathHasSymbolicLink(configDir, cachePath)) return;
   const cacheDir = dirname(cachePath);
   const lockPath = `${cachePath}.lock`;
   const deadline = Date.now() + 1000;
@@ -630,15 +632,14 @@ function mergeUpdateCheckCache(fields) {
     }
     if (!locked) return;
 
-    const temporaryPath = `${cachePath}.${process.pid}.${Date.now()}.tmp`;
-    writeFileSync(temporaryPath, JSON.stringify({ ...readUpdateCheckCache(), ...fields }), 'utf-8');
+    const content = JSON.stringify({ ...readUpdateCheckCache(), ...fields });
     try {
-      renameSync(temporaryPath, cachePath);
+      atomicWriteFileSync(cachePath, content);
     } catch {
       // Windows cannot replace an existing file with rename. The lock keeps
       // other writers out; readers already tolerate a missing cache briefly.
       try { unlinkSync(cachePath); } catch {}
-      renameSync(temporaryPath, cachePath);
+      atomicWriteFileSync(cachePath, content);
     }
   } catch {
     // Cache refresh is best-effort and must never affect session startup.

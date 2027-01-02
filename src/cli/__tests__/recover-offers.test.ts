@@ -25,10 +25,11 @@ import type { ProcessLookup } from '../../features/session-recovery/scan.js';
 import { recordSessionForRecovery } from '../../../scripts/lib/session-recover.mjs';
 import { type Fixture, BOOT, GONE, calls, captured, fixture, roots, savedEnv, sessionRow, startedSessions, useFake } from './recover-offers-fixture.js';
 
-// Lets one test make the existence probe of offers.json fail, as existsSync() does on a transient I/O error, or make its read fail.
+// Lets one test make the existence probe of offers.json fail, as existsSync() does on a transient I/O error, or make its read or write fail.
 const fsControl = vi.hoisted(() => ({
   offersExistsFault: false,
   offersReadFault: null as (Error & { code?: string }) | null,
+  offersWriteFault: null as (Error & { code?: string }) | null,
 }));
 vi.mock('node:fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs')>();
@@ -44,6 +45,16 @@ vi.mock('node:fs', async (importOriginal) => {
     }) as typeof actual.readFileSync,
   };
 });
+vi.mock('../../lib/atomic-write.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../lib/atomic-write.js')>();
+  return {
+    ...actual,
+    atomicWriteFileSync: ((...args: Parameters<typeof actual.atomicWriteFileSync>) => {
+      if (fsControl.offersWriteFault && String(args[0]).endsWith('offers.json')) throw fsControl.offersWriteFault;
+      return actual.atomicWriteFileSync(...args);
+    }) as typeof actual.atomicWriteFileSync,
+  };
+});
 
 afterAll(() => {
   for (const root of roots) rmSync(root, { recursive: true, force: true });
@@ -56,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   fsControl.offersExistsFault = false;
   fsControl.offersReadFault = null;
+  fsControl.offersWriteFault = null;
   process.env.PATH = savedEnv.PATH;
   process.env.OMC_FAKE_LOG = savedEnv.OMC_FAKE_LOG;
   process.env.OMC_RECOVER = savedEnv.OMC_RECOVER;
@@ -201,12 +213,12 @@ describe('omc recover offers', () => {
     expect(await recoverResumeCommand(['abc'], settings, captured().out)).toBe(0);
     const second = captured();
     expect(await recoverResumeCommand(['abc'], settings, second.out)).toBe(2);
-    expect(second.lines).toEqual(['abc: already resumed; not resumed again until its record changes or ten minutes pass']);
+    expect(second.lines).toEqual(['abc: already resumed; not resumed again until its record changes or ten minutes pass after the resume']);
     expect(calls(f)).toHaveLength(1);
     // The resume ended and its record has not changed yet: dismiss says so, and leaves the offer as it is.
     const dismiss = captured();
     expect(await recoverDismissCommand(['abc'], settings, dismiss.out)).toBe(2);
-    expect(dismiss.lines).toEqual(['abc: already resumed; not dismissed until its record changes or ten minutes pass']);
+    expect(dismiss.lines).toEqual(['abc: already resumed; not dismissed until its record changes or ten minutes pass after the resume']);
     expect(savedOffers(f)).toMatchObject([{ session_id: 'abc', state: 'reserved', owner_pid: null }]);
   });
 
@@ -252,7 +264,7 @@ describe('omc recover offers', () => {
     expect(first.lines.join('\n')).toContain('tmux did not start the session');
     const saved = JSON.parse(readFileSync(offersPath(f.globalRoot), 'utf-8')) as { offers: Array<{ session_id: string; state: string; reason: string }> };
     expect(saved.offers).toMatchObject([{ session_id: 'abc', state: 'failed' }]);
-    expect(saved.offers[0].reason).toContain('tmux did not start the session');
+    expect(saved.offers[0].reason).toBe('tmux did not start the session');
     const list = captured();
     expect(await recoverListCommand(settings, list.out)).toBe(0);
     expect(list.lines.join('\n')).toContain('failed: tmux did not start the session');
@@ -276,7 +288,7 @@ describe('omc recover offers', () => {
     expect(first.lines.join('\n')).toContain('tmux did not start the session');
     const saved = JSON.parse(readFileSync(offersPath(f.globalRoot), 'utf-8')) as { offers: Array<{ session_id: string; state: string; reason: string }> };
     expect(saved.offers).toMatchObject([{ session_id: 'abc', state: 'failed' }]);
-    expect(saved.offers[0].reason).toContain('tmux did not start the session');
+    expect(saved.offers[0].reason).toBe('tmux did not start the session');
     expect(await recoverAutoCommand(settings, captured().out)).toBe(0);
     expect(calls(f)).toHaveLength(1);
   });
@@ -343,15 +355,15 @@ describe('omc recover offers', () => {
     expect(readFileSync(offersPath(f.globalRoot), 'utf-8')).toBe(text);
   });
 
-  it('an offer older than 30 days is dropped by the next write; one a minute younger than that stays', () => {
+  it('an offer other than a dismissal older than 30 days is dropped by the next write; one a minute younger than that stays', () => {
     const f = fixture();
     sessionRow(f, 'abc');
     const now = Date.now();
     const day = 24 * 60 * 60_000;
-    const dismissed = (sessionId: string, at: number) => ({
+    const failed = (sessionId: string, at: number) => ({
       session_id: sessionId,
       interruption: `${sessionId}-interruption`,
-      state: 'dismissed',
+      state: 'failed',
       at: new Date(at).toISOString(),
       owner_pid: null,
       owner_start: null,
@@ -359,11 +371,69 @@ describe('omc recover offers', () => {
     });
     writeFileSync(offersPath(f.globalRoot), JSON.stringify({
       schema_version: 1,
-      offers: [dismissed('past', now - 30 * day - 60_000), dismissed('edge', now - 30 * day + 60_000)],
+      offers: [failed('past', now - 30 * day - 60_000), failed('edge', now - 30 * day + 60_000)],
     }));
     const target = { sessionId: 'abc', interruption: interruptionOf(f.omcRoot, 'abc'), omcRoot: f.omcRoot };
     expect(dismissOffers(f.globalRoot, [target], GONE, now)).toEqual({ held: [], started: [], changed: [] });
     expect(savedOffers(f).map((offer) => offer.session_id).sort()).toEqual(['abc', 'edge']);
+  });
+
+  it('a dismissal older than 30 days stays, and keeps its session out of list until a resume or a new dismissal replaces it', async () => {
+    const f = fixture();
+    sessionRow(f, 'abc');
+    sessionRow(f, 'other');
+    writeFileSync(offersPath(f.globalRoot), JSON.stringify({
+      schema_version: 1,
+      offers: [{
+        session_id: 'abc',
+        interruption: interruptionOf(f.omcRoot, 'abc'),
+        state: 'dismissed',
+        at: new Date(Date.now() - 60 * 24 * 60 * 60_000).toISOString(),
+        owner_pid: null,
+        owner_start: null,
+        reason: null,
+      }],
+    }));
+    const settings = { globalRoot: f.globalRoot, bootTime: BOOT, processInfo: GONE };
+    // Dismissing another session rewrites the file: the old dismissal of `abc` is written again with it.
+    expect(await recoverDismissCommand(['other'], settings, captured().out)).toBe(0);
+    expect(savedOffers(f).map((offer) => [offer.session_id, offer.state]).sort()).toEqual([['abc', 'dismissed'], ['other', 'dismissed']]);
+    const list = captured();
+    expect(await recoverListCommand(settings, list.out)).toBe(0);
+    expect(list.lines).toEqual(['no interrupted sessions']);
+  });
+
+  it('a write error on offers.json names the file, the cause and what to do', async () => {
+    const f = fixture();
+    sessionRow(f, 'abc');
+    fsControl.offersWriteFault = Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+    const dismiss = captured();
+    expect(await recoverDismissCommand(['abc'], { globalRoot: f.globalRoot, bootTime: BOOT, processInfo: GONE }, dismiss.out)).toBe(1);
+    expect(dismiss.lines).toEqual([
+      `offers.json not updated: ${offersPath(f.globalRoot)} could not be written (EACCES: permission denied); check that its folder is writable, then run the command again`,
+    ]);
+    expect(existsSync(offersPath(f.globalRoot))).toBe(false);
+  });
+
+  it('auto does not resume a session whose record changed after the scan, even when the new record is still interrupted', async () => {
+    const f = fixture();
+    sessionRow(f, 'abc');
+    useFake(f);
+    process.env.OMC_RECOVER = '1';
+    // The scan reads the record of `abc` before it checks the host, so the first check rewrites the record to another restart's boot time.
+    let changed = false;
+    const lookup: ProcessLookup = (pid) => {
+      if (pid === 4242 && !changed) {
+        changed = true;
+        sessionRow(f, 'abc', { bootTime: BOOT - 3600 });
+      }
+      return null;
+    };
+    const auto = captured();
+    expect(await recoverAutoCommand({ globalRoot: f.globalRoot, bootTime: BOOT, processInfo: lookup }, auto.out)).toBe(2);
+    expect(changed).toBe(true);
+    expect(auto.lines).toEqual(['abc: session record changed after the scan; not resumed']);
+    expect(calls(f)).toHaveLength(0);
   });
 
   it('fields this code does not know are kept on the offers file and on an offer that a write replaces', () => {

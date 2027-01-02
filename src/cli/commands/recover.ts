@@ -503,7 +503,10 @@ function resumesWithin(globalRoot: string, sid: string, nowMs: number): number {
   }).length;
 }
 
-/** Records the end of a reservation. A write that fails is reported, not thrown: the resume has already happened or failed. */
+/**
+ * Records the end of a reservation. A write that fails is reported, not thrown: the resume has already happened or failed. The entry then
+ * stays `launching` and holds for ten minutes, since the session may be running (docs/RECOVER.md, Offers).
+ */
 function settleSafely(
   sid: string,
   globalRoot: string,
@@ -608,7 +611,7 @@ function reserveForLaunch(sid: string, candidate: RecoverCandidate, globalRoot: 
   if (reserved.outcome !== 'reserved') {
     if (reserved.outcome === 'settled') return { code: 0 };
     if (reserved.outcome === 'started') {
-      out(`${sid}: already resumed; not resumed again until its record changes or ten minutes pass`);
+      out(`${sid}: already resumed; not resumed again until its record changes or ten minutes pass after the resume`);
       return { code: 2 };
     }
     if (reserved.outcome === 'held') {
@@ -631,6 +634,9 @@ function reserveForLaunch(sid: string, candidate: RecoverCandidate, globalRoot: 
   }
   return { owner };
 }
+
+/** The reason an offer records when tmux does not start a resumed session. */
+const TMUX_START_FAILED = 'tmux did not start the session';
 
 function resumeOne(
   sid: string,
@@ -672,9 +678,9 @@ function resumeOne(
   try {
     launchResumed(candidate, prompt, {}, allowBypass);
   } catch (error) {
-    const reason = `tmux did not start the session: ${errorMessage(error)}`;
-    settleSafely(sid, globalRoot, target, owner, reason, out);
-    out(`${sid}: ${reason}`);
+    // The offer keeps the short cause; the whole tmux error is printed here only.
+    settleSafely(sid, globalRoot, target, owner, TMUX_START_FAILED, out);
+    out(`${sid}: ${TMUX_START_FAILED}: ${errorMessage(error)}`);
     return 1;
   }
   settleSafely(sid, globalRoot, target, owner, null, out);
@@ -866,6 +872,8 @@ async function resumeLeaderAndWake(team: InterruptedTeam, run: TeamRun): Promise
   let socketPath: string | undefined;
   let leaderState: WakeLeaderState = 'unknown';
   let failure: string | null = null;
+  // The offer keeps `failure` only; the cause of an error is printed after it.
+  let cause = '';
   try {
     await beginWakeReport(name, projectRoot, 'restart');
     begun = true;
@@ -876,11 +884,12 @@ async function resumeLeaderAndWake(team: InterruptedTeam, run: TeamRun): Promise
     if (state === 'gone') failure = 'the leader pane was gone after the resume';
     else leaderState = state;
   } catch (error) {
-    failure = `could not be resumed: ${errorMessage(error)}`;
+    failure = 'could not be resumed';
+    cause = `: ${errorMessage(error)}`;
   }
   settleSafely(sid, globalRoot, target, owner, failure, out);
   if (failure !== null) {
-    out(`${sid}: ${failure}`);
+    out(`${sid}: ${failure}${cause}`);
     if (begun) endReport(LEADER_NOT_RESUMED);
     return notResumed();
   }
@@ -1011,6 +1020,12 @@ export async function recoverAutoCommand(
   for (const candidate of candidates) {
     if (candidate.reason !== 'boot-changed' || candidate.kind === 'degraded_history') continue;
     if (run.takenLeaders.has(candidate.sessionId)) continue;
+    // The record is read again: one that changed after the scan names an interruption this run did not judge, so it is not resumed here.
+    if (interruptionOf(candidate.omcRoot, candidate.sessionId) !== candidate.interruption) {
+      out(`${candidate.sessionId}: session record changed after the scan; not resumed`);
+      code = Math.max(code, 2);
+      continue;
+    }
     // A dismissed or failed interruption is not offered again by auto; an explicit resume still takes it.
     const offer = offerOfInterruption(offers.offers, targetOf(candidate));
     if (offer?.state === 'dismissed' || offer?.state === 'failed') continue;
@@ -1081,7 +1096,7 @@ export async function recoverDismissCommand(
   }
   for (const { sessionId } of found) {
     if (result.started.includes(sessionId)) {
-      out(`${sessionId}: already resumed; not dismissed until its record changes or ten minutes pass`);
+      out(`${sessionId}: already resumed; not dismissed until its record changes or ten minutes pass after the resume`);
       code = 2;
     } else if (result.held.includes(sessionId)) {
       out(`${sessionId}: another process is resuming it; not dismissed`);

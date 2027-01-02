@@ -1,6 +1,7 @@
 /**
  * Tests for `omc relay status|flush` (src/cli/commands/relay.ts), driven through the real CLI program.
- * The outbox lives under a temporary OMC_HOME. Only an empty queue is flushed, so no request leaves the test.
+ * The outbox lives under a temporary OMC_HOME. The delivery queue is flushed only while it is empty, so no request leaves the
+ * test. A chat message queued by a test stays queued: its config directory has no chat to send it to.
  */
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,7 +10,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Command } from 'commander';
 import { enqueueDelivery } from '../../../notifications/outbox.js';
-import { enqueueChat } from '../../../notifications/chat-outbox.js';
+import { enqueueChat, runChatOutbox } from '../../../notifications/chat-outbox.js';
+
+vi.mock('../../../notifications/chat-outbox.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../notifications/chat-outbox.js')>();
+  return { ...actual, runChatOutbox: vi.fn(actual.runChatOutbox) };
+});
 
 let program: Command;
 let root: string;
@@ -132,5 +138,16 @@ describe('omc relay with the chat queue', () => {
     logged = [];
     await runCli('flush');
     expect(JSON.parse(logged.join('\n')).chat).toEqual({ sent: 0, dropped: 0, pending: 1, busy: false });
+  });
+
+  it('flush --chat-worker runs the chat worker without the one-pass flush, exits 0 and prints nothing', async () => {
+    process.env.OMC_NOTIFY_OUTBOX = '1';
+    vi.mocked(runChatOutbox).mockClear();
+
+    await runCli('flush', '--chat-worker');
+    expect(process.exitCode).toBe(0);
+    expect(logged).toEqual([]);
+    expect(runChatOutbox).toHaveBeenCalledTimes(1);
+    expect(runChatOutbox).toHaveBeenCalledWith();
   });
 });

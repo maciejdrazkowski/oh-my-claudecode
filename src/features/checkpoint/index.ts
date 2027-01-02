@@ -211,7 +211,9 @@ function gitBytes(repo: Repo, args: readonly string[], options: GitOptions = {})
 
 /**
  * Run git in its own session so a watchdog can kill the whole tree on timeout. Used for commands that may spawn
- * clean/smudge filters, which otherwise survive a timed-out git and keep consuming CPU.
+ * clean/smudge filters, which otherwise survive a timed-out git and keep consuming CPU. The session is not the terminal's
+ * foreground group, so Ctrl+C never reaches git: the shell running the watchdog traps SIGINT, SIGTERM and SIGHUP and kills
+ * git and the watchdog with it.
  */
 function gitBytesGroupKilled(repo: Repo, args: readonly string[], options: GitOptions = {}): Buffer {
   if (process.platform === "win32" || !existsSync("/usr/bin/setsid")) return gitBytes(repo, args, options);
@@ -224,6 +226,7 @@ function gitBytesGroupKilled(repo: Repo, args: readonly string[], options: GitOp
     // The watchdog is a session of its own, so killing its group also ends its `sleep`; a git that finishes first ends the
     // watchdog the same way. A subshell's `sleep` would outlive a kill of the subshell.
     const script =
+      'trap \'kill -KILL -"$g" 2>/dev/null; kill -KILL -"$w" 2>/dev/null; exit 130\' INT TERM HUP; ' +
       'setsid git "$@" & g=$!; ' +
       'setsid sh -c \'sleep "$1"; kill -KILL -"$2" 2>/dev/null\' sh "$OMC_GIT_TIMEOUT" "$g" >/dev/null 2>&1 & w=$!; ' +
       'wait "$g"; r=$?; kill -KILL -"$w" 2>/dev/null || kill -KILL "$w" 2>/dev/null; exit $r';
@@ -1436,8 +1439,8 @@ function leftOutOf(repo: Repo, point: ResolvedCheckpoint): Set<string> {
 
 export interface CheckpointChange {
   /**
-   * git status letter: A (added in the worktree), M (modified), D (deleted), O (in the worktree, not in the checkpoint because the work point
-   * left it out for its size).
+   * git status letter: A (added in the worktree), M (modified), D (deleted), O (in the worktree, not in the checkpoint because the point
+   * left it out, for its size or as a secret).
    */
   readonly status: string;
   readonly path: string;
@@ -1487,7 +1490,10 @@ export function diffCheckpoint(cwd: string, checkpointId: string, options: { sha
       if (secretChanged(repo, point.sha, path)) changes.push({ status: "M", path });
       continue;
     }
-    const status = fields[index] === "A" && leftOut.has(path) ? "O" : fields[index];
+    // An added path the point lacks is left out when it is a secret the point did not hold: a rollback keeps such a file (see
+    // rollbackToCheckpoint, secretsKept), so the diff shows it the same way.
+    const keptSecret = point.secretsLeftOut && snapshotSecretPath(path);
+    const status = fields[index] === "A" && (leftOut.has(path) || keptSecret) ? "O" : fields[index];
     changes.push({ status, path });
   }
   return changes;

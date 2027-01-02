@@ -305,6 +305,8 @@ async function sleepEntry(c: TeamCandidate, old: AbandonedItem | undefined, now:
   }
   if (result.outcome === 'asleep') return entry(c, now, 'stopped', 'asleep');
   if (result.outcome === 'partial') {
+    // The attempt after the last retry is refused, and a refused entry is final: it is kept until the state drops it, and no
+    // later cycle sleeps the team again. Kept on purpose; a waiting entry here would retry without limit.
     const count = partialCount(old, c.cause) + 1;
     return count > PARTIAL_RETRIES ? entry(c, now, 'refused', 'partial') : entry(c, now, 'waiting', `partial:${count}`);
   }

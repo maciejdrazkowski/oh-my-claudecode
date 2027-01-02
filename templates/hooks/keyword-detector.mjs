@@ -2603,6 +2603,9 @@ function loadCustomMagicKeywords(directory) {
  */
 function customMagicKeywordPattern(words) {
   if (words.length === 0) return null;
+  // An ASCII edge keeps \b, which also takes a non-ASCII letter beside it as a boundary: an ASCII word then matches inside a form with a
+  // diacritic next to its edge, such as the Polish form of a word ending in ą. This is accepted on purpose; the Unicode test on that edge
+  // would drop the Hangul, Chinese and Japanese adjacency that \b keeps.
   const alternatives = words.map((word) => {
     const start = /^[A-Za-z0-9_]/.test(word) ? '\\b' : '(?<![\\p{L}\\p{N}_])';
     const end = /[A-Za-z0-9_]$/.test(word) ? '\\b' : '(?![\\p{L}\\p{N}_])';

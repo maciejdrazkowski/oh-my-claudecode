@@ -403,7 +403,7 @@ first.
 
 - If `rule-runs.jsonl` cannot be read, the watcher starts no rule session and sends one
   notice, `Rule sessions are paused: <file> cannot be read (<reason>).` The rest of the watcher
-  keeps running. When reading works again, one notice says
+  keeps running. When reading works again and no other fault holds, one notice says
   `Rule sessions are running again: <file> can be read again.` While a write fault also holds, this read sends no notice: one `running again`
   notice comes only when both faults have ended, and it names the fault that ended last.
 - If it cannot be written, the rows wait in memory, in order. While any row waits, no session
@@ -476,7 +476,8 @@ skipped event, the reason, for example `PR is #12, not #7`. The last line is
 ## Configuration
 
 Settings live in the `eventWatch` section of `.omc-config.json`
-(`$CLAUDE_CONFIG_DIR`, or `~/.claude`).
+(`$CLAUDE_CONFIG_DIR`, or `~/.claude`). A value of the wrong type, such as an array where the object belongs, stops the
+watcher from starting, with an error that names the key.
 
 Notifications need `notifications.enabled` set to `true` in `.omc-config.json`
 and a platform switch in the environment: `OMC_TELEGRAM=1`,

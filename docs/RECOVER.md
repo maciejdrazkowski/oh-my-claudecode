@@ -62,15 +62,15 @@ omc recover dismiss --all
   it is outside the plugin folder of the saved config directory. The saved config directory is set for the resumed session as `CLAUDE_CONFIG_DIR`; with none saved, that variable is removed from its environment. It is taken from `CLAUDE_CONFIG_DIR`, then `OMC_CLAUDE_CONFIG_DIR`, then the part of the transcript path before its last `/projects/`. A directory derived this way (from `OMC_CLAUDE_CONFIG_DIR` or the transcript) that is `~/.claude` is not saved, so the resume uses the default. The
   bypass-permissions mode is not restored unless `--allow-bypass` is given. Without a recorded bypassPermissions mode, `--allow-bypass` changes nothing. When no permission mode was recorded, the
   session resumes in the default mode and the output says so. Before tmux starts, `resume` reserves the interruption in
-  `offers.json` (see below); a reservation held by another live process refuses the resume with exit 2.
+  `offers.json` (see below); a reservation held by another process refuses the resume with exit 2. That includes a reservation whose owner is gone while tmux may have started the session (see Offers).
 - `dismiss <session-id...>` marks interrupted sessions as dismissed; `dismiss --all` marks every interrupted session. Each
   prints `<session-id>: dismissed`. A dismissed session leaves `list` and `auto`, and `resume <session-id>` still resumes it.
   The leader session of an interrupted team counts too: dismissing it dismisses the team. A dismissed team leaves `list` and
   `list --json --teams`, `auto` does not resume its leader, and its files stay on disk, since `dismiss` changes only `offers.json`.
-  An id that is not an interrupted session exits 2. A session whose interruption another live process holds for a resume is not
+  An id that is not an interrupted session exits 2. A session whose interruption another process holds for a resume is not
   dismissed: it prints `<session-id>: another process is resuming it; not dismissed`, its reservation stays as it is, and the
   command exits 2 (with `--all` too). A session whose resume already started (see Offers) is not dismissed either: it prints
-  `<session-id>: already resumed; not dismissed until its record changes or ten minutes pass`, with the same exit code. The other sessions are dismissed as usual.
+  `<session-id>: already resumed; not dismissed until its record changes or ten minutes pass after the resume`, with the same exit code. The other sessions are dismissed as usual.
 - `auto` resumes the sessions with reason `boot-changed`, at most 10 per run; the rest are reported as
   `skipped, over --max 10`. The limit is fixed for `auto`. Sessions with reason `host-exited` are left to `resume`. It
   needs `OMC_RECOVER=1`. It leaves out, with a row on the output, a session whose last activity (the later of the transcript
@@ -78,7 +78,7 @@ omc recover dismiss --all
   last activity of its start (`stopped before the restart`). The sessions of one start are those whose recorded boot time differs
   from its own by no more than 120 s (the tolerance `list` uses for `boot-changed`); a boot time one second off does not split them. The newest activity of each start is saved in
   `<global state root>/recover/age-cutoffs.json` when `auto` runs, so a later `auto` run still applies its cutoff after the newest
-  session of that start has resumed and no longer appears in the scan. Only the sessions a restart interrupted (`boot-changed`) are
+  session of that start has resumed and no longer appears in the scan. A session reopened by hand before any `auto` run saved the cutoff of its start leaves the scan at once, so the limits of that start are then judged from the sessions that remain, and older ones of it can be resumed. Only the sessions a restart interrupted (`boot-changed`) are
   saved. Each cutoff records the machine id and host name that wrote it, and applies only on a machine that matches each one it
   records; a cutoff saved before these were stored still applies conservatively until it expires. A session that leads an active team (its `team-state.json`
   is `active: true`, or the config of a team that `omc team` started names it and is not `stopped`) is not judged by these two limits. A team abandoned without `omc team shutdown` never becomes `stopped`, so its leader stays out of both limits until that config is removed or marked stopped by hand. A session that `list` shows as dismissed or failed is not resumed by `auto`; that check is repeated under the reservation lock, so a dismissal that lands after the scan still keeps the session out.
@@ -162,18 +162,18 @@ record, is a new offer and is listed again. A record whose unreadable host was c
 
 - A reservation is taken before tmux starts. While the process that took it is alive and the reservation is under ten minutes
   old, the same interruption cannot be resumed by another process. A reservation whose owner died before tmux started is
-  free at once. A started resume keeps its reservation until the record changes or ten minutes pass, and so does one whose
-  owner died while tmux started the session (`launching`), since the session can be running.
+  free at once. A started resume keeps its reservation until the record changes or ten minutes pass after the resume. One whose
+  owner died while tmux started the session (`launching`) holds for ten minutes after it was written, since the session can be running.
 - `dismiss` does not overwrite a reservation that holds: the entry stays `reserved`, and the session is reported as held. A
   reservation whose owner was gone before tmux started, or that is older than ten minutes, does not hold, so `dismiss` takes it like any other.
   A resume that already started has no owner in the entry: it is reported as `already resumed` (for `resume` and `dismiss`), not as
-  held by another process, and it holds the same way until the record changes or ten minutes pass.
-- A failed tmux start is recorded as `failed` with its reason. `auto` does not try such an interruption again. If that entry cannot be
+  held by another process, and it holds the same way until the record changes or ten minutes pass after the resume.
+- A failed tmux start is recorded as `failed` with a short reason (`tmux did not start the session`; a team leader that did not resume records `could not be resumed`); the full error is printed when it happens, not stored. `auto` does not try such an interruption again. If that entry cannot be
   written either, it stays `launching` and holds for ten minutes, since the session may be running; `resume` and `dismiss` refuse it meanwhile.
 - The interruption is the one the scan judged: when the session record changes after the scan (a new host, or a cleared
   one), `resume` reserves nothing, starts nothing and exits 2, and `dismiss` dismisses only the interruption the scan showed,
   so the changed one is still listed.
-- Entries older than 30 days are dropped when the file is written.
+- Entries older than 30 days are dropped when the file is written, except a `dismissed` one: it stays until a resume or a new dismissal of its session replaces it. An entry whose record has changed since no longer applies to its session; it stays in the file until that session is resumed or dismissed again. The file still holds one entry per session.
 - A file that does not match this format, including an `at` that is not a readable date, is unreadable: `dismiss`, `resume` and
   `auto` refuse it and leave it as it is. A field this version does not know is kept on the next write.
 

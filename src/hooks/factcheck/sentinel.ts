@@ -78,6 +78,7 @@ function isTimeout(entry: SentinelLogEntry): boolean {
 
 /**
  * Parse a JSONL log file and compute aggregate sentinel stats.
+ * The counts and rates cover every row of the file (cumulative over the whole log), not a recent window.
  *
  * @param logPath - Path to the JSONL log file
  * @returns Aggregated sentinel statistics
@@ -152,28 +153,28 @@ export function isUpstreamReady(
   const passRate = getPassRate(stats);
   if (passRate < policy.min_pass_rate) {
     blockers.push(
-      `pass_rate ${passRate.toFixed(3)} < min ${policy.min_pass_rate}`,
+      `pass_rate ${passRate.toFixed(3)} < min ${policy.min_pass_rate} (cumulative over the whole log)`,
     );
   }
 
   const timeoutRate = getTimeoutRate(stats);
   if (timeoutRate > policy.max_timeout_rate) {
     blockers.push(
-      `timeout_rate ${timeoutRate.toFixed(3)} > max ${policy.max_timeout_rate}`,
+      `timeout_rate ${timeoutRate.toFixed(3)} > max ${policy.max_timeout_rate} (cumulative over the whole log)`,
     );
   }
 
   const warnFailRate = getWarnPlusFailRate(stats);
   if (warnFailRate > policy.max_warn_plus_fail_rate) {
     blockers.push(
-      `warn_plus_fail_rate ${warnFailRate.toFixed(3)} > max ${policy.max_warn_plus_fail_rate}`,
+      `warn_plus_fail_rate ${warnFailRate.toFixed(3)} > max ${policy.max_warn_plus_fail_rate} (cumulative over the whole log)`,
     );
   }
 
   const reasonRate = getReasonCoverageRate(stats);
   if (reasonRate < policy.min_reason_coverage_rate) {
     blockers.push(
-      `reason_coverage_rate ${reasonRate.toFixed(3)} < min ${policy.min_reason_coverage_rate}`,
+      `reason_coverage_rate ${reasonRate.toFixed(3)} < min ${policy.min_reason_coverage_rate} (cumulative over the whole log)`,
     );
   }
 

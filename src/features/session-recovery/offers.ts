@@ -20,7 +20,7 @@ export type { Offer, OfferState, OfferTarget, OffersRead } from './offers-read.j
 
 /** A reservation holds this long after it was taken, unless its owner is gone first. */
 export const RESERVATION_MS = 10 * 60_000;
-/** Offers older than this are dropped on the next write. */
+/** Offers older than this are dropped on the next write, except dismissed ones (see save). */
 const RETENTION_MS = 30 * 24 * 60 * 60_000;
 const LOCK_OPTIONS = { timeoutMs: 5_000, retryDelayMs: 25 };
 
@@ -84,10 +84,19 @@ function current(globalRoot: string): OffersFile {
   return read.file;
 }
 
-/** Writes the file without the offers past the retention; the fields this code does not know are written as they were read. */
+/**
+ * Writes the file without the offers past the retention, except dismissed ones: a dismissal holds until its session is resumed or
+ * dismissed again, so it does not expire with the other offers. The fields this code does not know are written as they were read.
+ */
 function save(globalRoot: string, file: OffersFile, nowMs: number): void {
-  const kept = file.offers.filter((offer) => nowMs - Date.parse(offer.at) < RETENTION_MS);
-  atomicWriteFileSync(offersPath(globalRoot), `${JSON.stringify({ ...file, schema_version: 1, offers: kept }, null, 2)}\n`);
+  const kept = file.offers.filter((offer) => offer.state === 'dismissed' || nowMs - Date.parse(offer.at) < RETENTION_MS);
+  const text = `${JSON.stringify({ ...file, schema_version: 1, offers: kept }, null, 2)}\n`;
+  try {
+    atomicWriteFileSync(offersPath(globalRoot), text);
+  } catch (error) {
+    const cause = error instanceof Error ? error.message : String(error);
+    throw new Error(`${offersPath(globalRoot)} could not be written (${cause}); check that its folder is writable, then run the command again`);
+  }
 }
 
 /** The fields of an offer this code does not know. */

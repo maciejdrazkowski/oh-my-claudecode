@@ -113,7 +113,7 @@ export function runChecks(
       mismatches.push({
         check: 'B',
         severity: 'WARN',
-        detail: `Unverified gates in declared/manual mode: ${JSON.stringify(falseGates)}`,
+        detail: `Unverified gates in declared/manual mode: ${JSON.stringify(falseGates)}. A WARN run does not count as a PASS for readiness until these gates are proven with evidence`,
       });
     } else {
       notes.push('No source files declared; unverified gates are ignored by policy');

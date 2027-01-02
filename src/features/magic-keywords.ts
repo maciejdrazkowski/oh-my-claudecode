@@ -47,6 +47,9 @@ function escapeRegExp(s: string): string {
  * so `search해줘` still matches as before; any other edge (a non-ASCII letter such as the `ź` of `znajdź`, or ASCII punctuation such as
  * the `#` of `#deep` or the `+` of `c++`) uses the Unicode test, since \b needs a word character on that side. The same rule
  * is in customMagicKeywordPattern (scripts/keyword-detector.mjs and templates/hooks/keyword-detector.mjs).
+ * An ASCII edge keeps \b, which also takes a non-ASCII letter beside it as a boundary: an ASCII word then matches inside a form with a
+ * diacritic next to its edge, such as the Polish form of a word ending in ą. This is accepted on purpose; the Unicode test on that edge
+ * would drop the Hangul, Chinese and Japanese adjacency that \b keeps.
  */
 function triggerPattern(trigger: string): RegExp {
   const start = /^[A-Za-z0-9_]/.test(trigger) ? '\\b' : '(?<![\\p{L}\\p{N}_])';

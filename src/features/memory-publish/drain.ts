@@ -78,9 +78,20 @@ function isDirectory(path: string): boolean {
   }
 }
 
-/** Whether the exclude list holds back the entries of a project. A folder that is gone cannot be compared with the list, so it is held back too. */
-function heldBack(project: string, env: NodeJS.ProcessEnv): boolean {
-  return publishExcludedBy(project, env) !== undefined || (/[^,\s]/.test(env.OMC_MEMORY_PUBLISH_EXCLUDE ?? '') && !isDirectory(project));
+/**
+ * Why the exclude list holds back the entries of a project, or undefined when nothing holds them. A folder that is gone cannot be compared with
+ * the list, so it is held back too.
+ */
+function heldBackBy(project: string, env: NodeJS.ProcessEnv): string | undefined {
+  const excluded = publishExcludedBy(project, env);
+  if (excluded !== undefined) return `excluded by OMC_MEMORY_PUBLISH_EXCLUDE (${excluded})`;
+  if (/[^,\s]/.test(env.OMC_MEMORY_PUBLISH_EXCLUDE ?? '') && !isDirectory(project)) return 'the project folder is gone and the exclude list is set';
+  return undefined;
+}
+
+/** A page is one project's item under one key: the same key of two projects in one queue is two pages. */
+function pageOf(entry: PublishEntry): string {
+  return `${entry.project}\n${entry.key}`;
 }
 
 /**
@@ -117,7 +128,7 @@ export async function drainPublishQueue(project: string, sinks: PublishSink[], o
     const heldPages = new Set<string>();
     for (const [name, entry] of entries) {
       if (!entry.sinks.includes(sink.name)) continue;
-      if (heldPages.has(entry.key)) {
+      if (heldPages.has(pageOf(entry))) {
         const reason = `an earlier entry of ${entry.key} is held`;
         report.held.push({ sink: sink.name, key: entry.key, reason });
         log(`[memory-publish] ${sink.name} held ${entry.key}: ${reason}; it stays queued`);
@@ -128,14 +139,13 @@ export async function drainPublishQueue(project: string, sinks: PublishSink[], o
         atomicWriteFileSync(join(dir, name), `${JSON.stringify(entry)}\n`);
       };
       const outcome = await publishWithRetry(project, sink, entry, maxRetries, sleep, log, progress, options.env ?? process.env);
-      if (outcome.kind === 'held') continue;
       if (outcome.kind === 'stop') {
         report.stopped[sink.name] = outcome.reason;
         log(`[memory-publish] ${sink.name} stopped: ${outcome.reason}; the remaining entries stay queued`);
         return;
       }
       if (outcome.kind === 'hold') {
-        heldPages.add(entry.key);
+        heldPages.add(pageOf(entry));
         report.held.push({ sink: sink.name, key: entry.key, reason: outcome.reason });
         log(`[memory-publish] ${sink.name} held ${entry.key}: ${outcome.reason}; it stays queued`);
         continue;
@@ -169,10 +179,11 @@ async function publishWithRetry(
   log: (line: string) => void,
   progress: PublishProgress,
   env: NodeJS.ProcessEnv,
-): Promise<{ kind: 'done' } | { kind: 'skip' } | { kind: 'held' } | { kind: 'hold'; reason: string } | { kind: 'stop'; reason: string }> {
+): Promise<{ kind: 'done' } | { kind: 'skip' } | { kind: 'hold'; reason: string } | { kind: 'stop'; reason: string }> {
   for (let attempt = 0; ; attempt++) {
     // Repositories of one workspace share a queue: an entry of an excluded one stays in it, whichever of them starts the drain.
-    if (heldBack(entry.project, env)) return { kind: 'held' };
+    const holdBy = heldBackBy(entry.project, env);
+    if (holdBy !== undefined) return { kind: 'hold', reason: holdBy };
     // Asked again on every attempt: a session switched off-record or a store that stops reading while the drain runs holds the sink from
     // its next attempt on, and a source switched off-record skips the entry from then on.
     const check = checkOutwardEntry(project, entry);

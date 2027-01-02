@@ -729,6 +729,8 @@ function decideCheckout(copy: ListedWorktree, repo: RepoInfo, shared: Shared, st
     return keep('dirty', `${changes.length} uncommitted or untracked ${changes.length === 1 ? 'file' : 'files'}`);
   }
 
+  // A skip-worktree or assume-unchanged file keeps the copy as dirty even when its content is unchanged: git status does not read
+  // it, and judging it by content would change which copies the report removes. Kept on purpose.
   let hidden: string[];
   try {
     hidden = hiddenChanges(copy.path);

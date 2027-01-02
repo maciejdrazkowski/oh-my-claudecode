@@ -2,7 +2,7 @@
  * What the publish queue lets out: off-record sessions, masking, the security policy and the public boundary.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -185,5 +185,36 @@ describe('publish guard', () => {
     vi.stubEnv('OMC_PUBLIC_BOUNDARY', '1');
     enqueuePublish(project, [entry()]);
     expect(queued()).toEqual([]);
+  });
+
+  it('holds a later entry of a key only in the project whose earlier entry is held', async () => {
+    const sibling = join(home, 'sibling');
+    enqueuePublish(project, [entry({ project: sibling }), entry()]);
+    const sent: string[] = [];
+    const sink: PublishSink = {
+      name: 'obsidian',
+      async publish(item) {
+        if (item.project === sibling) return { kind: 'hold', reason: 'the sibling is held' };
+        sent.push(item.project);
+        return { kind: 'done' };
+      },
+    };
+    const report = await drainPublishQueue(project, [sink], { sleep: async () => {}, log: () => {} });
+    expect(sent).toEqual([project]);
+    expect(report.held).toEqual([{ sink: 'obsidian', key: 'auth.md', reason: 'the sibling is held' }]);
+  });
+
+  it('reports a project held by an exclude entry that cannot be compared, with the entry as the reason', async () => {
+    const loop = join(home, 'loop');
+    symlinkSync(loop, loop, 'junction');
+    enqueuePublish(project, [entry()]);
+    vi.stubEnv('OMC_MEMORY_PUBLISH_EXCLUDE', loop);
+    const sink = recordingSink('obsidian');
+    const logs: string[] = [];
+    const report = await drainPublishQueue(project, [sink], { sleep: async () => {}, log: line => logs.push(line) });
+    expect(sink.sent).toEqual([]);
+    expect(report.held).toEqual([{ sink: 'obsidian', key: 'auth.md', reason: `excluded by OMC_MEMORY_PUBLISH_EXCLUDE (${loop})` }]);
+    expect(logs).toEqual([expect.stringContaining('obsidian held auth.md: excluded by OMC_MEMORY_PUBLISH_EXCLUDE')]);
+    expect(listPublishQueue(project)).toHaveLength(1);
   });
 });

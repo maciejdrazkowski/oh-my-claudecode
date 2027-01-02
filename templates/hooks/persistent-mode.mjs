@@ -542,8 +542,33 @@ function hasPendingScheduledWakeup(stateDir, sessionId) {
   });
 }
 
-function hasPendingOwnedAsyncWork(stateDir, sessionId) {
+function hasPendingOwnedAsyncWork(stateDir, sessionId, data) {
+  // OMC_BG_JOBS_GATE=1: when the host lists its background jobs or session crons, the host decides. The HUD and the
+  // tracker are read only when the host lists neither.
+  if (process.env.OMC_BG_JOBS_GATE === "1" && (listsHostWork(data.background_tasks) || listsHostWork(data.session_crons))) {
+    return hostListsPendingWork(data);
+  }
   return hasPendingBackgroundTask(stateDir, sessionId) || hasPendingScheduledWakeup(stateDir, sessionId);
+}
+
+// A Stop field the host fills in: a list, an object or a count (the shapes nonEmptyWait reads).
+function listsHostWork(value) {
+  return (value !== null && typeof value === "object") || typeof value === "number";
+}
+
+// The host decides for the gate: the same reading of background_tasks and session_crons as scripts/persistent-mode.mjs.
+function hostListsPendingWork(data) {
+  return waitsOnBackgroundWork(data);
+}
+
+function nonEmptyWait(value) {
+  if (Array.isArray(value)) return value.length > 0;
+  if (value && typeof value === "object") return Object.keys(value).length > 0;
+  return typeof value === "number" && value > 0;
+}
+
+function waitsOnBackgroundWork(data) {
+  return nonEmptyWait(data?.background_tasks) || nonEmptyWait(data?.session_crons);
 }
 
 // `omc team wait` running in the background wakes the leader when the team needs it, so the turn may end.
@@ -994,14 +1019,17 @@ function refreshTeamWaitHeartbeats(directory, stateDir, globalStateDir, sessionI
   try {
     const autopilot = readStateFileWithSession(stateDir, globalStateDir, "autopilot-state.json", sessionId);
     if (isSessionCancelInProgress(stateDir, sessionId, autopilot.path, { directory, isGlobal: autopilot.isGlobal, hasValidSessionId }).active) return;
+    // Each entry: the workflow ledger slot of the mode, and whether a state of that file is live. A paused autopilot is not live.
     const liveChecks = {
-      "ralph-state.json": () => true,
-      "autopilot-state.json": () => true,
-      "team-state.json": (state) => normalizeTeamPhase(state) !== null,
+      "ralph-state.json": ["ralph", () => true],
+      "autopilot-state.json": ["autopilot", (state) => !isAutopilotPaused(state)],
+      "team-state.json": ["team", (state) => normalizeTeamPhase(state) !== null],
     };
-    for (const [file, isLive] of Object.entries(liveChecks)) {
+    for (const [file, [mode, isLive]] of Object.entries(liveChecks)) {
       const { state, path, isGlobal } = readStateFileWithSession(stateDir, globalStateDir, file, sessionId);
       if (state?.active !== true || isStaleState(state) || !isLive(state)) continue;
+      // A tombstoned slot is a finished mode whose state file is left behind; it is not kept alive.
+      if (isWorkflowSlotTombstonedForMode(stateDir, mode, sessionId)) continue;
       if (!isStateForCurrentProject(state, directory, isGlobal)) continue;
       const sessionMatches = hasValidSessionId ? state.session_id === sessionId : !state.session_id || state.session_id === sessionId;
       if (sessionMatches) stampAutoresearchHeartbeat(path, state);
@@ -1195,6 +1223,7 @@ function isRalphReleasedWithPausedAutopilot(stateDir, sessionId, autopilotState,
     : join(stateDir, "skill-active-state.json");
   const slot = readJsonFile(ledgerPath)?.active_skills?.ralph;
   if (!slot || typeof slot !== "object" || slot.completed_at) return false;
+  // A live Ralph slot is a child of the autopilot unless the ledger names another parent.
   const parent = typeof slot.parent_skill === "string"
     ? slot.parent_skill.toLowerCase().replace(/^oh-my-claudecode:/, "")
     : "autopilot";
@@ -1252,6 +1281,8 @@ function isContextLimitStop(data) {
 
 const CRITICAL_CONTEXT_STOP_PERCENT = 95;
 
+// Mirrors estimateContextPercent in scripts/lib/context-usage.mjs. The installer does not copy that file into hooks/lib,
+// so this template keeps its own copy; the two readings must stay identical.
 function estimateContextPercent(transcriptPath) {
   if (!transcriptPath || !existsSync(transcriptPath)) return 0;
   let fd = -1;
@@ -1707,14 +1738,24 @@ async function main() {
     const toolErrorPath = await resolveToolErrorStatePath(directory, stateSessionId);
     const { readPath: subagentTrackingPath } = await resolveSessionStatePathsForHook(directory, "subagent-tracking", stateSessionId);
 
+    // A context-limit or critical-context release returns before the owned-work branch below, so it refreshes the live waits'
+    // heartbeats first, on the same condition as that branch.
+    const refreshBeforeContextRelease = async () => {
+      if (!hasPendingOwnedAsyncWork(stateDir, sessionId, data) && !waitsOnTeam(data)) return;
+      await refreshAutoresearchHeartbeat(directory, stateSessionId);
+      if (waitsOnTeam(data)) refreshTeamWaitHeartbeats(directory, stateDir, globalStateDir, sessionId, hasValidSessionId);
+    };
+
     // CRITICAL: Never block context-limit stops.
     // Blocking these causes a deadlock where Claude Code cannot compact.
     // See: https://github.com/Yeachan-Heo/oh-my-claudecode/issues/213
     if (isContextLimitStop(data)) {
+      await refreshBeforeContextRelease();
       console.log(JSON.stringify({ continue: true, suppressOutput: true }));
       return;
     }
     if (estimateContextPercent(data.transcript_path || data.transcriptPath || "") >= CRITICAL_CONTEXT_STOP_PERCENT) {
+      await refreshBeforeContextRelease();
       console.log(JSON.stringify({ continue: true, suppressOutput: true }));
       return;
     }
@@ -1743,8 +1784,10 @@ async function main() {
       question = teamQuestionStopReminder(data, omcRoot, sessionId, sessionIdRaw);
     } catch { /* never breaks the Stop */ }
 
-    if (hasPendingOwnedAsyncWork(stateDir, sessionId)) {
+    if (hasPendingOwnedAsyncWork(stateDir, sessionId, data)) {
       await refreshAutoresearchHeartbeat(directory, stateSessionId);
+      // A running `omc team wait` counts as owned work here, so the team-wait refresh must also run on this path.
+      if (waitsOnTeam(data)) refreshTeamWaitHeartbeats(directory, stateDir, globalStateDir, sessionId, hasValidSessionId);
       if (question?.commit()) { console.log(JSON.stringify({ decision: "block", reason: question.text })); return; }
       console.log(JSON.stringify({ continue: true, suppressOutput: true }));
       return;

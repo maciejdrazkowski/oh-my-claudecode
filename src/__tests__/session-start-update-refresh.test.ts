@@ -4,7 +4,7 @@ import { createServer as createHttpServer } from 'node:http';
 import { createServer as createTcpServer } from 'node:net';
 import type { Server as HttpServer } from 'node:http';
 import type { Server as TcpServer } from 'node:net';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -215,6 +215,22 @@ describe('session-start.mjs detached update-cache refresh', () => {
       expect(cached.claudeCodeLatestVersion).toBe('9.9.9');
       // The pre-existing OMC fields survive the merge.
       expect(cached.currentVersion).toBe('1.0.0');
+    });
+
+    it('does not write the cache through a linked cache folder', async () => {
+      const registryBase = await startFakeRegistry('9.9.9');
+      const external = join(tempDir, 'external-omc');
+      mkdirSync(external);
+      rmSync(join(configDir, '.omc'), { recursive: true, force: true });
+      symlinkSync(external, join(configDir, '.omc'), 'dir');
+
+      const status = await runScriptAsync(['--refresh-update-cache'], registryBase);
+
+      expect(status).toBe(0);
+      // The registry was asked, so the merge was reached and had to refuse the link.
+      expect(fakeRegistryRequests).toBeGreaterThan(0);
+      expect(existsSync(join(external, 'update-check.json'))).toBe(false);
+      expect(existsSync(join(external, 'update-check.json.lock'))).toBe(false);
     });
 
     it('exits cleanly without throwing when the registry is unreachable', () => {

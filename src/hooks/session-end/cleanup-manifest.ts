@@ -78,6 +78,12 @@ export function sessionEndJobPath(directory: string, sessionId: string): string 
 export function sessionEndJobsDirectory(directory: string): string { return path.join(getOmcRoot(directory), 'state', 'session-end-jobs'); }
 function digest(value: unknown): string { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 function nowIso(): string { return new Date().toISOString(); }
+/**
+ * The deadlines of a new job, counted from its creation: the producer grace, then the worst-case budget of every action. With the default
+ * grace that is 30 s + 5 x 9 s + 4 x 2 s = 83 s for bestEffortDeadlineAt. A claim made after it expires the action instead of running it, so
+ * a job that waits past this point (for example one recorded before a restart) runs none of its unclaimed actions. The window is kept as
+ * it is; a longer one changes what users get after a restart and needs a decision of its own.
+ */
 function initialDeadlines(): { producerGraceExpiresAt: string; bestEffortDeadlineAt: string } {
   const startedAt = Date.now();
   return {

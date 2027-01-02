@@ -58,7 +58,7 @@ const SIMILAR_MIN_WORDS = 4;
 const SIMILAR_MIN_SHARED = 3;
 const SIMILAR_SHARE = 0.5;
 /** Scripts whose words are often two characters long and unspaced: two characters count as a word there. */
-const SHORT_WORD_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
+const SHORT_WORD_SCRIPT = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\u30FC\uFF70]/u;
 /** Splits text into words for the summary check. */
 const WORDS = new Intl.Segmenter('und', { granularity: 'word' });
 /** The rows read at a time when a database is checked for a summary, a reworded text, or a short word. */

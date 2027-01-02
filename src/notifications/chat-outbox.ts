@@ -110,7 +110,10 @@ export interface ChatDrainReport {
   dropped: number;
   /** Entries still on disk when the run ended. */
   pending: number;
-  /** Nothing was sent for lack of a lock: the entries were waiting, and another process held their chat. */
+  /**
+   * Some entry was waiting because another process held its chat's lock. Independent of `sent`: it is set even when other
+   * parts went out in the same run.
+   */
   busy: boolean;
 }
 
@@ -1077,7 +1080,7 @@ function expireOld(entries: Stored[], ctx: Context): void {
   }
 }
 
-/** The seconds until the nearest sendable entry of a held target is due, at most MAX_SLEEP_MS. */
+/** The milliseconds until the nearest sendable entry of a held target is due, at most MAX_SLEEP_MS. */
 function nextWaitMs(held: Map<string, HeldGroup>, ctx: Context): number {
   const now = ctx.now();
   let wait = MAX_SLEEP_MS;

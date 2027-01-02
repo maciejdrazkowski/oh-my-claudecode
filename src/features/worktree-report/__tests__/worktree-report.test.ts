@@ -604,6 +604,18 @@ describe('worktree report safety', () => {
     expect(entry.detail).not.toContain('sparse.txt');
   });
 
+  it('keeps a copy whose skip-worktree file is unchanged, because git status does not read it', () => {
+    const repo = makeRepo('app');
+    const copy = detachedCopy(repo, 'skip-unchanged');
+    git(copy, 'update-index', '--skip-worktree', 'README.md');
+    ageCopy(copy);
+
+    const entry = entryAt(report(repo), copy);
+    expect(entry.verdict).toBe('keep');
+    expect(entry.reason).toBe('dirty');
+    expect(entry.detail).toContain('README.md');
+  });
+
   it('keeps a copy with a change to an assume-unchanged file, which git status does not show', () => {
     const repo = makeRepo('app');
     const copy = detachedCopy(repo, 'assume-unchanged');

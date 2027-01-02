@@ -207,6 +207,41 @@ describe('external memory in runRecall', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it('sends nothing to claude-mem at a prompt when the switch is only in the working directory', async () => {
+    service = await startFakeService(() => ({ status: 200, body: JSON.stringify({ context: 'earlier work' }) }));
+    const cwd = path.join(root, 'packages', 'app');
+    await fsp.mkdir(cwd, { recursive: true });
+    const file = path.join(home, 'external-memory.json');
+    await fsp.writeFile(file, JSON.stringify({
+      provider: { type: 'claude-mem', baseUrl: service.origin, tokenEnv: 'OMC_TEST_CMEM_TOKEN' },
+      scope: { userId: SCOPE_USER },
+      autoRecall: { repositoryRoot: root },
+    }));
+    const env = { OMC_TEST_CMEM_TOKEN: 'cmem-token', OMC_MEMORY_EXTERNAL_CONFIG: file };
+    expect(await externalRecallText(cwd, root, PAST_PROMPT, env)).toContain('earlier work');
+
+    await fsp.mkdir(path.join(cwd, '.claude'), { recursive: true });
+    await fsp.writeFile(path.join(cwd, '.claude', 'omc.jsonc'), JSON.stringify({ security: { disableExternalLLM: true } }));
+    const requestsBefore = service.requests.length;
+    expect(await externalRecallText(cwd, root, PAST_PROMPT, env)).toBeNull();
+    expect(service.requests).toHaveLength(requestsBefore);
+  });
+
+  it('sends nothing to a remote provider at a prompt when the switch is only in the working directory', async () => {
+    const cwd = path.join(root, 'packages', 'app');
+    await fsp.mkdir(cwd, { recursive: true });
+    const env = externalConfig('https://memory.invalid');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('{"results":[]}'));
+    await externalRecallText(cwd, root, PAST_PROMPT, env);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+
+    await fsp.mkdir(path.join(cwd, '.claude'), { recursive: true });
+    await fsp.writeFile(path.join(cwd, '.claude', 'omc.jsonc'), JSON.stringify({ security: { disableExternalLLM: true } }));
+    fetchSpy.mockClear();
+    expect(await externalRecallText(cwd, root, PAST_PROMPT, env)).toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
   it('still searches a loopback provider at a prompt when the switch is in the project root', async () => {
     await fsp.mkdir(path.join(root, '.claude'), { recursive: true });
     await fsp.writeFile(path.join(root, '.claude', 'omc.jsonc'), JSON.stringify({ security: { disableExternalLLM: true } }));

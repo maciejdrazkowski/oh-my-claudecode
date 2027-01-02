@@ -186,6 +186,28 @@ describe('rate-limit-monitor', () => {
       expect(formatRateLimitStatus(result!)).toBe('5-hour limit reached and Weekly limit reached');
     });
 
+    it('should return no reset time when the monthly limit is exhausted and its reset is unknown', async () => {
+      vi.mocked(getUsage).mockResolvedValue({
+        rateLimits: {
+          fiveHourPercent: 10,
+          weeklyPercent: 10,
+          monthlyPercent: 100,
+          fiveHourResetsAt: new Date(Date.now() + 3600000),
+          weeklyResetsAt: null,
+          monthlyResetsAt: null,
+        },
+      });
+
+      const result = await checkRateLimitStatus();
+
+      expect(result).not.toBeNull();
+      expect(result!.monthlyLimited).toBe(true);
+      expect(result!.isLimited).toBe(true);
+      expect(result!.nextResetAt).toBeNull();
+      expect(result!.timeUntilResetMs).toBeNull();
+      expect(formatRateLimitStatus(result!)).toBe('Monthly limit reached');
+    });
+
     it('should ignore an unexhausted limit without a reset time', async () => {
       const weeklyReset = new Date(Date.now() + 86400000); // 1 day
       vi.mocked(getUsage).mockResolvedValue({

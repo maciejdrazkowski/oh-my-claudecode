@@ -130,7 +130,7 @@ export function pageElement(page: WikiPage): BundleElement {
  * A wiki claim as a bundle element. Its recall summary is left out: it is an approval, and an approval stays on the device that gave it.
  * The element id carries a prefix, so it never takes the id of a wiki page with the same name.
  */
-function claimElement(claim: Claim): BundleElement {
+export function claimElement(claim: Claim): BundleElement {
   const frontmatter = { ...claim.frontmatter };
   delete frontmatter.recall_summary;
   return {

@@ -3,11 +3,11 @@
 // Stop scenarios run scripts/persistent-mode.mjs as a child process, as Claude Code does.
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   flushPendingWrites,
   processSubagentStart,
@@ -21,7 +21,18 @@ import type { OwnedTask } from "../hooks/subagent-tracker/owned-jobs.js";
 const SESSION = "sess-bg-jobs-gate";
 const REPORT = "Executor report: the change is in place and the focused tests pass.";
 const EXECUTOR = "oh-my-claudecode:executor";
-const HOOK = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "scripts", "persistent-mode.mjs");
+const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const HOOK = join(REPO_ROOT, "scripts", "persistent-mode.mjs");
+// The standalone template, run from a hooks directory that holds the scripts/lib helpers it imports (the layout of
+// context-text-hook-output.test.mjs).
+const TEMPLATE_HOOK_DIR = realpathSync.native(mkdtempSync(join(tmpdir(), "bg-jobs-template-hook-")));
+cpSync(join(REPO_ROOT, "scripts"), TEMPLATE_HOOK_DIR, { recursive: true });
+copyFileSync(join(REPO_ROOT, "templates", "hooks", "persistent-mode.mjs"), join(TEMPLATE_HOOK_DIR, "persistent-mode.mjs"));
+const TEMPLATE_HOOK = join(TEMPLATE_HOOK_DIR, "persistent-mode.mjs");
+
+afterAll(() => {
+  rmSync(TEMPLATE_HOOK_DIR, { recursive: true, force: true });
+});
 
 let testDir: string;
 let previousGate: string | undefined;
@@ -204,21 +215,22 @@ describe("SubagentStop: jobs the agent owns (OMC_BG_JOBS_GATE=1, OMC_SUBAGENT_ST
 interface StopFixture {
   project: string;
   home: string;
+  hook: string;
 }
 
-function makeStopFixture(): StopFixture {
+function makeStopFixture(hook: string = HOOK): StopFixture {
   const dir = mkdtempSync(join(tmpdir(), "bg-jobs-stop-"));
   const project = join(dir, "project");
   mkdirSync(project, { recursive: true });
   execFileSync("git", ["init"], { cwd: project, stdio: "pipe" });
-  return { project, home: join(dir, "home") };
+  return { project, home: join(dir, "home"), hook };
 }
 
 function runStop(f: StopFixture, extra: Record<string, unknown>, switches: Record<string, string>): Record<string, unknown> {
   const env: Record<string, string> = { ...process.env } as Record<string, string>;
   for (const name of Object.keys(env)) if (/^(OMC_|DISABLE_OMC)/.test(name)) delete env[name];
   const input = { hook_event_name: "Stop", session_id: SESSION, cwd: f.project, stop_hook_active: false, ...extra };
-  const stdout = execFileSync(process.execPath, [HOOK], {
+  const stdout = execFileSync(process.execPath, [f.hook], {
     cwd: f.project,
     input: JSON.stringify(input),
     encoding: "utf8",
@@ -515,6 +527,132 @@ describe("main Stop: another background job leaves the live modes' heartbeat as 
 
     expect(output.continue).toBe(true);
     expect(paths.map((path) => readFileSync(path, "utf8"))).toEqual(before);
+  });
+});
+
+describe.each([
+  ["scripts/persistent-mode.mjs", HOOK],
+  ["templates/hooks/persistent-mode.mjs", TEMPLATE_HOOK],
+])("main Stop: the gate, the early context releases and the heartbeat of the owned work (%s)", (_label, hook) => {
+  let f: StopFixture;
+
+  const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60 * 1000).toISOString();
+  const stateFile = (name: string) => join(f.project, ".omc", "state", "sessions", SESSION, name);
+  const ralph = (startedAt: string) => ({
+    active: true,
+    session_id: SESSION,
+    iteration: 3,
+    max_iterations: 100,
+    prompt: "ship it",
+    started_at: startedAt,
+    updated_at: startedAt,
+    last_checked_at: startedAt,
+  });
+  const WAIT = [{ id: "b1", type: "shell", status: "running", command: "omc team wait alpha" }];
+  // The context fill the hook reads from the transcript: the last input_tokens over a window of 100 tokens.
+  const transcriptAt = (fillPercent: number): string => {
+    const path = join(f.project, `transcript-${fillPercent}.jsonl`);
+    writeFileSync(path, `${JSON.stringify({ context_window: 100, input_tokens: fillPercent })}\n`);
+    return path;
+  };
+  const lastChecked = (name: string): number => Date.parse(String((JSON.parse(readFileSync(stateFile(name), "utf8")) as Record<string, unknown>).last_checked_at));
+
+  beforeEach(() => {
+    f = makeStopFixture(hook);
+  });
+
+  afterEach(() => {
+    rmSync(join(f.project, ".."), { recursive: true, force: true });
+  });
+
+  it("stamps a ralph state 90 minutes old when the Stop is released at the context limit", () => {
+    const old = minutesAgo(90);
+    writeSessionJson(f, "ralph-state.json", ralph(old));
+
+    const output = runStop(f, { background_tasks: WAIT, stop_reason: "context_limit" }, {});
+
+    expect(output.continue).toBe(true);
+    expect(lastChecked("ralph-state.json")).toBeGreaterThan(Date.parse(old));
+  });
+
+  it("stamps a ralph state 90 minutes old when the context fill reaches 95 percent", () => {
+    const old = minutesAgo(90);
+    writeSessionJson(f, "ralph-state.json", ralph(old));
+
+    const output = runStop(f, { background_tasks: WAIT, transcript_path: transcriptAt(95) }, {});
+
+    expect(output.continue).toBe(true);
+    expect(lastChecked("ralph-state.json")).toBeGreaterThan(Date.parse(old));
+  });
+
+  it("keeps the ralph loop blocking at 94 percent, below the critical fill", () => {
+    writeSessionJson(f, "ralph-state.json", ralph(minutesAgo(10)));
+
+    const output = runStop(f, { background_tasks: [], transcript_path: transcriptAt(94) }, {});
+
+    expect(output.decision).toBe("block");
+  });
+
+  it("lets a session cron the host reports hold the Stop under OMC_BG_JOBS_GATE=1, so the ralph loop does not block", () => {
+    writeSessionJson(f, "ralph-state.json", ralph(minutesAgo(10)));
+
+    const output = runStop(f, { background_tasks: [], session_crons: 2 }, { OMC_BG_JOBS_GATE: "1" });
+
+    expect(output.continue).toBe(true);
+    expect(output.decision).toBeUndefined();
+  });
+
+  it("blocks the ralph loop with a session cron and the switch off, since the host list is not read", () => {
+    writeSessionJson(f, "ralph-state.json", ralph(minutesAgo(10)));
+
+    const output = runStop(f, { background_tasks: [], session_crons: 2 }, {});
+
+    expect(output.decision).toBe("block");
+  });
+
+  it("stamps a ralph state 90 minutes old on the owned-work branch too, when a running team wait is listed with fresh background work", () => {
+    const old = minutesAgo(90);
+    writeSessionJson(f, "ralph-state.json", ralph(old));
+    writeSessionJson(f, "hud-state.json", {
+      timestamp: minutesAgo(0),
+      backgroundTasks: [{ id: "job", description: "job", status: "running", startedAt: minutesAgo(0), agentType: "bash" }],
+    });
+
+    const output = runStop(f, { background_tasks: WAIT }, {});
+
+    expect(output.continue).toBe(true);
+    expect(lastChecked("ralph-state.json")).toBeGreaterThan(Date.parse(old));
+  });
+
+  it("leaves a paused autopilot's heartbeat as it is during a running team wait", () => {
+    writeSessionJson(f, "autopilot-state.json", {
+      active: true,
+      session_id: SESSION,
+      phase: "execution",
+      started_at: minutesAgo(10),
+      updated_at: minutesAgo(10),
+      last_checked_at: minutesAgo(10),
+      paused_at: minutesAgo(5),
+    });
+    const before = readFileSync(stateFile("autopilot-state.json"), "utf8");
+
+    const output = runStop(f, { background_tasks: WAIT }, {});
+
+    expect(output.continue).toBe(true);
+    expect(readFileSync(stateFile("autopilot-state.json"), "utf8")).toBe(before);
+  });
+
+  it("leaves a ralph heartbeat as it is when its workflow slot is tombstoned during a running team wait", () => {
+    writeSessionJson(f, "ralph-state.json", ralph(minutesAgo(10)));
+    writeSessionJson(f, "skill-active-state.json", {
+      active_skills: { ralph: { active: false, completed_at: minutesAgo(1) } },
+    });
+    const before = readFileSync(stateFile("ralph-state.json"), "utf8");
+
+    const output = runStop(f, { background_tasks: WAIT }, {});
+
+    expect(output.continue).toBe(true);
+    expect(readFileSync(stateFile("ralph-state.json"), "utf8")).toBe(before);
   });
 });
 

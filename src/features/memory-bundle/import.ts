@@ -1135,6 +1135,8 @@ export async function importMemoryBundle(options: ImportOptions): Promise<Import
     const id = keyOf(element);
     const key = ownKeyOf(element);
     const how = outcome.get(id);
+    // An update over a local change keeps the entry it had: its version is the one from before that change, so the file reads as changed
+    // since the import and a prune spares it. The entry is not moved to the new text; the file stays on disk.
     const adopt = how === 'created' || (how === 'updated' && owned.has(key) && owned.get(key)?.version === before.get(id));
     const version = after.get(id);
     // A key with no version after the write (shared by two elements, or gone) is not journaled: the journal claims only files it can tell apart.

@@ -1516,3 +1516,48 @@ syncBuiltinESMExports();
     expect(mod.restorePreCompactCheckpoint(root, 'different-session')).toBeNull();
   });
 });
+
+describe('session-start.mjs records the team worker conversation', () => {
+  let tempDir: string;
+  let home: string;
+  let project: string;
+  let stateRoot: string;
+  let workerDir: string;
+
+  beforeEach(() => {
+    tempDir = realpathSync.native(mkdtempSync(join(tmpdir(), 'omc-worker-conversation-session-start-')));
+    home = join(tempDir, 'home');
+    mkdirSync(home, { recursive: true });
+    project = makeProject(tempDir);
+    stateRoot = join(tempDir, 'team-state');
+    workerDir = join(stateRoot, 'workers', 'worker-1');
+    mkdirSync(workerDir, { recursive: true });
+  });
+
+  afterEach(() => {
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('writes provider-session.json with the session id when run as a team worker', () => {
+    runHook(
+      { hook_event_name: 'SessionStart', source: 'startup', session_id: 'worker-session-1', cwd: project },
+      project,
+      home,
+      {
+        OMC_TEAM_WORKER: 'team-1/worker-1',
+        OMC_TEAM_STATE_ROOT: stateRoot,
+        OMC_WORKER_LAUNCH_ATTEMPT_ID: 'launch-attempt-1',
+      },
+    );
+    const record = JSON.parse(readFileSync(join(workerDir, 'provider-session.json'), 'utf-8'));
+    expect(record).toMatchObject({
+      schema_version: 1,
+      provider: 'claude',
+      session_id: 'worker-session-1',
+      launch_attempt_id: 'launch-attempt-1',
+      // The host is the claude ancestor when one is found, so only its presence is fixed here.
+      host_pid: expect.any(Number),
+      source: 'hook',
+    });
+  });
+});

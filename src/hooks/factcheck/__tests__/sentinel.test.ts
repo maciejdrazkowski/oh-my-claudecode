@@ -199,6 +199,23 @@ describe('Sentinel Health Analyzer (issue #1155)', () => {
     expect(blockers).toEqual(['latest run is FAIL']);
   });
 
+  it('rate blockers say they are cumulative over the whole log', () => {
+    const logPath = join(tempDir, 'cumulative.jsonl');
+    writeJsonl(logPath, [
+      { verdict: 'FAIL', reason: 'policy-block' },
+      { verdict: 'FAIL', reason: 'policy-block' },
+      { verdict: 'PASS', reason: 'ok' },
+    ]);
+
+    const [ready, blockers] = isUpstreamReady(analyzeLog(logPath), defaultReadinessPolicy());
+
+    expect(ready).toBe(false);
+    expect(blockers).toEqual([
+      'pass_rate 0.333 < min 0.6 (cumulative over the whole log)',
+      'warn_plus_fail_rate 0.667 > max 0.4 (cumulative over the whole log)',
+    ]);
+  });
+
   it('an empty log sets no latest verdict', () => {
     const logPath = join(tempDir, 'empty.jsonl');
     writeFileSync(logPath, '', 'utf-8');

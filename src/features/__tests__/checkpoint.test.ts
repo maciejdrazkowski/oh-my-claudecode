@@ -3,10 +3,12 @@
  * semantics on real temporary git repositories.
  */
 
-import { execFileSync, type SpawnSyncOptions } from "child_process";
+import { execFileSync, spawn, type SpawnSyncOptions } from "child_process";
+import { once } from "events";
 import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, existsSync, lstatSync } from "fs";
 import { tmpdir } from "os";
 import { dirname, join, relative } from "path";
+import { pathToFileURL } from "url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -673,6 +675,47 @@ describe("rollback across swapped entry types and links, refusals that name path
     const blob = git(dir, ["hash-object", "api.key"]);
     expect(() => git(dir, ["cat-file", "-e", blob])).toThrow();
   });
+
+  it("shows a secret file that an automatic point did not hold as left out, as a rollback keeps it", () => {
+    const dir = makeRepo();
+    writeFileSync(join(dir, "credentials.json"), '{"token":"fake-value"}\n');
+    const id = recordTurnPoint(dir, "sess1", 1, "auto t1 sess1/main: before the edit");
+    git(dir, ["add", "credentials.json"]);
+    commit(dir, "track credentials");
+
+    expect(diffCheckpoint(dir, id)).toContainEqual({ status: "O", path: "credentials.json" });
+  });
+
+  it.skipIf(process.platform === "win32" || !existsSync("/usr/bin/setsid"))("ends the git of a snapshot that Ctrl+C interrupts, filters included", async () => {
+    const dir = makeRepo();
+    const work = realpathSync.native(mkdtempSync(join(tmpdir(), "omc-checkpoint-interrupt-")));
+    tempDirs.push(work);
+    const started = join(work, "started");
+    const done = join(work, "done");
+    // A clean filter that takes two seconds: a git that survives the interrupt touches `done` after them.
+    const filter = join(work, "slow-filter.sh");
+    writeFileSync(filter, `#!/bin/sh\ntouch "${started}"\nsleep 2\ntouch "${done}"\ncat\n`);
+    chmodSync(filter, 0o755);
+    writeFileSync(join(dir, ".gitattributes"), "slow.txt filter=slow\n");
+    git(dir, ["config", "filter.slow.clean", filter]);
+    writeFileSync(join(dir, "slow.txt"), "slow\n");
+    const script = join(work, "create.mjs");
+    const module = pathToFileURL(join(import.meta.dirname, "..", "checkpoint", "index.ts")).href;
+    writeFileSync(script, `import { createCheckpoint } from ${JSON.stringify(module)};\ncreateCheckpoint(process.argv[2], "interrupted");\n`);
+    // The child leads its own group, as a terminal does for the command it runs: kill(-pid) is the Ctrl+C of this test.
+    const child = spawn(process.execPath, ["--import", "tsx", script, dir], {
+      cwd: join(import.meta.dirname, "..", "..", ".."),
+      detached: true,
+      stdio: "ignore",
+    });
+    const exited = once(child, "exit");
+    await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 20_000 });
+    process.kill(-(child.pid as number), "SIGINT");
+    await exited;
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+
+    expect(existsSync(done)).toBe(false);
+  }, 60_000);
 
   it("counts the repository's clean filters and not a global one such as git lfs", () => {
     const dir = makeRepo();

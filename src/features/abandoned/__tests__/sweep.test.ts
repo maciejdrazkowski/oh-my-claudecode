@@ -333,6 +333,10 @@ describe('runAbandonedCycle', () => {
     }
     expect(sleep).toHaveBeenCalledTimes(4);
     expect(items).toEqual([expect.objectContaining({ state: 'refused', evidence: 'partial' })]);
+
+    w.now = START + 55 * MINUTE;
+    expect(await runAbandonedCycle(STOP, deps)).toEqual([expect.objectContaining({ state: 'refused', evidence: 'partial' })]);
+    expect(sleep).toHaveBeenCalledTimes(4);
   });
 
   it('report mode never puts a team to sleep and keeps its entry', async () => {

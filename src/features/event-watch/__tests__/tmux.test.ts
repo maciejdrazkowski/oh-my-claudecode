@@ -192,4 +192,31 @@ describe('event-watch config', () => {
     writeFileSync(file, JSON.stringify({ eventWatch: { tmux: { keywords: 'deploy' } } }));
     expect(() => readEventWatchConfig(file)).toThrow(/keywords/);
   });
+
+  it('rejects a file or an eventWatch value that is not an object', () => {
+    const file = join(dir, 'shape.json');
+    writeFileSync(file, '[]');
+    expect(() => readEventWatchConfig(file)).toThrow(/must hold a JSON object/);
+    for (const eventWatch of [[], 42, null]) {
+      writeFileSync(file, JSON.stringify({ eventWatch }));
+      expect(() => readEventWatchConfig(file)).toThrow(/eventWatch must be an object/);
+    }
+  });
+
+  it('rejects an endpoint variable name that is not one, and reads an adapter path with spaces as it is', () => {
+    const file = join(dir, 'subs.json');
+    const subscription = (endpointEnv: string, adapter: string[]) => ({
+      name: 'gate',
+      endpointEnv,
+      filter: { pointer: '/type', value: 'gate' },
+      projection: ['/id'],
+      adapter,
+    });
+    for (const endpointEnv of ['GATE WS', '1GATE', '']) {
+      writeFileSync(file, JSON.stringify({ eventWatch: { subscriptions: [subscription(endpointEnv, ['node', 'a.mjs'])] } }));
+      expect(() => readEventWatchConfig(file)).toThrow(/endpointEnv/);
+    }
+    writeFileSync(file, JSON.stringify({ eventWatch: { subscriptions: [subscription('GATE_WS_URL', ['/opt/my hooks/gate-adapter.mjs'])] } }));
+    expect(readEventWatchConfig(file).subscriptions[0].adapter).toEqual(['/opt/my hooks/gate-adapter.mjs']);
+  });
 });

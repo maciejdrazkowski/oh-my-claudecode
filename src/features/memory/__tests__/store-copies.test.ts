@@ -549,6 +549,13 @@ describe('copies of an entry in the other stores', () => {
     ]);
   });
 
+  it('names a short line that follows a long-vowel mark of Japanese text, since the mark needs no space before it', () => {
+    const notes = writeAt(registered('notepad'), 'ー8080を使う\n');
+    const copy: StoreCopy = { storeId: 'notepad', path: notes, match: 'partial', rows: [] };
+
+    expect(leftTextIn(copy, { title: '', body: 'Use the long rule.\n8080' })).toEqual([{ place: 'line 1', text: '8080' }]);
+  });
+
   it('finds a short word in a database table on a page past the first one of its rows', () => {
     const path = firstPathOf(registered('observations'));
     mkdirSync(dirname(path), { recursive: true });

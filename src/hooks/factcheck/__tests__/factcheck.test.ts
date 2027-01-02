@@ -199,6 +199,20 @@ describe('Factcheck Guard (issue #1155)', () => {
       m => m.check === 'B' && m.severity === 'WARN',
     )).toBe(true);
   });
+
+  it('declared mode gate WARN says it is not a readiness PASS until the gates are proven', () => {
+    const policy = defaultPolicy();
+    const claims = baseClaims();
+    const srcFile = join(tempDir, 'src.ts');
+    writeFileSync(srcFile, 'export const x = 1;');
+    (claims as Record<string, unknown>).files_modified = [srcFile];
+    (claims as Record<string, unknown>).cwd = '/tmp/original';
+
+    const result = runChecks(claims, 'declared', policy, '/tmp/original');
+    const gateWarn = result.mismatches.find(m => m.check === 'B' && m.severity === 'WARN');
+
+    expect(gateWarn?.detail).toContain('does not count as a PASS for readiness until these gates are proven with evidence');
+  });
 });
 
 // ---------------------------------------------------------------------------
