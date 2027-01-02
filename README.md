@@ -387,9 +387,9 @@ What works in each setup:
 
 Optional, each one a separate decision:
 
-- **Search by meaning:** set `OMC_EMBED_URL`, and the indexed text and searches go to that server. Without it, search uses words only. A loopback address (`127.0.0.1` or `[::1]`) keeps the text on this computer; any other address is a remote model, and the text leaves this computer. `omc memory semantic setup` checks the service and asks before anything is sent.
+- **Search by meaning:** set `OMC_EMBED_URL` and `OMC_EMBED_MODEL`, and the indexed text and searches go to that server. Without it, search uses words only. The literal `127.0.0.1` and `[::1]` addresses keep the text on this computer; OMC treats any other address, `localhost` included, as remote, and the text leaves this computer. `omc memory semantic setup` checks the service and asks before anything is sent.
 - **Team:** `omc memory share <id>` copies one active entry into `.omc/wiki-shared`. Nothing is committed.
-- **Several computers:** `omc memory sync --git <remote>` or `omc memory sync --dir <folder>`, or run the MCP server on the computer that holds the project and connect to it over ssh. A network drive (NFS or SMB) is not tested and not supported.
+- **Several computers:** the project's memory stays in the project's `.omc` folder (or under `OMC_STATE_DIR`), and the approvals and consents stay in the global OMC state of each computer. Move notes with `omc memory sync --git <remote>` or `omc memory sync --dir <folder>` (the global library with `--global`); consents are not carried. Or run the MCP server on the computer that holds the project and connect to it over ssh: an MCP app then gets the three memory tools, without automatic recall (see [Memory in another MCP app](docs/TOOLS.md#memory-in-another-mcp-app)). A network drive (NFS or SMB) is not tested and not supported.
 - **Other projects:** `omc memory projects allow [name]` shows whose memory becomes visible and asks first. `omc memory projects deny [name]` withdraws that consent. Consents stay on this computer: sync and export do not carry them.
 
 ### `.omc/` state and git

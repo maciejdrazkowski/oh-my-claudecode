@@ -51,10 +51,10 @@ export const guide: GuideFile = {
       ],
     },
     'memory-project': {
-      does: 'You tell OMC which project\'s decisions another AI app works with. You give the full path of the project folder, and the app saves, reads and searches there. Without this path, OMC uses the project that the app\'s folders name, or else the folder in which its server was started, which may be a different project.',
+      does: 'You tell OMC which project\'s decisions another AI app works with: give the full path of the folder, and the app saves and searches there. Without it, OMC uses the project that the app\'s folders name, or else the folder its server started in, which may be a different project.',
       when: 'Your other AI app starts in its own folder, so a decision about your shop is refused or lands in the wrong project.',
       example: 'In the other app\'s MCP settings, add OMC_ONLY_TOOLS=memory and OMC_MEMORY_PROJECT=/home/anna/shop to the env of the OMC server. On Windows, write C:/Users/anna/shop.',
-      after: 'It works only together with OMC_ONLY_TOOLS=memory. The tools return an error if the path is empty, not a full path, missing or a file. Your home folder and the top folder of a disk are refused too. A folder inside a git repository stands for its top folder. For another project, change the path and restart the app. Keep the project on the computer that runs the server: a network drive (NFS or SMB) is not tested and not supported. To reach it from another computer, run the server there and connect over ssh.',
+      after: 'Only with OMC_ONLY_TOOLS=memory. An empty, relative or missing path, a file, your home folder and the top of a disk are refused. A folder in a git repository means its top folder. Restart the app after a change. Network drives (NFS, SMB) are not supported: run the server where the project is and connect over ssh.',
       with: [
         { feature: 'memory', why: 'Explains how decisions are saved, found and corrected.' },
         { feature: 'only-tools', why: 'Must be set for the same app, or this path has no effect.' },
@@ -103,7 +103,7 @@ export const guide: GuideFile = {
     'memory-guard': {
       does: 'A new note that contradicts an older one does not slip in unnoticed. OMC compares the two and marks both when they disagree. You can also ban words or phrases; a note that contains one is refused.',
       when: 'One note says the project uses npm, a newer one says pnpm, and Claude follows whichever it finds.',
-      after: 'It is off until OMC_MEMORY_GUARD=1 is set; OMC_MEMORY=1 does not set it. At first nothing is banned; ask Claude to add a phrase to the memory blacklist. OMC compares words, so it misses the same idea in other words. If a note in Claude Code\'s own memory contradicts a wiki page, you are asked before it is saved. Restart Claude Code to get the tools for banned phrases and contradictions.',
+      after: 'Off until OMC_MEMORY_GUARD=1; OMC_MEMORY=1 does not set it. No phrase is banned at first; ask Claude to add one. Words are compared, so the same idea in other words passes. A Claude Code memory note that contradicts a wiki page is asked about first. Restart Claude Code to get the tools.',
       with: [
         { feature: 'wiki-history', why: 'Needed to settle a contradiction between wiki pages.' },
         { feature: 'memory-recall', why: 'Does not bring up notes marked as contradicting until you settle it.' },

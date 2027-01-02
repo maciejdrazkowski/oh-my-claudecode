@@ -3,11 +3,14 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, existsSync, readdirSync, 
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { approveGlobalEntry } from '../features/memory/approvals.js';
 import { consumeUserRequest, userRequestStorePath } from '../features/memory/confirmation.js';
+import { readEntry } from '../features/memory/entries.js';
+import { globalWikiOf } from '../features/memory/global.js';
 import { SAVE_REMINDER } from '../hooks/memory-recall/save-reminder.js';
 import { resolveSessionMemoryRoot } from '../hooks/project-memory/root.js';
-import { writePage } from '../hooks/wiki/storage.js';
-import { getSessionStateDir } from '../lib/worktree-paths.js';
+import { writePage, type WikiRoot } from '../hooks/wiki/storage.js';
+import { clearWorktreeCache, getSessionStateDir } from '../lib/worktree-paths.js';
 
 const PACKAGE_ROOT = process.cwd();
 const SCRIPT = join(PACKAGE_ROOT, 'scripts', 'memory-recall.mjs');
@@ -30,8 +33,8 @@ function filesUnder(dir: string): string[] {
   });
 }
 
-function writeDeployPage(cwd: string): void {
-  writePage(cwd, {
+function writeDeployPage(root: WikiRoot): void {
+  writePage(root, {
     filename: 'deploy.md',
     content: 'Deploy notes.',
     frontmatter: {
@@ -135,17 +138,26 @@ describe('scripts/memory-recall.mjs', () => {
     expect(JSON.parse(result.stdout.trim())).toEqual({ continue: true, suppressOutput: true });
   });
 
-  it('stays silent in an off-record session whose directory is the home directory', () => {
-    const home = realpathSync.native(tempDir('recall-script-home-'));
+  it('recalls an approved library entry from the home directory, and stays silent there off record', () => {
+    // The home directory is in no project and has no git: only the library (OMC_HOME) holds the page.
+    const home = realpathSync.native(mkdtempSync(join(tmpdir(), 'recall-script-home-')));
+    tempDirs.push(home);
+    const omcHome = realpathSync.native(mkdtempSync(join(tmpdir(), 'recall-script-omc-home-')));
+    tempDirs.push(omcHome);
     const jevDir = tempDir('recall-script-home-jev-');
     mkdirSync(join(jevDir, 'off-record'), { recursive: true });
     writeFileSync(join(jevDir, 'off-record', 's-script-9'), '');
-    const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
-    process.env.HOME = home;
-    process.env.USERPROFILE = home;
+    const keys = ['HOME', 'USERPROFILE', 'OMC_HOME', 'OMC_MEMORY'] as const;
+    const saved = keys.map((key) => [key, process.env[key]] as const);
+    Object.assign(process.env, { HOME: home, USERPROFILE: home, OMC_HOME: omcHome, OMC_MEMORY: '1' });
+    clearWorktreeCache();
     try {
-      writeDeployPage(home);
-      // The same directory recalls the page in a session that is on record, so the silence below is the off-record gate.
+      const library = globalWikiOf(home);
+      writeDeployPage(library);
+      const entry = readEntry(library, 'deploy.md');
+      if (entry === null) throw new Error('the library page was not written');
+      approveGlobalEntry('deploy.md', entry.sha256);
+      // The same prompt in a session that is on record recalls the page, so the silence below is the off-record gate.
       const recalled = runHook(
         { hook_event_name: 'UserPromptSubmit', session_id: 's-script-8', cwd: home, prompt: PAST_PROMPT },
         { OMC_MEMORY_RECALL: 'on', OMC_JEV_LOG_DIR: jevDir },
@@ -157,10 +169,11 @@ describe('scripts/memory-recall.mjs', () => {
       );
       expect(JSON.parse(silent.stdout.trim())).toEqual({ continue: true, suppressOutput: true });
     } finally {
-      if (saved.HOME === undefined) delete process.env.HOME;
-      else process.env.HOME = saved.HOME;
-      if (saved.USERPROFILE === undefined) delete process.env.USERPROFILE;
-      else process.env.USERPROFILE = saved.USERPROFILE;
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      clearWorktreeCache();
     }
   });
 

@@ -650,6 +650,10 @@ describe('install() standalone hook reconciliation', () => {
       for (const match of source.matchAll(/['"]\.\/lib\/([^'"]+)['"]/g)) {
         importedHelpers.add(match[1]);
       }
+      // A hook also loads its helpers by a path join, such as join(__dirname, 'lib', 'x.mjs') or path.join(...).
+      for (const match of source.matchAll(/join\(\s*__dirname\s*,\s*['"]lib['"]\s*,\s*['"]([^'"]+)['"]/g)) {
+        importedHelpers.add(match[1]);
+      }
     }
 
     expect(importedHelpers.size).toBeGreaterThan(0);
@@ -662,7 +666,11 @@ describe('install() standalone hook reconciliation', () => {
       closure.add(filename);
       const source = join(process.cwd(), 'scripts', 'lib', filename);
       if (!existsSync(source)) continue; // state-lock.mjs is a bridge written by the installer, not a scripts/lib file
-      for (const match of readFileSync(source, 'utf-8').matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)) {
+      const text = readFileSync(source, 'utf-8');
+      for (const match of text.matchAll(/from\s+['"]\.\/([^'"]+)['"]/g)) {
+        pending.push(match[1]);
+      }
+      for (const match of text.matchAll(/require\(\s*['"]\.\/([^'"]+)['"]\s*\)/g)) {
         pending.push(match[1]);
       }
     }

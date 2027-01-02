@@ -62,8 +62,8 @@ export const MEMORY_INDEX_SCHEMA_VERSION = 12;
 
 /**
  * BM25 column weights in the order of the memory_fts columns: title, aliases, tags, content.
- * Title 8, aliases 6 and content 1 follow openclaw docs/plugins/knowledge/retrieval.md (MIT);
- * the tags weight 4 is this module's addition, as the current keyword scan also counts tags.
+ * Title 8, aliases 6 and content 1 make a match in a page's name outweigh the same word in its body, so the page
+ * a user names is found first; the tags weight 4 is this module's addition, as the current keyword scan also counts tags.
  */
 const BM25_WEIGHTS = '8.0, 6.0, 4.0, 1.0';
 
@@ -88,7 +88,7 @@ const SNIPPET_CHARS = 480;
 /** MMR trade-off: 1 is pure relevance, 0 is pure diversity. */
 const MMR_LAMBDA = 0.7;
 
-/** Default weight of each origin (table: oh-my-pi docs/mnemosyne-memory-backend.md, MIT); OMC_MEMORY_WEIGHT_<ORIGIN> overrides it. */
+/** Default weight of each origin: stated text counts in full, and each less trusted origin counts less, down to tool output; OMC_MEMORY_WEIGHT_<ORIGIN> overrides it. */
 const DEFAULT_ORIGIN_WEIGHTS: Record<MemoryOrigin, number> = {
   stated: 1.0,
   unknown: 0.8,
@@ -999,8 +999,8 @@ function fillAllowed(storedModel: string | null, paused: string | null, model: s
  * open, so a vector missing after a failed or skipped fill, or after the endpoint was configured later,
  * is filled by the next query or `omc memory index`. A stored model that differs from the configured one
  * is not re-embedded here: a model change waits for `omc memory index --force`, and so does a vector size that
- * differs from the stored one (latched in the meta table by the first request that shows it). This rule follows
- * openclaw docs/concepts/memory-builtin.md (MIT).
+ * differs from the stored one (latched in the meta table by the first request that shows it). Vectors from different models or sizes cannot be compared, so a change of either
+ * waits for an explicit rebuild.
  */
 async function fillVectors(db: FtsDatabase['db'], egress: MemoryEgress | undefined, signal?: AbortSignal): Promise<void> {
   const config = configuredEmbedding(egress);

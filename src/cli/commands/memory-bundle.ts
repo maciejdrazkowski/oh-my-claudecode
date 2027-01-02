@@ -36,6 +36,7 @@ import {
   parseMemoryJsonl,
   planMemoryImport,
   readMemoryJsonl,
+  withoutPrivateBlocks,
   writeMemoryJsonl,
 } from '../../features/memory-bundle/jsonl.js';
 import { readAllPages, isPageFilename, pageFileExists, updateIndexUnsafe, withWikiLock, writePageUnsafe } from '../../hooks/wiki/storage.js';
@@ -435,7 +436,12 @@ function applyJsonlPlan(projectRoot: string, incoming: MemoryEntry[]): JsonlImpo
 function importJsonl(file: string, projectRoot: string, apply: boolean): number {
   const read = parseMemoryJsonl(readFileSync(resolve(file)));
   for (const line of read.bad) console.error(`line ${line.line}: ${line.reason}`);
-  const incoming = read.entries.map(storedFormOf);
+  const incoming: MemoryEntry[] = [];
+  for (const entry of read.entries) {
+    const kept = withoutPrivateBlocks(entry);
+    if (kept === null) console.error(`skipped ${entry.id}: empty once private blocks are removed`);
+    else incoming.push(storedFormOf(kept));
+  }
   const outcome: JsonlImportOutcome = apply
     ? withWikiLock(projectRoot, () => applyJsonlPlan(projectRoot, incoming))
     : { plan: planAgainstWiki(projectRoot, incoming), written: 0, refused: [] };

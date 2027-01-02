@@ -14,9 +14,9 @@ import {
 // Removing read access is not possible as root, and Windows has no read bit to remove.
 const canLoseReadAccess = process.platform !== 'win32' && process.getuid?.() !== 0;
 
-// A path the test denies read access to: the access check fails with EACCES for it, as it would for a file without permission. `folder` is a
-// folder the test denies a look into: the look at it fails with EACCES, as it would without execute permission. Both work as root and on
-// Windows, where the permission bits cannot be removed.
+// A path the test denies read access to: the access check fails with EACCES for it, as it would for a file without permission.
+// `folder` is a path the test denies a look at: the look fails with EACCES, as the look at a file inside a folder without execute
+// permission does. Both work as root and on Windows, where the permission bits cannot be removed.
 const denied = vi.hoisted(() => ({ path: undefined as string | undefined, folder: undefined as string | undefined }));
 
 vi.mock('node:fs', async importOriginal => {
@@ -86,7 +86,7 @@ describe('mirrorPresence', () => {
   it('a file under a folder the process cannot look into is unknown, and is not taken for a missing file', () => {
     const file = join(dir, 'docs', 'spec.md');
     writeFileSync(file, 'text');
-    denied.folder = resolve(join(dir, 'docs'));
+    denied.folder = resolve(file);
     try {
       expect(mirrorPresence(file, dir)).toEqual({ state: 'unknown', reason: 'cannot read the file (EACCES)' });
     } finally {

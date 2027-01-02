@@ -41,6 +41,9 @@ export function autoMemoryEnabled(env?: Env, cwd?: string): boolean;
  */
 export function acquireLease(dir: string, owner: string, now?: number): boolean;
 
+/** Gives the lease of `owner` up; a lease of another owner stays. A store directory that is gone has no lease left and is not an error. */
+export function releaseLease(dir: string, owner: string): void;
+
 /**
  * Stores the extracts of the store (raw/<session>.md) in the events database, one row per session. A session that was ever off-record is skipped.
  * The raw files stay. Returns the number of rows written or changed.

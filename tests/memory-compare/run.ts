@@ -1,8 +1,8 @@
 /**
  * Measures the memory comparison: OMC with keyword search and with bge-m3 against the rival given by --rival (default and
- * no-forget) and the overlay given by --wrapper, on the public sets in tests/fixtures/memory-compare, the eval questions of
- * the memory-eval files listed in QUESTION_FILES, and an optional private file. It also times recall_search over a library
- * of BENCH_ENTRIES entries.
+ * no-forget) and the overlay given by --wrapper, on the public sets in tests/fixtures/memory-compare, the questions
+ * of the chosen split of the memory-eval files listed in QUESTION_FILES, and an optional private file. It also times
+ * recall_search over a library of BENCH_ENTRIES entries.
  *
  * Run by hand from the repository root:
  *   npx tsx tests/memory-compare/run.ts [--lang pl,en] [--split tune|eval] [--private <file>] [--rival <command>]
@@ -283,19 +283,19 @@ function queryOf(raw: unknown, label: string): CompareQuery {
  *   receives it), title, body, tags (list of strings), created (YYYY-MM-DD), supersedes (optional entry id).
  * - query: id, project, lang, text, kind (one of COMPARE_KINDS), expected (entry ids; empty for no-answer and mustHide),
  *   split (tune or eval), answer (text of the expected entry; absent for no-answer), mustHide (optional entry id).
- * The content is checked by fixtures.test.ts. Only the questions of `split` are kept.
+ * The content is checked by fixtures.test.ts. Every question of the file is kept, whatever its split.
  */
-export function readDatasetFile(file: string, label: string, split: Split = 'eval'): CompareDataset {
+export function readDatasetFile(file: string, label: string): CompareDataset {
   const parsed = objectOf(parseJson(readText(file, label), label), label);
   if (!Array.isArray(parsed.entries) || !Array.isArray(parsed.queries)) fail(label, 'entries and queries must be lists');
   return {
     language: stringOf(parsed, 'language', label),
     entries: parsed.entries.map(raw => entryOf(raw, label)),
-    queries: questionsOfSplit(parsed.queries.map(raw => queryOf(raw, label)), split),
+    queries: parsed.queries.map(raw => queryOf(raw, label)),
   };
 }
 
-/** The questions of one split, in their order. Every set is read on the same split, so the split decides what is scored. */
+/** The questions of one split, in their order. Only the eval sets are cut to the chosen split. */
 export function questionsOfSplit<T extends { split: Split }>(queries: readonly T[], split: Split): T[] {
   return queries.filter(query => query.split === split);
 }
@@ -891,7 +891,7 @@ async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
   const datasets: NamedDataset[] = options.languages.map(lang => {
     const label = `public set ${lang}`;
-    const dataset = readDatasetFile(join(FIXTURE_DIR, `${lang}.json`), label, options.split);
+    const dataset = readDatasetFile(join(FIXTURE_DIR, `${lang}.json`), label);
     if (dataset.language !== lang) fail(label, 'declares another language');
     return { name: lang, isPublic: true, dataset };
   });
@@ -912,7 +912,7 @@ async function main(): Promise<void> {
     datasets.push({
       name: 'private',
       isPublic: false,
-      dataset: readDatasetFile(options.privateFile, 'private set', options.split),
+      dataset: readDatasetFile(options.privateFile, 'private set'),
     });
   }
   const phrasings = options.phrasingsFile === null ? null : loadPhrasings(options.phrasingsFile);
@@ -954,7 +954,7 @@ async function main(): Promise<void> {
         languages: options.languages,
         split: options.split,
         privateSet: options.privateFile !== null,
-        /** The questions each set holds, as loaded: the questions of the chosen split, asOf included. */
+        /** Questions each set holds as loaded: all of a public set, the chosen split of an eval set. */
         questions: Object.fromEntries(datasets.map(item => [item.name, item.dataset.queries.length])),
         overlay: options.wrapper !== null,
         phrasings:

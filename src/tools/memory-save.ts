@@ -671,7 +671,7 @@ export const memorySaveTool: ToolDefinition<typeof memorySaveShape> = {
     + 'When the entry changed since the preview, the result is stale_preview with a new preview and nothing is written. '
     + 'Without scope the entry goes to this project, or to the global library when the server runs only the memory tools. '
     + 'A directory in no project (the home directory, a filesystem root, or a folder outside git) saves to the global library, and the result gives the reason; scope project is refused in the home directory and a filesystem root. '
-    + 'A refused link refuses the call, and nothing is written; evidence is a quote from the text. '
+    + 'A refused link refuses the call, and nothing is written; with linked_ids, evidence is a quote from the text of the entry. '
     + 'For mirrors, the save is refused unless that file is there now. '
     + 'scope "global" saves to the global library, which holds for every project.',
   schema: memorySaveShape,

@@ -337,21 +337,14 @@ describe('questionsOfSplit', () => {
   });
 });
 
-describe('readDatasetFile and readEvalFile read the chosen split', () => {
-  it('keeps only the tune questions of a public set with tune', () => {
-    const counts = splitCounts(PUBLIC_PL);
-    const dataset = readDatasetFile(PUBLIC_PL, 'public set pl', 'tune');
-    expect(counts.tune).toBeGreaterThan(0);
-    expect(dataset.queries).toHaveLength(counts.tune);
-    expect(dataset.queries.every(query => query.split === 'tune')).toBe(true);
-  });
-
-  it('keeps only the eval questions of a public set by default', () => {
+describe('readDatasetFile and readEvalFile split handling', () => {
+  it('keeps every question of a public set, of both splits, so the leak gate sees them all', () => {
     const counts = splitCounts(PUBLIC_PL);
     const dataset = readDatasetFile(PUBLIC_PL, 'public set pl');
+    expect(counts.tune).toBeGreaterThan(0);
     expect(counts.eval).toBeGreaterThan(0);
-    expect(dataset.queries).toHaveLength(counts.eval);
-    expect(dataset.queries.every(query => query.split === 'eval')).toBe(true);
+    expect(dataset.queries).toHaveLength(counts.tune + counts.eval);
+    expect(dataset.queries.filter(query => query.split === 'tune')).toHaveLength(counts.tune);
   });
 
   it('keeps the tune questions of a memory-eval control set with tune', () => {

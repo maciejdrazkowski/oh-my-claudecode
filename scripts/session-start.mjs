@@ -4139,15 +4139,25 @@ ${framed}
       // them out, the auto memory advisory (the largest) is dropped first, then the memory pages are cut to the whole pages that fit (or dropped), then the pages with the working notes, then
       // both with the auto memory advisory. A candidate must also keep each memory pages section whole that it carries, so a section the budget cuts is never shown partly.
       // With the memory module's answer the observation index is offered in its short form before any page is cut, because the full index takes
-      // its room ahead of the pages. When no set fits, the rules, the pages and the waiting line are kept alone, then the pages and the waiting
-      // line without the rules. Without the answer the steps are the ones above.
+      // its room ahead of the pages. When the working notes are required and no set above keeps them, the auto memory and the short index are left
+      // out first, with the pages cut to the whole pages that fit beside the notes, then the notes with the rules, the pages and the waiting line.
+      // Only after that are the notes left out with the pages. When no set fits, the rules, the pages and the waiting line are kept alone, then the
+      // pages and the waiting line without the rules. Without the answer the steps are the ones above.
       const fittedBlocks = [pendingRestoreMessage, ...handoffDelivered, ...planDelivered, ...noteDelivered].filter((block) => block && messages.includes(block));
-      // With the memory module's answer, the Priority Context, the working notes and the waiting line are required in every candidate when they
-      // fit together with the rules. Without the answer, or when they do not fit with the rules, nothing is added to the required blocks.
+      // With the memory module's answer, the Priority Context and the working notes are required in every candidate when they fit together with the
+      // rules. The waiting line is measured on its own with the rules, so the notes queued ahead of it cannot push it out of the required set.
+      // Without the answer, or when they do not fit with the rules, nothing is added to the required blocks.
       const guardFloor = memoryContext.answered
         ? buildSessionStartAdditionalContext([...messages, memoryContext.rules, memoryContext.working, memoryContext.waiting].filter(Boolean), isStable)
         : '';
-      const guarded = [notepadBlock, memoryContext.working, memoryContext.waiting].filter((block) => block && guardFloor.includes(block));
+      const waitingFloor = memoryContext.answered
+        ? buildSessionStartAdditionalContext([...messages, memoryContext.rules, memoryContext.waiting].filter(Boolean), isStable)
+        : '';
+      const guarded = [
+        ...[notepadBlock, memoryContext.working].filter((block) => block && guardFloor.includes(block)),
+        ...[memoryContext.waiting].filter((block) => block && waitingFloor.includes(block)),
+      ];
+      const workingGuarded = guarded.includes(memoryContext.working);
       const fittingWith = (texts) => {
         const candidate = [...messages, ...texts];
         const candidateContext = buildSessionStartAdditionalContext(candidate, isStable);
@@ -4168,9 +4178,12 @@ ${framed}
       // The same advisories with the short observation index in place of the full one (the rows are the same; only the text is shorter).
       const withShortIndex = (texts) => (observationIndex === null ? texts : texts.map((text) => (text === observationIndex.full ? observationIndex.short : text)));
       const shortAdvisories = withShortIndex(advisories);
+      // The working notes kept with the auto memory and the short index left out, the pages cut beside them; then the notes with the rules and the pages.
+      const notesWithPages = () => fittingWithPagesCut(withoutAuto(shortAdvisories).filter((text) => text !== observationIndex?.short));
+      const notesAndRules = () => fittingWithPagesCut([memoryContext.working, memoryContext.rules, memoryContext.pages, memoryContext.waiting].filter(Boolean));
       // Some pages without the auto memory come before no page at all with it: the auto memory is the first advisory to go.
       const kept = memoryContext.answered
-        ? fittingWith(advisories) ?? fittingWith(withoutAuto(advisories)) ?? fittingWith(withoutAuto(shortAdvisories)) ?? fitSomePages(shortAdvisories) ?? fitSomePages(withoutAuto(shortAdvisories)) ?? fittingWith(withoutPages(shortAdvisories)) ?? fittingWith(withoutPages(withoutAuto(shortAdvisories))) ?? fittingWith(withoutMemoryPages(shortAdvisories)) ?? fittingWith(withoutMemoryPages(withoutAuto(shortAdvisories))) ?? fittingWithPagesCut([memoryContext.rules, memoryContext.pages, memoryContext.waiting].filter(Boolean)) ?? fittingWithPagesCut([memoryContext.pages, memoryContext.waiting].filter(Boolean))
+        ? fittingWith(advisories) ?? fittingWith(withoutAuto(advisories)) ?? fittingWith(withoutAuto(shortAdvisories)) ?? fitSomePages(shortAdvisories) ?? fitSomePages(withoutAuto(shortAdvisories)) ?? fittingWith(withoutPages(shortAdvisories)) ?? fittingWith(withoutPages(withoutAuto(shortAdvisories))) ?? (workingGuarded ? (notesWithPages() ?? notesAndRules()) : null) ?? fittingWith(withoutMemoryPages(shortAdvisories)) ?? fittingWith(withoutMemoryPages(withoutAuto(shortAdvisories))) ?? fittingWithPagesCut([memoryContext.rules, memoryContext.pages, memoryContext.waiting].filter(Boolean)) ?? fittingWithPagesCut([memoryContext.pages, memoryContext.waiting].filter(Boolean))
         : fittingWith(advisories) ?? fittingWith(withoutAuto(advisories)) ?? fittingWithPagesCut(advisories) ?? fittingWithPagesCut(withoutAuto(advisories)) ?? fittingWith(withoutMemoryPages(advisories)) ?? fittingWith(withoutMemoryPages(withoutAuto(advisories)));
       if (kept) {
         messages = kept.messages;

@@ -1535,6 +1535,87 @@ describe("plugin session-start.mjs with OMC_MEMORY=1", () => {
     expect(context.split("</working-notes-context>")).toHaveLength(2);
   }, 30_000);
 
+  it("keeps the working notes of a compaction whole beside one page in the envelope, when the short index would push them out", () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    seedObservationRows(memoryOmcDir(), 12);
+    const answer = {
+      blocks: [{ kind: "pages", text: "- Short page (wiki:short): SHORT-PAGE-MARK" }],
+      shown: [{ id: "wiki:short", sha256: "short-sha", preview: "SHORT-PAGE-MARK" }],
+      waitingLine: null,
+      working: "- 2027-01-01 10:00 ENVELOPE-NOTE-MARK ENVELOPE-NOTE-END",
+    };
+    const env = { OMC_MEMORY: "1", OMC_UNTRUSTED_ENVELOPE: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const full = runHook(answeringScript(answer, join(base, "envelope-notes-full")), project, home, {
+      ...env,
+      OMC_OBSERVATIONS: "1",
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    }, "compact");
+    expect(full).toContain("OBS-ROW-9-MARK");
+    // The start without the index is measured; its notes and page are the whole context the budget has to hold.
+    const withoutIndex = runHook(answeringScript(answer, join(base, "envelope-notes-base")), project, home, {
+      ...env,
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    }, "compact");
+    expect(withoutIndex).toContain("ENVELOPE-NOTE-END");
+    expect(withoutIndex).toContain("SHORT-PAGE-MARK");
+    expect(withoutIndex).not.toContain("OBS-ROW-");
+    // The budget leaves no room for the short index beside the notes, but holds the notes and the page without it.
+    const budget = withoutIndex.length + 50;
+    const context = runHook(
+      answeringScript(answer, join(base, "envelope-notes-small")),
+      project,
+      home,
+      { ...env, OMC_OBSERVATIONS: "1", OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("ENVELOPE-NOTE-END");
+    expect(context).toContain("SHORT-PAGE-MARK");
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).not.toContain("OBS-ROW-");
+  }, 60_000);
+
+  it("keeps the working notes of a compaction without pages, and leaves the short index out, when the index would push them out", () => {
+    writeMemoryNotepad(NOTEPAD_PRIORITY);
+    seedObservationRows(memoryOmcDir(), 12);
+    const answer = {
+      blocks: [],
+      shown: [],
+      waitingLine: null,
+      working: "- 2027-01-01 10:00 INDEX-NOTE-MARK INDEX-NOTE-END",
+    };
+    const env = { OMC_MEMORY: "1", CLAUDE_PLUGIN_ROOT: REPO_ROOT };
+    const full = runHook(answeringScript(answer, join(base, "index-notes-full")), project, home, {
+      ...env,
+      OMC_OBSERVATIONS: "1",
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    }, "compact");
+    expect(full).toContain("OBS-ROW-9-MARK");
+    const withoutIndex = runHook(answeringScript(answer, join(base, "index-notes-base")), project, home, {
+      ...env,
+      OMC_SESSION_START_CONTEXT_BUDGET: "20000",
+    }, "compact");
+    expect(withoutIndex).toContain("INDEX-NOTE-END");
+    expect(withoutIndex).not.toContain("OBS-ROW-");
+    // The budget holds the Priority Context and the notes, and leaves no room for the short index beside them.
+    const budget = withoutIndex.length + 50;
+    const context = runHook(
+      answeringScript(answer, join(base, "index-notes-small")),
+      project,
+      home,
+      { ...env, OMC_OBSERVATIONS: "1", OMC_SESSION_START_CONTEXT_BUDGET: String(budget) },
+      "compact",
+      LATER_SESSION_ID,
+    );
+    expect(context.length).toBeLessThanOrEqual(budget);
+    expect(context).toContain("[WORKING NOTES]");
+    expect(context).toContain("INDEX-NOTE-END");
+    expect(context).toContain("NOTEPAD-END-MARK");
+    expect(context).not.toContain("OBS-ROW-");
+  }, 60_000);
+
   // The model overlay is fitted before the memory pages, so the pages come after it in the budget. Its index and text are a fixture in the copy
   // of the plugin, and CLAUDE_MODEL names the one model it matches.
   const OVERLAY_TEXT = [

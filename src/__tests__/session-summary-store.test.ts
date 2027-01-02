@@ -7,7 +7,6 @@ import { promisify } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { setOffRecord } from '../../scripts/lib/off-record-gate.mjs';
-// @ts-expect-error releaseLease is not in the declaration file of the store
 import { importExtracts, releaseLease } from '../../scripts/lib/auto-memory-store.mjs';
 import { memoryOmcRoot } from '../../scripts/lib/memory-root.mjs';
 import {

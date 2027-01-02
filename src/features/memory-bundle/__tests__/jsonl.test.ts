@@ -10,6 +10,7 @@ import {
   parseMemoryJsonl,
   planMemoryImport,
   readMemoryJsonl,
+  withoutPrivateBlocks,
   writeMemoryJsonl,
 } from '../jsonl.js';
 
@@ -289,6 +290,75 @@ describe('memory import plan', () => {
       expect(second.added).toEqual([]);
       expect(second.conflicts).toEqual([]);
       expect(second.same).toHaveLength(4);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('memory import private blocks', () => {
+  const on = { OMC_PRIVATE_TAGS: '1' };
+
+  it('removes the private blocks of every text field when OMC_PRIVATE_TAGS is 1', () => {
+    const entry = owner({
+      title: 'Title <private>t-secret</private>',
+      body: 'Visible <private>secret</private> end.',
+      tags: ['db', '<private>tag-secret</private>'],
+      recall_summary: 'Summary <private>summary-secret</private>',
+      evidence: 'Evidence <private>evidence-secret</private>',
+      about: ['<private>about-secret</private>'],
+    });
+    expect(withoutPrivateBlocks(entry, on)).toEqual({
+      ...entry,
+      title: 'Title ',
+      body: 'Visible  end.',
+      tags: ['db'],
+      recall_summary: 'Summary ',
+      evidence: 'Evidence ',
+      about: undefined,
+    });
+  });
+
+  it('keeps the private blocks when OMC_PRIVATE_TAGS is not 1', () => {
+    const entry = owner({ body: 'Visible <private>kept</private> end.', tags: ['<private>kept</private>'] });
+    expect(withoutPrivateBlocks(entry, { OMC_PRIVATE_TAGS: '0' })).toEqual(entry);
+    expect(withoutPrivateBlocks(entry, {})).toEqual(entry);
+  });
+
+  it('leaves out an entry whose title or body is empty after the blocks are removed', () => {
+    expect(withoutPrivateBlocks(owner({ title: '<private>only</private>' }), on)).toBeNull();
+    expect(withoutPrivateBlocks(owner({ body: ' <private>only</private> \n' }), on)).toBeNull();
+  });
+
+  it('removes a tag that is only a private block', () => {
+    expect(withoutPrivateBlocks(owner({ tags: ['<private>only</private>'] }), on)?.tags).toBeUndefined();
+  });
+
+  it('a second import of the same file against the stored entries adds nothing and is not a conflict', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'omc-jsonl-private-'));
+    try {
+      const file = join(dir, 'store.jsonl');
+      const source = parseMemoryJsonl(
+        [
+          nativeLine({ id: 'p', origin: 'owner', title: 'P <private>p-secret</private>', body: 'Body <private>b-secret</private>' }),
+          nativeLine({ id: 'q', origin: 'team', title: 'Q', body: 'Plain body', tags: ['<private>t-secret</private>'] }),
+          nativeLine({ id: 'r', origin: 'owner', title: 'R', body: '<private>all secret</private>' }),
+        ].join('\n'),
+      );
+      const prepared = () =>
+        source.entries.flatMap((entry) => {
+          const kept = withoutPrivateBlocks(entry, on);
+          return kept === null ? [] : [kept];
+        });
+      const first = planMemoryImport(prepared(), readMemoryJsonl(file).entries);
+      expect(first.added.map((entry) => entry.id)).toEqual(['p', 'q']);
+      expect(JSON.stringify(first.added)).not.toContain('secret');
+      writeMemoryJsonl(file, first.added);
+
+      const second = planMemoryImport(prepared(), readMemoryJsonl(file).entries);
+      expect(second.added).toEqual([]);
+      expect(second.conflicts).toEqual([]);
+      expect(second.same).toEqual(['p', 'q']);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

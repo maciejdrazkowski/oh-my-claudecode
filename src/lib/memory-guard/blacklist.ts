@@ -33,7 +33,7 @@ export interface BlacklistEntry {
   createdAt: string;
 }
 
-/** Longest regex pattern accepted; the limit used by loom's conflict rules. */
+/** Longest regex pattern accepted; it bounds the cost of each match, since the list is checked on every tool call. */
 export const MAX_REGEX_LENGTH = 256;
 
 /** blacklistRootOf of each directory whose git lookup answered, kept for the life of the process: the PreToolUse hook reads the list on every tool call. */
