@@ -59,5 +59,6 @@ describe.runIf(existsSync(bundle))('bundled CLI reads the text of team api from 
     );
     expect(result.error).toBeUndefined();
     expect(`${result.stdout}${result.stderr}`).not.toContain('standard input is empty');
+    expect(result.stdout).toContain('"operation":"send-message"');
   }, 120_000);
 });

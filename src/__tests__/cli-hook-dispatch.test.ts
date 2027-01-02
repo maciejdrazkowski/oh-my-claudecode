@@ -68,14 +68,17 @@ describe.runIf(existsSync(BUNDLE))('--hook=persistent-mode in the bundled CLI', 
     execFileSync('git', ['init', '-q'], { cwd: project });
     const sessionId = 'bundle-hook-reviewer';
     writePendingReviewer(project, sessionId);
-    const env = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(dir, 'claude'), OMC_STATE_DIR: '' };
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(dir, 'claude'), OMC_STATE_DIR: '' };
     delete env.CLAUDECODE;
     delete env.CLAUDE_PID;
+    delete env.OMC_TEAM_WORKER;
+    delete env.DISABLE_OMC;
+    delete env.OMC_SKIP_HOOKS;
     const result = spawnSync(process.execPath, [BUNDLE, '--hook=persistent-mode'], {
       cwd: project,
       input: JSON.stringify({ hook_event_name: 'Stop', session_id: sessionId, cwd: project, stop_hook_active: true }),
       encoding: 'utf8',
-      env: env as NodeJS.ProcessEnv,
+      env,
       timeout: 120_000,
     });
     expect(result.error).toBeUndefined();
