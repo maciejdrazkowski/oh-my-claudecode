@@ -18,7 +18,7 @@ import { getClaudeConfigDir } from './lib/config-dir.mjs';
 import { choiceOf, scoreOf } from './lib/jev-answers.mjs';
 import { encodeProjectPath } from './lib/encode-project-path.mjs';
 import { downscaledCopyPath, downscaledSourceStateName, imageMaxPx, isDownscaleSource, takeDownscaledSource } from './lib/png-resize.mjs';
-import { resolveOmcStateRoot, resolveSessionStatePathsForHook, resolveTddRulesRoot } from './lib/state-root.mjs';
+import { anchoredOmcRootSync, resolveOmcStateRoot, resolveSessionStatePathsForHook, resolveTddRulesRoot } from './lib/state-root.mjs';
 import { getGlobalOmcStatePath } from './lib/global-state-root.mjs';
 import { isTddWriteCall, isTestCommand, readTddRules, recordTddBackgroundTest, recordTddFields, tddBackgroundOutputPathOfLaunch, tddBackgroundTaskIdOfLaunch, tddFieldsOfBackgroundRead, tddFieldsOfBash, tddFieldsOfBashWrite, tddFieldsOfTaskOutput, tddFieldsOfWrite, tddStateOn, tddTaskOutputFailed, tddTaskOutputStatus, tddTaskOutputTaskId, tddTaskOutputTerminal, tddTestNotRun, TDD_STATE_FILE, TDD_STATE_NAME } from './lib/tdd-guard.mjs';
 import { readStdin } from './lib/stdin.mjs';
@@ -148,6 +148,25 @@ function getQuietLevel() {
   return Math.max(0, parsed);
 }
 
+/**
+ * Resolve the .omc root directory for a given starting directory.
+ *
+ * The anchored root of the workspace or git project (anchoredOmcRootSync, the synchronous resolver of the
+ * state root: OMC_STATE_DIR, the workspace marker that stops at $HOME, and the superproject of a submodule).
+ * Outside both, the state root is <OMC_STATE_DIR>/non-git when OMC_STATE_DIR is set, as resolveOmcStateRoot gives it,
+ * else <dir>/.omc.
+ *
+ * @param {string} startDir - Directory to resolve from (usually cwd from hook payload)
+ * @returns {string} Absolute path to the .omc root directory
+ */
+function resolveOmcRoot(startDir) {
+  const dir = startDir || process.cwd();
+  const anchored = anchoredOmcRootSync(dir);
+  if (anchored !== null) return anchored;
+  const customDir = process.env.OMC_STATE_DIR;
+  if (customDir) return join(customDir, 'non-git');
+  return join(dir, '.omc');
+}
 function clampPercent(percent, fallback) {
   if (!Number.isFinite(percent)) return fallback;
   return Math.min(100, Math.max(1, percent));

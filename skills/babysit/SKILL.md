@@ -23,7 +23,7 @@ Move the requested PR or stack toward merge-readiness using complete, identity-p
 
 ## Observation boundary
 
-Run once when the user supplies fresh facts, asks for an authorized one-shot capture, or an authorized external event supplies them. In Orca, return control after each observation. Do not start a poller, watcher, sleep loop, daemon, or persistent mode; the only exception is the opt-in `omc pr-watch` described below. Nothing here discovers PRs, retries, merges, or authenticates.
+Run once when the user supplies fresh facts, asks for an authorized one-shot capture, or an authorized external event supplies them. When an external program calls the next observation itself, return control to that program after each observation, and let it decide when the next one runs. Do not start a poller, watcher, sleep loop, daemon, or persistent mode; the only exception is the opt-in `omc pr-watch` described below. Nothing here discovers PRs, retries, merges, or authenticates.
 
 Two explicit one-shot steps exist. Capture reads one observation of the explicit targets from GitHub through the user's existing `gh` login and prints it as JSON. Status classifies a supplied observation and prints the verdict envelope. Both are bounded single invocations that emit one JSON object and exit.
 

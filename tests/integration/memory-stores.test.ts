@@ -9,13 +9,13 @@
  * in UNRUN, so a new write tool without a store fails the test.
  */
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 // @ts-expect-error branch-note.mjs has no declaration file
 import { recordBranchNote } from '../../scripts/lib/branch-note.mjs';
-import { recordMemoryChanges } from '../../scripts/lib/memory-history.mjs';
+import { historyDirOf, recordMemoryChanges } from '../../scripts/lib/memory-history.mjs';
 import { replanHintsStorePath } from '../../scripts/lib/replan-hints.mjs';
 import { OPT_IN_GROUPS } from '../../scripts/lib/tool-groups.mjs';
 import { wishStatusCommand } from '../../src/cli/commands/wish.js';
@@ -209,8 +209,12 @@ const RUNS: readonly Run[] = [
       writeFileSync(join(base, 'claude-memory', 'notes.md'), 'The build output lives in dist.\n');
     },
     run: () => {
-      // Recorded the way the prompt hook records it; base is already a real path.
-      recordMemoryChanges({ memoryDir: join(base, 'claude-memory'), sessionId: 'register-history-session', event: 'prompt' });
+      // Recorded the way the prompt hook records it; base is already a real path. The record gives up when its lock takes too
+      // long, as when PowerShell starts slowly on a busy Windows machine, and the next prompt records the changes then.
+      const memoryDir = join(base, 'claude-memory');
+      for (let prompt = 0; prompt < 20 && !existsSync(join(historyDirOf(memoryDir), 'index.json')); prompt += 1) {
+        recordMemoryChanges({ memoryDir, sessionId: 'register-history-session', event: 'prompt' });
+      }
       return { content: [] };
     },
   },

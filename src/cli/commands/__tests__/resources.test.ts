@@ -24,7 +24,7 @@ function workerAttempt(worker: string): WorkerLaunchAttempt {
     attempt_id: `attempt-${worker}`,
     nonce: 'nonce',
     instance_id: INSTANCE,
-    team_name: 'orca',
+    team_name: 'harbor',
     worker_name: worker,
     pane_id: '%1',
     provider: 'codex',
@@ -58,12 +58,12 @@ function worker(name: string, overrides: Partial<WorkerInfo> = {}): WorkerInfo {
 function team(workers: WorkerInfo[]): LocalTeam {
   return {
     instance_id: INSTANCE,
-    team_name: 'orca',
+    team_name: 'harbor',
     cwd: '/repo',
     team_state_root: '/repo/.omc/state',
     created_at: '2026-12-31T00:00:00.000Z',
     config: {
-      name: 'orca',
+      name: 'harbor',
       task: 'ship',
       agent_type: 'claude',
       worker_launch_mode: 'interactive',
@@ -71,7 +71,7 @@ function team(workers: WorkerInfo[]): LocalTeam {
       max_workers: 4,
       workers,
       created_at: '2026-12-31T00:00:00.000Z',
-      tmux_session: 'orca',
+      tmux_session: 'harbor',
       next_task_id: 2,
       leader_pane_id: null,
       hud_pane_id: null,
@@ -154,7 +154,7 @@ describe('omc resources: rows', () => {
     const rows = dataRows(lines);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toContain('900 MB');
-    expect(rows[0]).toContain('orca/codex-1 (codex)');
+    expect(rows[0]).toContain('harbor/codex-1 (codex)');
     expect(rows[0]).toContain('Fix the parser');
     expect(rows[0]).toContain('/repo/wt/codex-1');
     expect(rows[1]).toContain('100 MB');
@@ -173,7 +173,7 @@ describe('omc resources: rows', () => {
     const rows = dataRows(lines);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toContain('600 MB');
-    expect(rows[0]).toContain('orca/codex-1 (codex)');
+    expect(rows[0]).toContain('harbor/codex-1 (codex)');
     expect(rows[0]).toMatch(/0\.0%\s+3\s/);
   });
 
@@ -263,7 +263,7 @@ describe('omc resources: --json', () => {
     expect(report.processTableAvailable).toBe(true);
     expect(report.sessionsError).toBe('exit 2');
     expect(report.rows).toHaveLength(1);
-    expect(report.rows[0]).toMatchObject({ pid: null, rssKb: null, reason: 'process not confirmed', agent: { kind: 'worker', team: 'orca' } });
+    expect(report.rows[0]).toMatchObject({ pid: null, rssKb: null, reason: 'process not confirmed', agent: { kind: 'worker', team: 'harbor' } });
   });
 
   it('exits 1 with the report when the process table cannot be read', async () => {
